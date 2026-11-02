@@ -1,5 +1,6 @@
 import type { OverlayState } from '../shared/realtime'
 import type { BackendState, MirrorSpeed, RuntimeMirror } from '../shared/backend'
+import type { ErrorReport } from '../shared/errors'
 
 export type { BackendState }
 
@@ -45,6 +46,10 @@ export interface AudioerBridge {
     /** null 表示恢复默认；会重启后端 */
     setDataDir(dir: string | null): Promise<BackendState>
   }
+  /** 把异常交给主进程，由主窗口统一提示（悬浮字幕窗使用） */
+  reportError(report: ErrorReport): void
+  /** 主窗口：接收主进程 / 其它窗口上报的异常 */
+  onError(cb: (report: ErrorReport) => void): () => void
   overlay: {
     setOpen(open: boolean): Promise<void>
     isOpen(): Promise<boolean>

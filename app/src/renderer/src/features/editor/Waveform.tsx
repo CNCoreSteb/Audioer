@@ -119,8 +119,18 @@ export function Waveform({ task, url, zoom, editable }: Props): React.JSX.Elemen
         }
       })
 
-      setState(peaks ? 'ready' : 'placeholder')
-      setReady(true)
+      // wavesurfer 的 load 是异步的：必须等它报告加载完成后才能 zoom / 操作区段，
+      // 否则 zoom() 会抛出 "No audio loaded"（之前在 effect 中抛出导致整个界面白屏）
+      let done = false
+      const markReady = (): void => {
+        if (done || ac.signal.aborted) return
+        done = true
+        setState(peaks ? 'ready' : 'placeholder')
+        setReady(true)
+      }
+      ws.once('decode', markReady)
+      ws.once('ready', markReady)
+      if (ws.getDecodedData()) markReady() // 已经同步加载完成的情况
     })()
 
     return () => {
@@ -135,7 +145,12 @@ export function Waveform({ task, url, zoom, editable }: Props): React.JSX.Elemen
 
   // Zoom
   useEffect(() => {
-    if (ready) wsRef.current?.zoom(zoom)
+    if (!ready || !wsRef.current?.getDecodedData()) return
+    try {
+      wsRef.current.zoom(zoom)
+    } catch {
+      /* 波形只是预览：缩放失败不能影响其它界面 */
+    }
   }, [zoom, ready])
 
   // Theme colours

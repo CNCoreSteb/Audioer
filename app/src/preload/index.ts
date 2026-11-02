@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { OverlayState } from '../shared/realtime'
 import type { BackendState } from '../shared/backend'
+import type { ErrorReport } from '../shared/errors'
 import type { AudioerBridge } from './bridge'
 
 function listen<T>(channel: string, cb: (value: T) => void): () => void {
@@ -38,6 +39,8 @@ const bridge: AudioerBridge = {
     getDataDir: () => ipcRenderer.invoke('backend:get-data-dir'),
     setDataDir: (dir) => ipcRenderer.invoke('backend:set-data-dir', dir)
   },
+  reportError: (report) => ipcRenderer.send('error:report', report),
+  onError: (cb) => listen<ErrorReport>('error:show', cb),
   overlay: {
     setOpen: (open) => ipcRenderer.invoke('overlay:set-open', open),
     isOpen: () => ipcRenderer.invoke('overlay:is-open'),

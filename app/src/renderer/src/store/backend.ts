@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { BackendState } from '@shared/backend'
 import { connectBackend, goOffline } from '@/lib/api'
+import { reportError } from '@/lib/errors'
 
 interface BackendStore {
   /** 主进程报告的托管后端状态；浏览器调试模式下为 null */
@@ -18,7 +19,10 @@ export const useBackend = create<BackendStore>()((set, get) => ({
   apiVersion: 0,
 
   apply: async (state) => {
+    const prev = get().state
     set({ state })
+    // 后端意外退出 / 启动失败：弹出异常提示（标题栏同时显示状态）
+    if (state.status === 'error' && prev?.status !== 'error') reportError('backend', state.error ?? 'backend error')
     if (state.status === 'running' || state.status === 'external') {
       const ok = await connectBackend(state.url)
       // 连接期间状态可能已变化（例如又被重启），以最新状态为准

@@ -1,4 +1,6 @@
 import { useEffect } from 'react'
+import { ErrorBoundary } from '@/components/ErrorBoundary'
+import { ErrorDetailsDialog } from '@/components/ErrorDetailsDialog'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { Toaster } from '@/components/ui/sonner'
 import { api } from '@/lib/api'
@@ -76,6 +78,8 @@ function MainApp(): React.JSX.Element {
     <TooltipProvider delayDuration={400}>
       <div className="flex h-full flex-col">
         <TitleBar />
+        {/* 任一页面出错只影响页面区域，标题栏与导航仍可用 */}
+        <ErrorBoundary name="main" key={view}>
         <main className="flex min-h-0 flex-1">
           {needsSetup && backendState && <SetupScreen state={backendState} />}
           {!needsSetup && view === 'live' && <LiveView />}
@@ -88,9 +92,11 @@ function MainApp(): React.JSX.Element {
           {!needsSetup && view === 'models' && <ModelsView />}
           {!needsSetup && view === 'settings' && <SettingsView />}
         </main>
+        </ErrorBoundary>
       </div>
       <DropOverlay />
       <NewTaskDialog />
+      <ErrorDetailsDialog />
       <Toaster position="bottom-right" />
     </TooltipProvider>
   )

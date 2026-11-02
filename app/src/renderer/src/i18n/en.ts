@@ -2,6 +2,10 @@ import type { Messages } from './zh-CN'
 
 const en: Messages = {
   app: {
+    crashTitle: 'Something went wrong',
+    crashHint: 'Your data is safe. Reload the window; if this keeps happening, copy the error details and report them.',
+    reload: 'Reload',
+    copyError: 'Copy error details',
     demoMode: 'Demo mode',
     demoModeHint:
       'The backend is not connected yet, so transcripts are simulated. Playback, editing and export all work.'
@@ -309,6 +313,23 @@ const en: Messages = {
     stage2: 'Installing remaining dependencies (2/2)',
     stage3: 'Finishing…',
     hint: 'The app starts automatically when done. Closing it midway is safe; you can install again next time.'
+  },
+  errors: {
+    title: 'An error occurred',
+    details: 'Details',
+    dialogTitle: 'Error details',
+    sourceLabel: 'Source',
+    time: 'Time',
+    copy: 'Copy details',
+    copied: 'Copied to clipboard',
+    count: '{{count}} errors recorded this session',
+    source: {
+      renderer: 'Interface',
+      render: 'Rendering',
+      overlay: 'Floating subtitles',
+      main: 'Main process',
+      backend: 'Backend'
+    }
   },
   common: { cancel: 'Cancel', close: 'Close', ok: 'OK' }
 }

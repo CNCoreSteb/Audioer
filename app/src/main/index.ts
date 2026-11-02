@@ -5,6 +5,7 @@ import { writeFile } from 'node:fs/promises'
 import { MEDIA_EXTENSIONS } from '../shared/types'
 import { handleMediaRequest, MEDIA_SCHEME } from './media-protocol'
 import { BackendManager } from './backend'
+import { installMainErrorHandlers, watchWindow } from './errors'
 import { measureMirrors, RuntimeInstaller, type Mirror } from './runtime'
 import { dataDir, defaultDataDir, getConfig, saveConfig } from './config'
 import { closeOverlay, registerOverlayIpc } from './overlay'
@@ -29,6 +30,9 @@ let mainWindow: BrowserWindow | null = null
 const backend = new BackendManager()
 // AUDIOER_DEMO=1：不启动后端，界面使用演示数据（UI 开发、无 GPU 环境、界面自动化测试）
 const demoMode = process.env['AUDIOER_DEMO'] === '1'
+
+// 全局异常兜底（命令行安装模式下异常走退出码与标准输出，不安装）
+if (!process.argv.some((a) => a.startsWith('--install-runtime='))) installMainErrorHandlers(() => mainWindow)
 
 function createWindow(): void {
   const dark = nativeTheme.shouldUseDarkColors
@@ -55,6 +59,7 @@ function createWindow(): void {
   })
 
   mainWindow.on('ready-to-show', () => mainWindow?.show())
+  watchWindow(mainWindow)
   // The overlay is a child of the session, not of the window: close it with the main window
   mainWindow.on('closed', () => {
     mainWindow = null

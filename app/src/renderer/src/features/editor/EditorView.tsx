@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { FileAudio, FileVideo, Redo2, Search, Undo2, Upload } from 'lucide-react'
 import type { Task } from '@shared/types'
+import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -28,6 +29,7 @@ export function EditorView(): React.JSX.Element {
 }
 
 function TaskEditor({ task }: { task: Task }): React.JSX.Element {
+  const { t } = useTranslation()
   const url = useMemo(() => mediaUrl(task.filePath), [task.filePath])
   const [zoom, setZoom] = useState(40)
   const editable = task.status === 'done'
@@ -50,7 +52,13 @@ function TaskEditor({ task }: { task: Task }): React.JSX.Element {
       </div>
 
       <div className="bg-sidebar border-t px-2 pt-2">
-        <Waveform task={task} url={url} zoom={zoom} editable={editable} />
+        {/* 波形只是预览：出错时降级为提示，不影响播放与编辑 */}
+        <ErrorBoundary
+          name="waveform"
+          fallback={<div className="text-muted-foreground flex h-[84px] items-center justify-center text-xs">{t('editor.waveformUnavailable')}</div>}
+        >
+          <Waveform task={task} url={url} zoom={zoom} editable={editable} />
+        </ErrorBoundary>
       </div>
       <PlayerControls zoom={zoom} onZoom={setZoom} />
     </section>

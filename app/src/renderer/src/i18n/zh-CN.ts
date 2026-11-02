@@ -1,5 +1,9 @@
 const zhCN = {
   app: {
+    crashTitle: '界面出错了',
+    crashHint: '已有数据不受影响。可以重新加载界面；如果反复出现，请复制错误信息反馈。',
+    reload: '重新加载',
+    copyError: '复制错误信息',
     demoMode: '演示模式',
     demoModeHint: '后端尚未连接，转写结果为模拟数据。界面、播放、编辑与导出均可正常使用。'
   },
@@ -305,6 +309,23 @@ const zhCN = {
     stage2: '正在安装其余依赖（2/2）',
     stage3: '正在完成安装…',
     hint: '下载完成后会自动启动。中途关闭应用不会损坏已有数据，下次打开可重新安装。'
+  },
+  errors: {
+    title: '出现异常',
+    details: '详情',
+    dialogTitle: '异常详情',
+    sourceLabel: '来源',
+    time: '时间',
+    copy: '复制详情',
+    copied: '已复制到剪贴板',
+    count: '本次运行共记录 {{count}} 条异常',
+    source: {
+      renderer: '界面',
+      render: '界面渲染',
+      overlay: '悬浮字幕',
+      main: '主进程',
+      backend: '后端'
+    }
   },
   common: { cancel: '取消', close: '关闭', ok: '确定' }
 }

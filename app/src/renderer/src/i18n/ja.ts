@@ -2,6 +2,10 @@ import type { Messages } from './zh-CN'
 
 const ja: Messages = {
   app: {
+    crashTitle: '画面でエラーが発生しました',
+    crashHint: 'データは失われていません。再読み込みしてください。繰り返し発生する場合はエラー情報をコピーして報告してください。',
+    reload: '再読み込み',
+    copyError: 'エラー情報をコピー',
     demoMode: 'デモモード',
     demoModeHint:
       'バックエンドが未接続のため、文字起こし結果はシミュレーションです。再生・編集・書き出しは通常どおり使えます。'
@@ -309,6 +313,23 @@ const ja: Messages = {
     stage2: '残りの依存関係をインストール中（2/2）',
     stage3: '仕上げ中…',
     hint: '完了すると自動的に起動します。途中で閉じても問題ありません。次回また始められます。'
+  },
+  errors: {
+    title: 'エラーが発生しました',
+    details: '詳細',
+    dialogTitle: 'エラーの詳細',
+    sourceLabel: '発生元',
+    time: '時刻',
+    copy: '詳細をコピー',
+    copied: 'クリップボードにコピーしました',
+    count: 'この起動中に {{count}} 件のエラーを記録',
+    source: {
+      renderer: '画面',
+      render: '画面描画',
+      overlay: 'フローティング字幕',
+      main: 'メインプロセス',
+      backend: 'バックエンド'
+    }
   },
   common: { cancel: 'キャンセル', close: '閉じる', ok: 'OK' }
 }
