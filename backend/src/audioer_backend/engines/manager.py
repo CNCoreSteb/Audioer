@@ -1,0 +1,171 @@
+"""引擎管理：按需加载 / LRU 卸载模型，GPU 推理串行化（实时请求优先于文件任务）。"""
+
+from __future__ import annotations
+
+import importlib.util
+import logging
+import threading
+from collections import OrderedDict
+from typing import Callable
+
+import numpy as np
+
+from ..models.catalog import ALL_ENTRIES, ALIGNER, PREFERENCE
+from ..models.store import ModelStore
+from .base import AsrEngine, EngineResult
+
+log = logging.getLogger(__name__)
+
+
+class PriorityLock:
+    """两级优先级互斥锁：有高优先级（实时）等待时，低优先级（文件任务）让行。
+
+    文件任务按 ~30 秒的块逐块申请锁，因此实时请求最多等待一个块的推理时间。
+    """
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._locked = False
+        self._high_waiting = 0
+
+    def acquire(self, high: bool) -> None:
+        with self._cond:
+            if high:
+                self._high_waiting += 1
+                try:
+                    self._cond.wait_for(lambda: not self._locked)
+                finally:
+                    self._high_waiting -= 1
+            else:
+                self._cond.wait_for(lambda: not self._locked and self._high_waiting == 0)
+            self._locked = True
+
+    def release(self) -> None:
+        with self._cond:
+            self._locked = False
+            self._cond.notify_all()
+
+
+def engine_unavailable_reason(engine: str) -> str | None:
+    """检查引擎依赖是否已安装，返回不可用原因（中文，供前端显示）。"""
+    if engine == "faster-whisper":
+        return None if importlib.util.find_spec("faster_whisper") else "未安装 faster-whisper"
+    if engine == "qwen3-asr":
+        return None if importlib.util.find_spec("qwen_asr") else "未安装 Qwen3-ASR 依赖（uv sync --extra qwen）"
+    if engine == "hf-transformers":
+        return "暂未支持（kotoba-whisper v2.2 的说话人分离流程尚未接入）"
+    return f"未知引擎：{engine}"
+
+
+def resolve_device(pref: str) -> str:
+    if pref in ("cuda", "cpu"):
+        return pref
+    try:
+        import torch
+
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    except Exception:
+        return "cpu"
+
+
+class NoModelError(RuntimeError):
+    pass
+
+
+class EngineManager:
+    def __init__(
+        self,
+        store: ModelStore,
+        device: str,
+        max_loaded: int = 2,
+        loader: Callable[[str], AsrEngine] | None = None,
+    ) -> None:
+        self.store = store
+        self.device = device
+        self.max_loaded = max(1, max_loaded)
+        self._loaded: OrderedDict[str, AsrEngine] = OrderedDict()
+        self._load_lock = threading.Lock()
+        self.gpu = PriorityLock()
+        # 测试时可注入假的加载函数
+        self._loader = loader or self._default_loader
+
+    # ------------------------------------------------------------ 模型选择
+
+    def usable(self, model_id: str) -> bool:
+        entry = ALL_ENTRIES.get(model_id)
+        return (
+            entry is not None
+            and engine_unavailable_reason(entry.engine) is None
+            and self.store.is_installed(model_id)
+        )
+
+    def resolve(self, model_id: str, language: str) -> str:
+        """把 'auto' 解析为具体模型；指定模型不可用时报错。"""
+        if model_id != "auto":
+            if not self.usable(model_id):
+                raise NoModelError(f"模型 {model_id} 未安装或不可用")
+            return model_id
+        for candidate in PREFERENCE.get(language, PREFERENCE["auto"]):
+            entry = ALL_ENTRIES[candidate]
+            if (language == "auto" or language in entry.languages) and self.usable(candidate):
+                return candidate
+        raise NoModelError("没有可用的识别模型，请先在“模型”页面下载")
+
+    def can_translate(self, model_id: str) -> bool:
+        entry = ALL_ENTRIES.get(model_id)
+        return bool(entry and entry.can_translate)
+
+    # ------------------------------------------------------------ 加载 / 卸载
+
+    def _default_loader(self, model_id: str) -> AsrEngine:
+        entry = ALL_ENTRIES[model_id]
+        model_dir = self.store.dir_for(model_id)
+        if entry.engine == "faster-whisper":
+            from .faster_whisper_engine import FasterWhisperEngine
+
+            return FasterWhisperEngine(model_id, model_dir, self.device, entry.vram_mb)
+        if entry.engine == "qwen3-asr":
+            from .qwen_engine import QwenAsrEngine
+
+            aligner = self.store.dir_for(ALIGNER.id) if self.store.is_installed(ALIGNER.id) else None
+            return QwenAsrEngine(model_id, model_dir, aligner, self.device, entry.vram_mb)
+        raise NoModelError(engine_unavailable_reason(entry.engine) or entry.engine)
+
+    def get(self, model_id: str) -> AsrEngine:
+        with self._load_lock:
+            engine = self._loaded.get(model_id)
+            if engine is not None:
+                self._loaded.move_to_end(model_id)
+                return engine
+            # 超出驻留上限时先卸载最久未用的模型，避免显存不足
+            while len(self._loaded) >= self.max_loaded:
+                old_id, old = self._loaded.popitem(last=False)
+                log.info("卸载模型 %s", old_id)
+                old.unload()
+            engine = self._loader(model_id)
+            self._loaded[model_id] = engine
+            return engine
+
+    def unload(self, model_id: str) -> None:
+        with self._load_lock:
+            engine = self._loaded.pop(model_id, None)
+        if engine is not None:
+            engine.unload()
+
+    def unload_all(self) -> None:
+        for model_id in list(self._loaded):
+            self.unload(model_id)
+
+    def loaded_ids(self) -> list[str]:
+        return list(self._loaded)
+
+    # ------------------------------------------------------------ 推理
+
+    def transcribe(self, model_id: str, audio: np.ndarray, *, high_priority: bool, **kwargs) -> EngineResult:
+        """在 GPU 锁内执行一次识别（阻塞调用，请在线程池中运行）。"""
+        engine = self.get(model_id)
+        self.gpu.acquire(high_priority)
+        try:
+            return engine.transcribe(audio, **kwargs)
+        finally:
+            self.gpu.release()

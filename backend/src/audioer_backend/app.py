@@ -1,0 +1,268 @@
+"""HTTP / WebSocket 接口。
+
+REST:
+    GET    /v1/health
+    GET    /v1/models                    POST /v1/models/{id}/download?source=   DELETE /v1/models/{id}
+    POST   /v1/models/{id}/cancel
+    GET    /v1/tasks                     POST /v1/tasks   POST /v1/tasks/import
+    POST   /v1/tasks/{id}/cancel|retry   DELETE /v1/tasks/{id}   PUT /v1/tasks/{id}/segments
+    PUT    /v1/secrets                   （仅供 Electron 主进程推送 API Key）
+WebSocket:
+    /v1/events     任务 / 模型状态推送
+    /v1/realtime   实时转写会话
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from typing import Callable
+
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import TypeAdapter, ValidationError
+
+from . import __version__
+from .config import Settings
+from .engines.manager import EngineManager, NoModelError, engine_unavailable_reason, resolve_device
+from .events import EventHub
+from .live import LiveSession
+from .models.store import ModelStore
+from .schemas import (
+    CreateTasksRequest,
+    ImportLiveInput,
+    LiveClientMessage,
+    LiveStart,
+    ModelEvent,
+    Segment,
+    SecretsPayload,
+)
+from .tasks import TaskManager
+from .translate import TranslationError, create_translator
+
+log = logging.getLogger(__name__)
+
+_live_message = TypeAdapter(LiveClientMessage)
+
+
+@dataclass
+class AppState:
+    settings: Settings
+    hub: EventHub
+    store: ModelStore
+    engines: EngineManager
+    tasks: TaskManager
+    secrets: dict[str, str] = field(default_factory=dict)
+    # 实时会话使用的 VAD 工厂（测试时替换为假实现）
+    vad_factory: Callable = None  # type: ignore[assignment]
+
+
+def build_state(settings: Settings, hub: EventHub | None = None, engine_loader=None, vad_factory=None, **task_kwargs) -> AppState:
+    hub = hub or EventHub()
+    device = resolve_device(settings.device)
+    engines_ref: dict[str, EngineManager] = {}
+
+    store = ModelStore(
+        settings.models_dir,
+        publish=lambda info: hub.publish(ModelEvent(model=info).dump()),
+        engine_unavailable_reason=engine_unavailable_reason,
+        before_delete=lambda mid: engines_ref["e"].unload(mid) if "e" in engines_ref else None,
+    )
+    engines = EngineManager(store, device, settings.max_loaded_models, loader=engine_loader)
+    engines_ref["e"] = engines
+    tasks = TaskManager(settings.tasks_file, engines, hub.publish, **task_kwargs)
+    if vad_factory is None:
+        from .vad import StreamingVad
+
+        vad_factory = StreamingVad
+    return AppState(settings=settings, hub=hub, store=store, engines=engines, tasks=tasks, vad_factory=vad_factory)
+
+
+def create_app(state: AppState) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        state.hub.bind(asyncio.get_running_loop())
+        state.tasks.start()
+        log.info("Audioer 后端已启动：设备 %s，数据目录 %s", state.engines.device, state.settings.data_dir)
+        yield
+        await state.tasks.stop()
+        await state.store.shutdown()
+        state.engines.unload_all()
+
+    app = FastAPI(title="Audioer Backend", version=__version__, lifespan=lifespan)
+    # 渲染进程来自 file:// 或 Vite 开发服务器；后端只监听回环地址
+    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+    # ------------------------------------------------------------ 健康检查
+
+    @app.get("/v1/health")
+    def health() -> dict:
+        info: dict = {"status": "ok", "version": __version__, "device": state.engines.device}
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                free, total = torch.cuda.mem_get_info()
+                info["gpu"] = {
+                    "name": torch.cuda.get_device_name(0),
+                    "vramFreeMB": free // 2**20,
+                    "vramTotalMB": total // 2**20,
+                }
+        except Exception:  # noqa: BLE001
+            pass
+        info["loadedModels"] = state.engines.loaded_ids()
+        info["engines"] = {
+            e: engine_unavailable_reason(e) or "ok" for e in ("faster-whisper", "qwen3-asr", "hf-transformers")
+        }
+        return info
+
+    # ------------------------------------------------------------ 模型
+
+    @app.get("/v1/models")
+    def list_models() -> list[dict]:
+        return [m.dump() for m in state.store.list()]
+
+    @app.post("/v1/models/{model_id}/download", status_code=202)
+    async def download_model(model_id: str, source: str = "huggingface") -> None:
+        try:
+            await state.store.download(model_id, source)
+        except KeyError:
+            raise HTTPException(404, "未知模型")
+        except (RuntimeError, ValueError) as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.post("/v1/models/{model_id}/cancel", status_code=204)
+    async def cancel_download(model_id: str) -> None:
+        await state.store.cancel(model_id)
+
+    @app.delete("/v1/models/{model_id}", status_code=204)
+    def delete_model(model_id: str) -> None:
+        try:
+            state.store.delete(model_id)
+        except KeyError:
+            raise HTTPException(404, "未知模型")
+
+    # ------------------------------------------------------------ 文件任务
+
+    def _task_or_404(task_id: str):
+        try:
+            return state.tasks.get(task_id)
+        except KeyError:
+            raise HTTPException(404, "任务不存在")
+
+    @app.get("/v1/tasks")
+    def list_tasks() -> list[dict]:
+        return [t.dump() for t in state.tasks.list()]
+
+    @app.post("/v1/tasks", status_code=201)
+    def create_tasks(body: CreateTasksRequest) -> list[dict]:
+        return [t.dump() for t in state.tasks.create(body.inputs, body.options)]
+
+    @app.post("/v1/tasks/import", status_code=201)
+    def import_live(body: ImportLiveInput) -> dict:
+        return state.tasks.import_live(body).dump()
+
+    @app.post("/v1/tasks/{task_id}/cancel", status_code=204)
+    def cancel_task(task_id: str) -> None:
+        _task_or_404(task_id)
+        state.tasks.cancel(task_id)
+
+    @app.post("/v1/tasks/{task_id}/retry", status_code=204)
+    def retry_task(task_id: str) -> None:
+        _task_or_404(task_id)
+        state.tasks.retry(task_id)
+
+    @app.delete("/v1/tasks/{task_id}", status_code=204)
+    def remove_task(task_id: str) -> None:
+        state.tasks.remove(task_id)
+
+    @app.put("/v1/tasks/{task_id}/segments", status_code=204)
+    def save_segments(task_id: str, segments: list[Segment]) -> None:
+        _task_or_404(task_id)
+        state.tasks.save_segments(task_id, segments)
+
+    # ------------------------------------------------------------ 密钥
+
+    @app.put("/v1/secrets", status_code=204)
+    def put_secrets(body: SecretsPayload) -> None:
+        # 整体替换：主进程每次推送全部密钥，删除的密钥随之消失
+        state.secrets = dict(body.secrets)
+
+    # ------------------------------------------------------------ 推送
+
+    @app.websocket("/v1/events")
+    async def events(ws: WebSocket) -> None:
+        await ws.accept()
+        try:
+            async for event in state.hub.subscribe():
+                await ws.send_json(event)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+
+    # ------------------------------------------------------------ 实时会话
+
+    @app.websocket("/v1/realtime")
+    async def realtime(ws: WebSocket) -> None:
+        await ws.accept()
+        send_lock = asyncio.Lock()
+
+        async def send(msg: dict) -> None:
+            async with send_lock:
+                await ws.send_json(msg)
+
+        session: LiveSession | None = None
+        try:
+            try:
+                first = _live_message.validate_python(await ws.receive_json())
+            except ValidationError as exc:
+                await send({"type": "error", "message": f"首条消息必须是 start：{exc.errors()[0]['msg']}"})
+                await ws.close()
+                return
+            if not isinstance(first, LiveStart):
+                await ws.close()
+                return
+            cfg = first.config
+
+            translator = None
+            if cfg.translation.enabled:
+                try:
+                    translator = create_translator(cfg.translator or _default_translator(cfg), state.secrets)
+                except TranslationError as exc:
+                    # 翻译配置有误不阻止转写，只提示
+                    await send({"type": "error", "message": f"翻译未启用：{exc}"})
+
+            session = LiveSession(cfg, state.engines, send, vad=state.vad_factory(), translator=translator)
+            if not await session.start():
+                await ws.close()
+                return
+
+            while True:
+                msg = await ws.receive()
+                if msg["type"] == "websocket.disconnect":
+                    raise WebSocketDisconnect()
+                if msg.get("bytes") is not None:
+                    await session.feed(msg["bytes"])
+                elif msg.get("text") is not None:
+                    parsed = _live_message.validate_json(msg["text"])
+                    if parsed.type == "stop":
+                        await session.stop()
+                        session = None
+                        await ws.close()
+                        return
+        except WebSocketDisconnect:
+            pass
+        except NoModelError as exc:
+            await send({"type": "error", "message": str(exc)})
+        finally:
+            if session is not None:
+                await session.abort()
+
+    return app
+
+
+def _default_translator(cfg):
+    from .schemas import TranslatorConfig
+
+    return TranslatorConfig(engine=cfg.translation.engine)
