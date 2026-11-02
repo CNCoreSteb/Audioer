@@ -51,6 +51,13 @@ class ModelInfo(CamelModel):
     unavailable_reason: str | None = None
 
 
+class ImportModelRequest(CamelModel):
+    """手动导入：把用户目录登记为某个模型（或其辅助模型）。"""
+
+    entry_id: str
+    path: str
+
+
 # ---------------------------------------------------------------- 转写结果
 
 

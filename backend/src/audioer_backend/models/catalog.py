@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
+from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -120,6 +122,42 @@ CATALOG: tuple[CatalogEntry, ...] = (
 )
 
 ALL_ENTRIES: dict[str, CatalogEntry] = {e.id: e for e in (*CATALOG, ALIGNER)}
+
+# 手动下载时必须存在的关键文件（其余小文件建议一并下载）
+REQUIRED_FILES: dict[str, tuple[str, ...]] = {
+    "faster-whisper": ("config.json", "model.bin", "tokenizer.json", "preprocessor_config.json"),
+    "qwen3-asr": (
+        "config.json",
+        "preprocessor_config.json",
+        "tokenizer_config.json",
+        "vocab.json",
+        "merges.txt",
+        "*.safetensors",
+    ),
+    "hf-transformers": ("config.json", "*.safetensors"),
+}
+
+
+def validate_model_dir(entry: CatalogEntry, path: Path) -> list[str]:
+    """检查目录是否包含该模型的必要文件，返回缺失项（空列表表示完整）。"""
+    if not path.is_dir():
+        return [str(path)]
+    missing: list[str] = []
+    for pattern in REQUIRED_FILES.get(entry.engine, ()):
+        if "*" in pattern:
+            if not any(p.is_file() for p in path.glob(pattern)):
+                missing.append(pattern)
+        elif not (path / pattern).is_file():
+            missing.append(pattern)
+    # 分片权重：索引里列出的每个分片都必须存在
+    index = path / "model.safetensors.index.json"
+    if index.is_file():
+        try:
+            shards = set(json.loads(index.read_text(encoding="utf-8"))["weight_map"].values())
+        except (ValueError, KeyError):
+            shards = set()
+        missing += sorted(s for s in shards if not (path / s).is_file())
+    return missing
 
 # 'auto' 时各语言的首选顺序（只会选中已安装且引擎可用的模型）
 PREFERENCE: dict[str, tuple[str, ...]] = {

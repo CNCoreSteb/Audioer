@@ -8,11 +8,8 @@ from pathlib import Path
 
 
 def _default_data_dir() -> Path:
-    # Windows 下放到 %LOCALAPPDATA%\Audioer\backend，其它平台放到 ~/.local/share/audioer
-    base = os.environ.get("LOCALAPPDATA")
-    if base:
-        return Path(base) / "Audioer" / "backend"
-    return Path.home() / ".local" / "share" / "audioer"
+    # 默认放在运行目录下的 data/（便携式）；由 Electron 启动时会通过 AUDIOER_DATA_DIR 显式指定
+    return Path.cwd() / "data"
 
 
 @dataclass(frozen=True)
@@ -24,6 +21,8 @@ class Settings:
     device: str = field(default_factory=lambda: os.environ.get("AUDIOER_DEVICE", "auto"))
     # 同时驻留显存的模型数量上限（显存有限时设为 1）
     max_loaded_models: int = field(default_factory=lambda: int(os.environ.get("AUDIOER_MAX_LOADED_MODELS", "2")))
+    # 启动方（Electron）给的实例标识，通过 /v1/health 回报，用于识别上次遗留的自家进程
+    instance: str = field(default_factory=lambda: os.environ.get("AUDIOER_INSTANCE", ""))
 
     @property
     def models_dir(self) -> Path:

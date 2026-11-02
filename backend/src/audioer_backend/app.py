@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Callable
@@ -33,6 +34,7 @@ from .models.store import ModelStore
 from .schemas import (
     CreateTasksRequest,
     ImportLiveInput,
+    ImportModelRequest,
     LiveClientMessage,
     LiveStart,
     ModelEvent,
@@ -99,7 +101,14 @@ def create_app(state: AppState) -> FastAPI:
 
     @app.get("/v1/health")
     def health() -> dict:
-        info: dict = {"status": "ok", "version": __version__, "device": state.engines.device}
+        info: dict = {
+            "status": "ok",
+            "version": __version__,
+            "device": state.engines.device,
+            "pid": os.getpid(),
+            "instance": state.settings.instance,
+            "dataDir": str(state.settings.data_dir),
+        }
         try:
             import torch
 
@@ -125,12 +134,40 @@ def create_app(state: AppState) -> FastAPI:
         return [m.dump() for m in state.store.list()]
 
     @app.post("/v1/models/{model_id}/download", status_code=202)
-    async def download_model(model_id: str, source: str = "huggingface") -> None:
+    async def download_model(model_id: str, source: str = "huggingface", threads: int = 8) -> None:
         try:
-            await state.store.download(model_id, source)
+            await state.store.download(model_id, source, threads)
         except KeyError:
             raise HTTPException(404, "未知模型")
         except (RuntimeError, ValueError) as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.get("/v1/models/{model_id}/manual")
+    def manual_info(model_id: str) -> dict:
+        """手动下载说明：仓库地址、目标目录、关键文件。"""
+        try:
+            return {"entries": state.store.manual_info(model_id)}
+        except KeyError:
+            raise HTTPException(404, "未知模型")
+
+    @app.post("/v1/models/{model_id}/verify")
+    def verify_model(model_id: str) -> dict:
+        """校验手动放入目标目录的文件，完整则标记为已安装。"""
+        try:
+            return state.store.verify(model_id).dump()
+        except KeyError:
+            raise HTTPException(404, "未知模型")
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.post("/v1/models/{model_id}/import")
+    def import_model(model_id: str, body: ImportModelRequest) -> dict:
+        """登记用户自己的模型目录（不复制文件）。"""
+        try:
+            return state.store.import_dir(model_id, body.entry_id, body.path).dump()
+        except KeyError:
+            raise HTTPException(404, "未知模型")
+        except ValueError as exc:
             raise HTTPException(400, str(exc))
 
     @app.post("/v1/models/{model_id}/cancel", status_code=204)
