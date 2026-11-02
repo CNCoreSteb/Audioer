@@ -5,6 +5,7 @@ import { writeFile } from 'node:fs/promises'
 import { MEDIA_EXTENSIONS } from '../shared/types'
 import { handleMediaRequest, MEDIA_SCHEME } from './media-protocol'
 import { BackendManager } from './backend'
+import { measureMirrors, RuntimeInstaller, type Mirror } from './runtime'
 import { dataDir, defaultDataDir, getConfig, saveConfig } from './config'
 import { closeOverlay, registerOverlayIpc } from './overlay'
 import { registerRecordingIpc, registerSecretsIpc, registerSystemAudioCapture } from './system-services'
@@ -131,6 +132,9 @@ function registerBackendIpc(): void {
   })
   ipcMain.handle('backend:get-logs', () => backend.getLogs())
   ipcMain.handle('backend:restart', () => backend.restart())
+  ipcMain.handle('backend:install-runtime', (_e, mirror: 'official' | 'china') => backend.installRuntime(mirror))
+  ipcMain.handle('backend:cancel-install', () => backend.cancelInstall())
+  ipcMain.handle('backend:measure-mirrors', () => measureMirrors())
   ipcMain.handle('backend:get-data-dir', () => ({ current: dataDir(), default: defaultDataDir(), custom: !!getConfig().dataDir }))
   // dir 为 null 表示恢复默认；修改后重启后端生效（已有模型不会自动迁移）
   ipcMain.handle('backend:set-data-dir', async (_e, dir: string | null) => {
@@ -141,7 +145,34 @@ function registerBackendIpc(): void {
   })
 }
 
-app.whenReady().then(() => {
+/**
+ * 命令行安装模式（打包离线完整包时使用）：
+ *   Audioer.exe --install-runtime=<目录> [--mirror=auto|official|china]（默认 auto：测速后选更快的源）
+ * 用与首次运行完全相同的安装逻辑把运行环境装到指定目录，然后退出（退出码 0 表示成功）。
+ */
+const installArg = process.argv.find((a) => a.startsWith('--install-runtime='))
+if (installArg) {
+  const target = installArg.slice('--install-runtime='.length)
+  const mirrorArg = process.argv.find((a) => a.startsWith('--mirror='))?.slice('--mirror='.length) ?? 'auto'
+  void app.whenReady().then(async () => {
+    const log = (line: string): void => void process.stdout.write(line + '\n')
+    try {
+      let mirror: Mirror
+      if (mirrorArg === 'official' || mirrorArg === 'china') mirror = mirrorArg
+      else {
+        const { results, recommended } = await measureMirrors()
+        for (const r of results) log(`[audioer] 测速 ${r.mirror}：${r.ok ? `${r.mbps?.toFixed(1)} MB/s，延迟 ${r.latencyMs} ms` : `不可用（${r.error}）`}`)
+        mirror = recommended
+      }
+      log(`[audioer] 使用下载源：${mirror}`)
+      await new RuntimeInstaller().install(mirror, log, (p) => log(`[progress] stage=${p.stage} downloaded=${Math.round(p.downloadedMB)}MB`), target)
+      app.exit(0)
+    } catch (err) {
+      log(`[audioer] 安装失败：${(err as Error).message}`)
+      app.exit(1)
+    }
+  })
+} else app.whenReady().then(() => {
   protocol.handle(MEDIA_SCHEME, handleMediaRequest)
   registerIpc()
   registerOverlayIpc(() => mainWindow)

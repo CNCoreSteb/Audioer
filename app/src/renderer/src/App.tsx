@@ -19,6 +19,7 @@ import { LiveView } from '@/features/live/LiveView'
 import { ModelsView } from '@/features/models/ModelsView'
 import { OverlayApp } from '@/features/overlay/OverlayApp'
 import { SettingsView } from '@/features/settings/SettingsView'
+import { SetupScreen } from '@/features/setup/SetupScreen'
 
 function useBackendSync(): void {
   // 后端实现切换（如托管后端启动完成）时重新订阅并刷新列表
@@ -67,21 +68,25 @@ function MainApp(): React.JSX.Element {
   const { browse } = useAddFiles()
   useGlobalShortcuts(browse)
   const view = useUi((s) => s.view)
+  // 打包版首次运行（或运行环境需要重装）时显示安装向导，代替其它页面
+  const backendState = useBackend((s) => s.state)
+  const needsSetup = backendState?.status === 'setup' || backendState?.status === 'installing'
 
   return (
     <TooltipProvider delayDuration={400}>
       <div className="flex h-full flex-col">
         <TitleBar />
         <main className="flex min-h-0 flex-1">
-          {view === 'live' && <LiveView />}
-          {view === 'transcribe' && (
+          {needsSetup && backendState && <SetupScreen state={backendState} />}
+          {!needsSetup && view === 'live' && <LiveView />}
+          {!needsSetup && view === 'transcribe' && (
             <>
               <TaskSidebar />
               <EditorView />
             </>
           )}
-          {view === 'models' && <ModelsView />}
-          {view === 'settings' && <SettingsView />}
+          {!needsSetup && view === 'models' && <ModelsView />}
+          {!needsSetup && view === 'settings' && <SettingsView />}
         </main>
       </div>
       <DropOverlay />

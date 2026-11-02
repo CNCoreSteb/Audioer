@@ -252,6 +252,8 @@ const en: Messages = {
   },
   backend: {
     status: {
+      setup: 'Runtime not installed',
+      installing: 'Installing runtime…',
       starting: 'Starting backend…',
       running: 'Running',
       external: 'External backend',
@@ -287,6 +289,26 @@ const en: Messages = {
     verify: 'Verify',
     done: '{{name}} is ready',
     imported: 'Imported {{name}}'
+  },
+  setup: {
+    title: 'First run: install the speech engine',
+    desc: 'PyTorch and other runtime components need to be downloaded (about 3 GB, ~5 GB on disk). This happens once; afterwards everything works offline.',
+    target: 'Install location: {{path}}',
+    china: 'China mirrors',
+    chinaDesc: 'Tsinghua PyPI mirror + Aliyun PyTorch mirror',
+    official: 'Official sources',
+    officialDesc: 'PyPI and the official PyTorch servers',
+    recommended: 'Recommended (faster)',
+    measuring: 'Testing speed…',
+    remeasure: 'Test again',
+    unreachable: 'Unreachable',
+    start: 'Install',
+    retry: 'Try again',
+    failed: 'Installation failed: {{error}}',
+    stage1: 'Downloading and installing PyTorch (1/2)',
+    stage2: 'Installing remaining dependencies (2/2)',
+    stage3: 'Finishing…',
+    hint: 'The app starts automatically when done. Closing it midway is safe; you can install again next time.'
   },
   common: { cancel: 'Cancel', close: 'Close', ok: 'OK' }
 }

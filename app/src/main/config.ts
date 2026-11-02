@@ -44,7 +44,20 @@ export function runDir(): string {
   return app.isPackaged ? dirname(process.execPath) : resolve(app.getAppPath(), '..')
 }
 
+/**
+ * 是否为安装版（NSIS）。安装目录里会有卸载程序；卸载 / 升级会清空安装目录，
+ * 所以安装版的默认数据目录不能放在运行目录下。
+ */
+export function isInstalled(): boolean {
+  return app.isPackaged && existsSync(join(dirname(process.execPath), `Uninstall ${app.getName()}.exe`))
+}
+
+/** 默认数据目录：便携版 / 开发时为运行目录下的 data/；安装版为 %LOCALAPPDATA%\Audioer\data。 */
 export function defaultDataDir(): string {
+  if (isInstalled()) {
+    const local = process.env['LOCALAPPDATA'] || app.getPath('appData')
+    return join(local, 'Audioer', 'data')
+  }
   return join(runDir(), 'data')
 }
 
@@ -52,8 +65,8 @@ export function dataDir(): string {
   return getConfig().dataDir || defaultDataDir()
 }
 
-/** 后端源码目录：打包后随应用放在 resources/backend，开发时为仓库中的 backend/。 */
+/** 开发时的后端项目目录（仓库中的 backend/），用 uv run 启动；打包版见 runtime.ts。 */
 export function backendDir(): string | null {
-  const dir = app.isPackaged ? join(process.resourcesPath, 'backend') : resolve(app.getAppPath(), '..', 'backend')
+  const dir = resolve(app.getAppPath(), '..', 'backend')
   return existsSync(join(dir, 'pyproject.toml')) ? dir : null
 }

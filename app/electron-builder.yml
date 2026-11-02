@@ -1,0 +1,33 @@
+# 打包配置：由 scripts/package.mjs 调用（先准备 build/ 下的 Python、uv、后端源码与依赖清单）
+appId: app.audioer.desktop
+productName: Audioer
+directories:
+  output: release
+  buildResources: build-resources
+
+# 渲染进程与主进程已由 electron-vite 打包到 out/，运行时没有 npm 依赖
+files:
+  - out/**
+  - package.json
+npmRebuild: false
+
+extraResources:
+  - from: build/backend # 后端源码 + requirements.txt（由 uv.lock 导出，带哈希）
+    to: backend
+  - from: build/python # 独立 Python 3.12（可任意放置，不依赖系统环境）
+    to: python
+  - from: build/uv # uv.exe，首次运行时安装依赖
+    to: uv
+
+win:
+  # dir：便携版目录（脚本再打成 zip，并据此制作离线完整包）；nsis：安装程序
+  target:
+    - dir
+    - nsis
+
+nsis:
+  oneClick: false
+  perMachine: false # 按用户安装到 %LOCALAPPDATA%\Programs，无需管理员权限
+  allowToChangeInstallationDirectory: true
+  deleteAppDataOnUninstall: false
+  artifactName: ${productName}-${version}-win-x64-setup.${ext}

@@ -1,5 +1,5 @@
 import type { OverlayState } from '../shared/realtime'
-import type { BackendState } from '../shared/backend'
+import type { BackendState, MirrorSpeed, RuntimeMirror } from '../shared/backend'
 
 export type { BackendState }
 
@@ -36,6 +36,11 @@ export interface AudioerBridge {
     onState(cb: (state: BackendState) => void): () => void
     getLogs(): Promise<string[]>
     restart(): Promise<void>
+    /** 打包版首次运行：安装 Python 运行环境（约 5 GB），完成后自动启动后端 */
+    installRuntime(mirror: RuntimeMirror): Promise<void>
+    cancelInstall(): Promise<void>
+    /** 测试各下载源的速度（约 10–20 秒），返回结果与推荐的源 */
+    measureMirrors(): Promise<{ results: MirrorSpeed[]; recommended: RuntimeMirror }>
     getDataDir(): Promise<{ current: string; default: string; custom: boolean }>
     /** null 表示恢复默认；会重启后端 */
     setDataDir(dir: string | null): Promise<BackendState>

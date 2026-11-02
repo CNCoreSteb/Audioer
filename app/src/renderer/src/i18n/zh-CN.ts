@@ -248,6 +248,8 @@ const zhCN = {
   },
   backend: {
     status: {
+      setup: '需要安装运行环境',
+      installing: '正在安装运行环境…',
       starting: '后端启动中…',
       running: '运行中',
       external: '外部后端',
@@ -283,6 +285,26 @@ const zhCN = {
     verify: '校验并完成',
     done: '{{name}} 已就绪',
     imported: '已导入 {{name}}'
+  },
+  setup: {
+    title: '首次运行：安装识别引擎',
+    desc: '需要下载 PyTorch 等运行组件（约 3 GB，占用约 5 GB 磁盘），只需安装一次，之后可离线使用。',
+    target: '安装位置：{{path}}',
+    china: '国内镜像',
+    chinaDesc: '清华大学 PyPI 镜像 + 阿里云 PyTorch 镜像',
+    official: '官方源',
+    officialDesc: 'PyPI 与 PyTorch 官方服务器',
+    recommended: '推荐（测速更快）',
+    measuring: '测速中…',
+    remeasure: '重新测速',
+    unreachable: '不可用',
+    start: '开始安装',
+    retry: '重新安装',
+    failed: '安装失败：{{error}}',
+    stage1: '正在下载并安装 PyTorch（1/2）',
+    stage2: '正在安装其余依赖（2/2）',
+    stage3: '正在完成安装…',
+    hint: '下载完成后会自动启动。中途关闭应用不会损坏已有数据，下次打开可重新安装。'
   },
   common: { cancel: '取消', close: '关闭', ok: '确定' }
 }

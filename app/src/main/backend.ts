@@ -1,7 +1,9 @@
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
-import type { BackendState } from '../shared/backend'
+import { app } from 'electron'
+import type { BackendState, RuntimeMirror } from '../shared/backend'
 import { backendDir, dataDir, getConfig } from './config'
+import { backendCommand, findRuntime, installedRuntimeDir, RuntimeInstaller } from './runtime'
 
 export type { BackendState }
 
@@ -10,7 +12,8 @@ export type { BackendState }
  *
  * - 端口上已有其他人启动的后端（例如开发时手动 `uv run audioer-backend`）：直接复用，状态为 external
  * - 端口上是本应用上次没能正常结束的后端（health.instance 相同）：先结束它再重新启动
- * - 首次启动时 `uv run` 会自动同步依赖（可能需要几分钟），期间状态保持 starting，日志可在设置页查看
+ * - 开发时用 `uv run` 启动（首次会自动同步依赖）；打包版用附带的 Python 启动，
+ *   运行环境未安装时进入 setup 状态，由界面引导用户选择下载源后调用 installRuntime()
  */
 
 interface Health {
@@ -53,6 +56,7 @@ export class BackendManager {
   private stopping = false
   private listeners = new Set<(s: BackendState) => void>()
   private state: BackendState
+  private installer = new RuntimeInstaller()
 
   constructor() {
     this.state = { status: 'stopped', url: this.url, managed: true, dataDir: dataDir() }
@@ -89,7 +93,7 @@ export class BackendManager {
   }
 
   async start(): Promise<void> {
-    if (this.child || this.state.status === 'starting') return
+    if (this.child || this.state.status === 'starting' || this.state.status === 'installing') return
     this.stopping = false
     this.set({ status: 'starting', url: this.url, managed: true, dataDir: dataDir() })
 
@@ -106,11 +110,6 @@ export class BackendManager {
       }
     }
 
-    const dir = backendDir()
-    if (!dir) {
-      this.set({ status: 'error', error: '找不到后端程序目录（backend/）' })
-      return
-    }
     const data = dataDir()
     try {
       mkdirSync(data, { recursive: true })
@@ -119,13 +118,39 @@ export class BackendManager {
       return
     }
 
-    const uv = process.env['AUDIOER_UV'] || 'uv'
-    const args = ['run', '--project', dir, '--extra', 'qwen', 'audioer-backend']
-    this.appendLog(`[audioer] 启动后端：${uv} ${args.join(' ')}（数据目录 ${data}）`)
-    const child = spawn(uv, args, {
-      cwd: dir,
+    // 打包版：用附带的 Python + 已安装的运行环境启动；开发时用 uv run 启动仓库中的 backend/
+    let command: string
+    let args: string[]
+    let cwd: string
+    let extraEnv: Record<string, string> = {}
+    if (app.isPackaged) {
+      const runtime = findRuntime()
+      if (!runtime) {
+        this.set({ status: 'setup', install: { stage: 1, downloadedMB: 0, startedAt: 0, target: installedRuntimeDir() } })
+        return
+      }
+      const cmd = backendCommand(runtime)
+      command = cmd.command
+      args = cmd.args
+      cwd = data
+      extraEnv = cmd.env
+    } else {
+      const dir = backendDir()
+      if (!dir) {
+        this.set({ status: 'error', error: '找不到后端程序目录（backend/）' })
+        return
+      }
+      command = process.env['AUDIOER_UV'] || 'uv'
+      args = ['run', '--project', dir, '--extra', 'qwen', 'audioer-backend']
+      cwd = dir
+    }
+
+    this.appendLog(`[audioer] 启动后端：${command} ${args.join(' ')}（数据目录 ${data}）`)
+    const child = spawn(command, args, {
+      cwd,
       env: {
         ...process.env,
+        ...extraEnv,
         AUDIOER_DATA_DIR: data,
         AUDIOER_PORT: String(getConfig().port),
         AUDIOER_INSTANCE: getConfig().instance,
@@ -169,6 +194,37 @@ export class BackendManager {
       }
       await sleep(HEALTH_INTERVAL)
     }
+  }
+
+  /** 打包版首次运行：安装 Python 运行环境，成功后自动启动后端。 */
+  async installRuntime(mirror: RuntimeMirror): Promise<void> {
+    if (this.state.status !== 'setup') return
+    const target = installedRuntimeDir()
+    const startedAt = Date.now()
+    this.set({ status: 'installing', install: { stage: 1, downloadedMB: 0, startedAt, target } })
+    this.appendLog(`[audioer] 开始安装运行环境（下载源：${mirror === 'china' ? '国内镜像' : '官方'}）`)
+    try {
+      await this.installer.install(
+        mirror,
+        (line) => this.appendLog(line),
+        (p) => this.set({ install: { ...p, startedAt, target } }),
+        target
+      )
+    } catch (err) {
+      const message = (err as Error).message
+      const detail = this.log.slice(-2).join(' / ')
+      this.set({
+        status: 'setup',
+        install: { stage: 1, downloadedMB: 0, startedAt: 0, target, error: `${message}${detail ? `：${detail}` : ''}` }
+      })
+      return
+    }
+    this.set({ status: 'stopped', install: undefined })
+    await this.start()
+  }
+
+  cancelInstall(): void {
+    this.installer.cancel()
   }
 
   async stop(): Promise<void> {

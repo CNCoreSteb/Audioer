@@ -252,6 +252,8 @@ const ja: Messages = {
   },
   backend: {
     status: {
+      setup: 'ランタイム未インストール',
+      installing: 'ランタイムをインストール中…',
       starting: 'バックエンド起動中…',
       running: '実行中',
       external: '外部バックエンド',
@@ -287,6 +289,26 @@ const ja: Messages = {
     verify: '検証して完了',
     done: '{{name}} の準備ができました',
     imported: '{{name}} をインポートしました'
+  },
+  setup: {
+    title: '初回起動：音声認識エンジンのインストール',
+    desc: 'PyTorch などの実行コンポーネント（約 3 GB、ディスク使用量 約 5 GB）をダウンロードします。一度だけで、以降はオフラインで使えます。',
+    target: 'インストール先：{{path}}',
+    china: '中国国内ミラー',
+    chinaDesc: '清華大学 PyPI ミラー + Aliyun PyTorch ミラー',
+    official: '公式ソース',
+    officialDesc: 'PyPI と PyTorch の公式サーバー',
+    recommended: 'おすすめ（高速）',
+    measuring: '速度を測定中…',
+    remeasure: '再測定',
+    unreachable: '接続不可',
+    start: 'インストール',
+    retry: '再試行',
+    failed: 'インストールに失敗しました：{{error}}',
+    stage1: 'PyTorch をダウンロード・インストール中（1/2）',
+    stage2: '残りの依存関係をインストール中（2/2）',
+    stage3: '仕上げ中…',
+    hint: '完了すると自動的に起動します。途中で閉じても問題ありません。次回また始められます。'
   },
   common: { cancel: 'キャンセル', close: '閉じる', ok: 'OK' }
 }
