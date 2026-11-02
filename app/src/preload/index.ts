@@ -21,6 +21,7 @@ const bridge: AudioerBridge = {
     set: (key, value) => ipcRenderer.invoke('secrets:set', key, value),
     has: (key) => ipcRenderer.invoke('secrets:has', key)
   },
+  pushSecretsToBackend: (baseUrl) => ipcRenderer.invoke('secrets:push-to-backend', baseUrl),
   overlay: {
     setOpen: (open) => ipcRenderer.invoke('overlay:set-open', open),
     isOpen: () => ipcRenderer.invoke('overlay:is-open'),

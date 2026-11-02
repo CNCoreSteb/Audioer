@@ -1,0 +1,212 @@
+import type { ApiEvent, ModelInfo, Segment, Task, TranscriptionOptions } from '@shared/types'
+import type { LiveConfig, LiveEvent } from '@shared/realtime'
+import { useSettings } from '@/store/settings'
+import type { AudioerApi, ImportLiveInput, LiveSession, NewTaskInput } from './types'
+
+/** /v1/health 的返回内容（设置页展示用） */
+export interface BackendHealth {
+  status: string
+  version: string
+  device: string
+  gpu?: { name: string; vramFreeMB: number; vramTotalMB: number }
+  loadedModels: string[]
+  engines: Record<string, string>
+}
+
+export class ApiError extends Error {}
+
+/**
+ * 真实后端（FastAPI）实现。REST 负责增删改查，/v1/events WebSocket 推送任务与下载进度，
+ * /v1/realtime WebSocket 承载实时转写会话。
+ */
+export class HttpApi implements AudioerApi {
+  readonly mode = 'http' as const
+  private listeners = new Set<(e: ApiEvent) => void>()
+  private reconnectDelay = 1000
+  private closed = false
+
+  constructor(
+    readonly baseUrl: string,
+    readonly health: BackendHealth
+  ) {
+    this.connectEvents()
+  }
+
+  private get wsBase(): string {
+    return this.baseUrl.replace(/^http/, 'ws')
+  }
+
+  // ------------------------------------------------------------ 事件推送
+
+  private connectEvents(): void {
+    if (this.closed) return
+    const ws = new WebSocket(`${this.wsBase}/v1/events`)
+    ws.onopen = () => {
+      this.reconnectDelay = 1000
+    }
+    ws.onmessage = (msg) => {
+      const event = JSON.parse(msg.data as string) as ApiEvent
+      for (const l of this.listeners) l(event)
+    }
+    ws.onclose = () => {
+      // 后端重启时自动重连（指数退避，最长 10 秒）
+      setTimeout(() => this.connectEvents(), this.reconnectDelay)
+      this.reconnectDelay = Math.min(10_000, this.reconnectDelay * 2)
+    }
+  }
+
+  subscribe(listener: (event: ApiEvent) => void): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  // ------------------------------------------------------------ REST
+
+  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    let res: Response
+    try {
+      res = await fetch(this.baseUrl + path, {
+        method,
+        headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body)
+      })
+    } catch {
+      throw new ApiError('无法连接后端服务')
+    }
+    if (!res.ok) {
+      // FastAPI 的错误格式为 {detail: string | 校验错误数组}
+      let detail = `${res.status}`
+      try {
+        const data = (await res.json()) as { detail?: unknown }
+        detail = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail)
+      } catch {
+        /* 非 JSON 响应，保留状态码 */
+      }
+      throw new ApiError(detail)
+    }
+    if (res.status === 204 || res.status === 202) return undefined as T
+    return (await res.json()) as T
+  }
+
+  listModels(): Promise<ModelInfo[]> {
+    return this.request('GET', '/v1/models')
+  }
+
+  async downloadModel(id: string): Promise<void> {
+    const source = useSettings.getState().modelSource
+    await this.request('POST', `/v1/models/${encodeURIComponent(id)}/download?source=${source}`)
+  }
+
+  async cancelDownload(id: string): Promise<void> {
+    await this.request('POST', `/v1/models/${encodeURIComponent(id)}/cancel`)
+  }
+
+  async deleteModel(id: string): Promise<void> {
+    await this.request('DELETE', `/v1/models/${encodeURIComponent(id)}`)
+  }
+
+  listTasks(): Promise<Task[]> {
+    return this.request('GET', '/v1/tasks')
+  }
+
+  createTasks(inputs: NewTaskInput[], options: TranscriptionOptions): Promise<Task[]> {
+    return this.request('POST', '/v1/tasks', { inputs, options })
+  }
+
+  async cancelTask(id: string): Promise<void> {
+    await this.request('POST', `/v1/tasks/${id}/cancel`)
+  }
+
+  async retryTask(id: string): Promise<void> {
+    await this.request('POST', `/v1/tasks/${id}/retry`)
+  }
+
+  async removeTask(id: string): Promise<void> {
+    await this.request('DELETE', `/v1/tasks/${id}`)
+  }
+
+  async saveSegments(id: string, segments: Segment[]): Promise<void> {
+    await this.request('PUT', `/v1/tasks/${id}/segments`, segments)
+  }
+
+  importLiveSession(input: ImportLiveInput): Promise<Task> {
+    return this.request('POST', '/v1/tasks/import', input)
+  }
+
+  async syncSecrets(): Promise<void> {
+    // 由主进程读取加密存储的密钥并直接发给后端，渲染进程拿不到明文
+    await window.audioer?.pushSecretsToBackend(this.baseUrl)
+  }
+
+  // ------------------------------------------------------------ 实时会话
+
+  startLive(config: LiveConfig, onEvent: (e: LiveEvent) => void): Promise<LiveSession> {
+    return WsLiveSession.open(`${this.wsBase}/v1/realtime`, config, onEvent)
+  }
+}
+
+/** 一次实时会话对应一条 WebSocket 连接。 */
+class WsLiveSession implements LiveSession {
+  private ended: Promise<void>
+  private resolveEnded!: () => void
+
+  private constructor(private readonly ws: WebSocket) {
+    this.ended = new Promise((r) => (this.resolveEnded = r))
+  }
+
+  static open(url: string, config: LiveConfig, onEvent: (e: LiveEvent) => void): Promise<WsLiveSession> {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(url)
+      ws.binaryType = 'arraybuffer'
+      const session = new WsLiveSession(ws)
+      let ready = false
+
+      ws.onopen = () => ws.send(JSON.stringify({ type: 'start', config }))
+      ws.onmessage = (msg) => {
+        const event = JSON.parse(msg.data as string) as LiveEvent
+        if (!ready) {
+          // 模型加载完成前的错误（如没有可用模型）直接让 start 失败
+          if (event.type === 'ready') {
+            ready = true
+            resolve(session)
+          } else if (event.type === 'error') {
+            reject(new ApiError(event.message))
+            ws.close()
+          }
+          return
+        }
+        if (event.type === 'ended') session.resolveEnded()
+        onEvent(event)
+      }
+      ws.onerror = () => {
+        if (!ready) reject(new ApiError('无法连接实时转写服务'))
+      }
+      ws.onclose = () => {
+        if (!ready) reject(new ApiError('实时转写连接已关闭'))
+        else session.resolveEnded()
+      }
+    })
+  }
+
+  sendAudio(pcm: Int16Array): void {
+    // 采集端的 Int16Array 总是基于普通 ArrayBuffer（来自 AudioWorklet 的转移）
+    if (this.ws.readyState === WebSocket.OPEN) this.ws.send(pcm as Int16Array<ArrayBuffer>)
+  }
+
+  async stop(): Promise<void> {
+    if (this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'stop' }))
+    // 等后端把剩余的定稿与翻译发完；超时则直接断开
+    await Promise.race([this.ended, new Promise((r) => setTimeout(r, 20_000))])
+    if (this.ws.readyState === WebSocket.OPEN) this.ws.close()
+  }
+}
+
+/** 探测后端是否在线；在线返回健康信息。 */
+export async function probeBackend(baseUrl: string, timeoutMs = 1500): Promise<BackendHealth | null> {
+  try {
+    const res = await fetch(`${baseUrl}/v1/health`, { signal: AbortSignal.timeout(timeoutMs) })
+    return res.ok ? ((await res.json()) as BackendHealth) : null
+  } catch {
+    return null
+  }
+}

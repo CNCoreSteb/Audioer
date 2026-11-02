@@ -47,6 +47,9 @@ export interface AudioerApi {
 
   startLive(config: LiveConfig, onEvent: (e: LiveEvent) => void): Promise<LiveSession>
 
+  /** 让后端拿到最新的翻译 API Key（由 Electron 主进程转交）；演示模式下为空操作 */
+  syncSecrets(): Promise<void>
+
   /** Push channel for task progress and model download updates. Returns an unsubscribe fn. */
   subscribe(listener: (event: ApiEvent) => void): () => void
 }

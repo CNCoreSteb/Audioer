@@ -121,6 +121,7 @@ const zhCN = {
     downloading: '下载中 {{percent}}%',
     cancel: '取消',
     delete: '删除',
+    downloadFailed: '下载失败：{{error}}',
     installed: '已安装',
     recommended: '{{lang}}推荐',
     size: '大小',
@@ -153,6 +154,9 @@ const zhCN = {
     backend: '后端',
     backendUrl: '后端地址',
     backendStatus: '状态',
+    backendConnected: '已连接',
+    reconnect: '重新连接',
+    backendHint: '在 backend 目录运行 uv run audioer-backend 启动后端，然后点击“重新连接”。',
     backendMock: '未连接（演示模式）',
     shortcuts: '快捷键',
     about: '关于'

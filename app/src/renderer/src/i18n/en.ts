@@ -125,6 +125,7 @@ const en: Messages = {
     downloading: 'Downloading {{percent}}%',
     cancel: 'Cancel',
     delete: 'Delete',
+    downloadFailed: 'Download failed: {{error}}',
     installed: 'Installed',
     recommended: 'Best for {{lang}}',
     size: 'Size',
@@ -157,6 +158,9 @@ const en: Messages = {
     backend: 'Backend',
     backendUrl: 'Backend URL',
     backendStatus: 'Status',
+    backendConnected: 'Connected',
+    reconnect: 'Reconnect',
+    backendHint: 'Start the backend with “uv run audioer-backend” in the backend folder, then press Reconnect.',
     backendMock: 'Not connected (demo mode)',
     shortcuts: 'Keyboard shortcuts',
     about: 'About'

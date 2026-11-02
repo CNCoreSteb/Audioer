@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Check, Download, HardDrive, MemoryStick, Trash2, X } from 'lucide-react'
+import { AlertCircle, Check, Download, HardDrive, MemoryStick, Trash2, X } from 'lucide-react'
+import { toast } from 'sonner'
 import type { LanguageCode, ModelInfo } from '@shared/types'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -141,7 +142,7 @@ function ModelCard({ model: m }: { model: ModelInfo }): React.JSX.Element {
               variant="ghost"
               size="sm"
               className="text-muted-foreground hover:text-destructive h-7 gap-1 text-xs"
-              onClick={() => void api.deleteModel(m.id)}
+              onClick={() => void run(() => api.deleteModel(m.id))}
             >
               <Trash2 className="size-3.5" />
               {t('models.delete')}
@@ -154,21 +155,44 @@ function ModelCard({ model: m }: { model: ModelInfo }): React.JSX.Element {
               <div className="text-muted-foreground mb-1 text-xs">{t('models.downloading', { percent })}</div>
               <Progress value={percent} className="h-1.5" />
             </div>
-            <Button variant="ghost" size="sm" className="h-7 gap-1 text-xs" onClick={() => void api.cancelDownload(m.id)}>
+            <Button variant="ghost" size="sm" className="h-7 gap-1 text-xs" onClick={() => void run(() => api.cancelDownload(m.id))}>
               <X className="size-3.5" />
               {t('models.cancel')}
             </Button>
           </>
         )}
         {m.status === 'available' && (
-          <Button size="sm" variant="outline" className="h-7 gap-1.5 text-xs" onClick={() => void api.downloadModel(m.id)}>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 gap-1.5 text-xs"
+            disabled={!!m.unavailableReason}
+            onClick={() => void run(() => api.downloadModel(m.id))}
+          >
             <Download className="size-3.5" />
             {t('models.download')}
           </Button>
         )}
       </div>
+
+      {/* 引擎不可用 / 上次下载失败的原因 */}
+      {(m.unavailableReason || (m.downloadError && m.status === 'available')) && (
+        <p className="text-muted-foreground flex items-start gap-1.5 text-xs">
+          <AlertCircle className={cn('mt-px size-3.5 shrink-0', m.downloadError && 'text-destructive')} />
+          <span className="break-all">{m.unavailableReason ?? t('models.downloadFailed', { error: m.downloadError })}</span>
+        </p>
+      )}
     </div>
   )
+}
+
+/** 执行接口调用，失败时弹出错误提示（例如下载源不受支持、后端未连接）。 */
+async function run(fn: () => Promise<void>): Promise<void> {
+  try {
+    await fn()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : String(err))
+  }
 }
 
 function Stat(props: { label: string; value: string; icon?: React.ReactNode }): React.JSX.Element {

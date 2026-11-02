@@ -19,6 +19,8 @@ export interface AudioerBridge {
     set(key: string, value: string | null): Promise<void>
     has(key: string): Promise<boolean>
   }
+  /** 主进程把解密后的密钥直接发给本机后端（只允许回环地址） */
+  pushSecretsToBackend(baseUrl: string): Promise<void>
   overlay: {
     setOpen(open: boolean): Promise<void>
     isOpen(): Promise<boolean>

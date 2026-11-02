@@ -3,8 +3,8 @@
 本地语音转文字桌面工具，主打中 / 英 / 日三语：**实时转写 + 实时翻译**（系统声音 / 麦克风，悬浮字幕），以及文件转写与字幕编辑。计划支持 Qwen3-ASR、Whisper（faster-whisper）、kotoba-whisper。
 
 ```
-app/       Electron + React 桌面前端（当前阶段）
-backend/   Python 推理后端（FastAPI，待实现）
+app/       Electron + React 桌面前端
+backend/   Python 推理后端（FastAPI + faster-whisper + Qwen3-ASR），见 backend/README.md
 ```
 
 ## 前端
@@ -20,7 +20,7 @@ pnpm build
 pnpm test:e2e <媒体目录> <截图目录>   # 构建后驱动真实 Electron 跑一遍主流程并截图（目录中第一个 .wav 会作为虚拟麦克风输入）
 ```
 
-后端未接入前，前端使用 `MockApi`（标题栏显示“演示模式”）：识别与翻译的文字为模拟数据，但音频采集（含系统声音）、音量检测断句、悬浮字幕、录音、播放、波形、编辑、撤销、查找替换、导出都是真实功能。实时模拟引擎会根据真实音量判断“有人在说话”。
+启动时前端会探测 `http://127.0.0.1:8765`：后端在线则使用真实识别（先 `cd backend && uv run audioer-backend`），否则使用 `MockApi`（标题栏显示“演示模式”）：识别与翻译的文字为模拟数据，但音频采集（含系统声音）、音量检测断句、悬浮字幕、录音、播放、波形、编辑、撤销、查找替换、导出都是真实功能。实时模拟引擎会根据真实音量判断“有人在说话”。
 
 ### 结构
 
@@ -30,7 +30,7 @@ pnpm test:e2e <媒体目录> <截图目录>   # 构建后驱动真实 Electron �
 | `src/preload/` | `window.audioer` 桥接（沙箱 + contextIsolation） |
 | `src/shared/realtime.ts` | 实时协议：WebSocket `/v1/realtime`，客户端发 `start` 配置 + PCM16 16kHz 单声道二进制帧，服务端回 `partial` / `final` / `translation` 事件 |
 | `src/shared/types.ts` | 前后端共享数据结构（Task / Segment / ModelInfo …），后端 Pydantic 模型照此定义 |
-| `src/renderer/src/lib/api/` | `AudioerApi` 接口；`mock.ts` 为演示实现，接后端时新增 `HttpApi` 替换 |
+| `src/renderer/src/lib/api/` | `AudioerApi` 接口；`http.ts` 连接真实后端，`mock.ts` 为演示实现（后端不在线时自动使用） |
 | `src/renderer/src/lib/audio/` | 采集：麦克风 + 系统声音混音，AudioWorklet 输出 100ms PCM16 块，MediaRecorder 同时录音 |
 | `src/renderer/src/lib/segments.ts` | 片段拆分 / 合并 / 调时 / 查找替换（纯函数，有测试） |
 | `src/renderer/src/lib/subtitle.ts` | SRT / VTT / TXT / JSON 导出，中日文按字宽折行 |

@@ -29,6 +29,15 @@ export interface LiveConfig {
     target: TargetLanguage
     engine: TranslationEngine
   }
+  /** Non-secret translator settings; API keys reach the backend separately via the main process */
+  translator?: TranslatorConfig
+}
+
+export interface TranslatorConfig {
+  engine: TranslationEngine
+  provider: 'openai-compatible' | 'deepl'
+  baseUrl: string
+  model: string
 }
 
 export interface LiveSegment {

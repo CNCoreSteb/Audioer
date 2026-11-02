@@ -32,7 +32,7 @@ export const MODEL_CATALOG: Omit<ModelInfo, 'status'>[] = [
     id: 'whisper-large-v3-turbo',
     name: 'Whisper large-v3 turbo',
     engine: 'faster-whisper',
-    repo: 'mobiuslabsgmbh/faster-whisper-large-v3-turbo',
+    repo: 'dropbox-dash/faster-whisper-large-v3-turbo',
     languages: ['zh', 'en', 'ja'],
     recommendedFor: ['en'],
     sizeMB: 1600,

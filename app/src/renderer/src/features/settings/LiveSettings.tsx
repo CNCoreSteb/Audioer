@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Slider } from '@/components/ui/slider'
 import { Textarea } from '@/components/ui/textarea'
+import { api } from '@/lib/api'
 import { isElectron } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { useLive } from '@/store/live'
@@ -68,6 +69,8 @@ function ApiKeyField({ provider }: { provider: CloudProvider }): React.JSX.Eleme
   const save = async (next: string | null): Promise<void> => {
     try {
       await window.audioer!.secrets.set(SECRET_KEY(provider), next)
+      // 已连接后端时立即同步，无需重启
+      await api.syncSecrets().catch(() => {})
       setHasKey(!!next)
       setValue('')
       toast.success(t(next ? 'translation.apiKeySaved' : 'translation.apiKeyCleared'))

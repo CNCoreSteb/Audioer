@@ -25,6 +25,10 @@ export interface ModelInfo {
   status: ModelStatus
   /** 0–1, only meaningful while downloading */
   downloadProgress?: number
+  /** Why the last download failed (cleared when a new one starts) */
+  downloadError?: string
+  /** Set when the engine's dependencies are missing / not supported yet */
+  unavailableReason?: string
 }
 
 export interface Word {

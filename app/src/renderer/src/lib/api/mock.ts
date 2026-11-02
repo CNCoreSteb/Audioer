@@ -316,6 +316,8 @@ export class MockApi implements AudioerApi {
     return clone(task)
   }
 
+  async syncSecrets(): Promise<void> {}
+
   async startLive(config: LiveConfig, onEvent: (e: LiveEvent) => void): Promise<LiveSession> {
     return new MockLiveSession(config, onEvent)
   }

@@ -35,7 +35,8 @@ const win = await app.firstWindow()
 const errors = []
 const watch = (page) => {
   page.on('pageerror', (e) => errors.push(String(e)))
-  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()))
+  // 演示模式下启动时探测后端必然连接失败，Chromium 会把它记为控制台错误，忽略之
+  page.on('console', (m) => m.type() === 'error' && !/ERR_CONNECTION_REFUSED/.test(m.text()) && errors.push(m.text()))
 }
 watch(win)
 await win.waitForLoadState('domcontentloaded')

@@ -125,6 +125,7 @@ const ja: Messages = {
     downloading: 'ダウンロード中 {{percent}}%',
     cancel: 'キャンセル',
     delete: '削除',
+    downloadFailed: 'ダウンロードに失敗しました：{{error}}',
     installed: 'インストール済み',
     recommended: '{{lang}}におすすめ',
     size: 'サイズ',
@@ -157,6 +158,9 @@ const ja: Messages = {
     backend: 'バックエンド',
     backendUrl: 'バックエンド URL',
     backendStatus: '状態',
+    backendConnected: '接続済み',
+    reconnect: '再接続',
+    backendHint: 'backend フォルダーで uv run audioer-backend を実行してから「再接続」を押してください。',
     backendMock: '未接続（デモモード）',
     shortcuts: 'キーボードショートカット',
     about: 'このアプリについて'

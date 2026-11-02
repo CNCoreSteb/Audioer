@@ -69,4 +69,29 @@ export function registerSecretsIpc(): void {
     await writeFile(secretsFile(), JSON.stringify(all))
   })
   ipcMain.handle('secrets:has', async (_e, key: string) => !!(await readSecrets())[key])
+
+  // 把全部密钥解密后直接发给本机后端（PUT /v1/secrets）。渲染进程只提供地址，拿不到明文。
+  ipcMain.handle('secrets:push-to-backend', async (_e, baseUrl: string) => {
+    let url: URL
+    try {
+      url = new URL('/v1/secrets', baseUrl)
+    } catch {
+      throw new Error('后端地址无效')
+    }
+    // 只允许发往本机回环地址，防止被诱导把密钥发到外部服务器
+    if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || !/^https?:$/.test(url.protocol)) {
+      throw new Error('出于安全考虑，API Key 只会发送给本机后端')
+    }
+    const secrets: Record<string, string> = {}
+    for (const key of Object.keys(await readSecrets())) {
+      const value = await getSecret(key)
+      if (value) secrets[key] = value
+    }
+    const res = await fetch(url, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ secrets })
+    })
+    if (!res.ok) throw new Error(`后端拒绝了密钥同步（${res.status}）`)
+  })
 }
