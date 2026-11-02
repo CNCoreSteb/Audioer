@@ -21,7 +21,8 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Callable
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import TypeAdapter, ValidationError
 
@@ -100,6 +101,12 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
     # 最后添加的中间件位于最外层：先拒绝非本机来源，再处理 CORS 等
     app.add_middleware(LocalOnlyMiddleware, extra_allowed=extra_allowed_clients)
+
+    @app.exception_handler(Exception)
+    async def unhandled_error(request: Request, exc: Exception) -> JSONResponse:
+        """未处理的异常：日志里记录完整堆栈，响应中返回异常类型与消息，前端异常详情可直接看到原因。"""
+        log.error("接口异常：%s %s", request.method, request.url.path, exc_info=exc)
+        return JSONResponse(status_code=500, content={"detail": f"后端内部错误：{type(exc).__name__}: {exc}"})
 
     # ------------------------------------------------------------ 健康检查
 

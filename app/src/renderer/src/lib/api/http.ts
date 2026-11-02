@@ -13,7 +13,21 @@ export interface BackendHealth {
   engines: Record<string, string>
 }
 
-export class ApiError extends Error {}
+/** 后端接口错误。消息保持简短（会直接显示在界面上）；请求信息写入堆栈，异常详情里可以看到。 */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly request?: { method: string; path: string; status?: number }
+  ) {
+    super(message)
+    this.name = 'ApiError'
+    if (request && this.stack) {
+      const [first, ...rest] = this.stack.split('\n')
+      const status = request.status !== undefined ? ` → HTTP ${request.status}` : ''
+      this.stack = [first, `    请求：${request.method} ${request.path}${status}`, ...rest].join('\n')
+    }
+  }
+}
 
 /**
  * 真实后端（FastAPI）实现。REST 负责增删改查，/v1/events WebSocket 推送任务与下载进度，
@@ -79,18 +93,18 @@ export class HttpApi implements AudioerApi {
         body: body === undefined ? undefined : JSON.stringify(body)
       })
     } catch {
-      throw new ApiError('无法连接后端服务')
+      throw new ApiError('无法连接后端服务', { method, path })
     }
     if (!res.ok) {
-      // FastAPI 的错误格式为 {detail: string | 校验错误数组}
-      let detail = `${res.status}`
+      // FastAPI 的错误格式为 {detail: string | 校验错误数组}；后端未处理的异常也会带上类型与消息
+      let detail = `后端返回 ${res.status} ${res.statusText}`.trim()
       try {
         const data = (await res.json()) as { detail?: unknown }
-        detail = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail)
+        if (data.detail !== undefined) detail = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail)
       } catch {
-        /* 非 JSON 响应，保留状态码 */
+        /* 非 JSON 响应，使用状态码描述 */
       }
-      throw new ApiError(detail)
+      throw new ApiError(detail, { method, path, status: res.status })
     }
     if (res.status === 204 || res.status === 202) return undefined as T
     return (await res.json()) as T

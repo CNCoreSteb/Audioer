@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import threading
 import time
 import uuid
@@ -41,6 +42,19 @@ def _now_ms() -> int:
 
 class TaskCancelled(Exception):
     pass
+
+
+def _replace_with_retry(src: Path, dst: Path, attempts: int = 10) -> None:
+    """用 src 原子替换 dst。Windows 上目标文件被短暂占用（杀毒、索引、同步盘）时稍后重试。"""
+    for i in range(attempts):
+        try:
+            src.replace(dst)
+            return
+        except PermissionError:
+            if i == attempts - 1:
+                src.unlink(missing_ok=True)
+                raise
+            time.sleep(0.05 * (i + 1))
 
 
 def sentences_to_segments(sentences: list[TimedSentence], offset: float) -> list[Segment]:
@@ -83,12 +97,17 @@ class TaskManager:
         self._wake = asyncio.Event()
         self._cancel: dict[str, threading.Event] = {}
         self._worker: asyncio.Task | None = None
-        self._lock = threading.Lock()
+        # 保护任务字典与 tasks.json 写入：FastAPI 线程池（多个请求并发，如“清除已完成”）和推理线程
+        # 会同时修改 / 保存。可重入，便于在持锁时调用 _save
+        self._lock = threading.RLock()
         self._load()
 
     # ------------------------------------------------------------ 持久化
 
     def _load(self) -> None:
+        # 清理异常退出时残留的临时文件
+        for leftover in self._file.parent.glob(f"{self._file.stem}*.tmp"):
+            leftover.unlink(missing_ok=True)
         if not self._file.exists():
             return
         try:
@@ -105,17 +124,24 @@ class TaskManager:
             log.exception("读取 %s 失败，忽略历史任务", self._file)
 
     def _save(self) -> None:
+        """原子写入 tasks.json。
+
+        整个过程持锁，多个线程同时保存时依次进行（之前共用同一个 tasks.tmp 且未加锁，并发删除任务时
+        会出现 FileNotFoundError / PermissionError，接口返回 500）。临时文件名按线程区分，替换时对
+        Windows 上杀毒软件 / 索引服务短暂占用目标文件的情况做重试。
+        """
         with self._lock:
-            payload = [t.dump() for t in self._tasks.values()]
-        self._file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(self._file)
+            payload = json.dumps([t.dump() for t in self._tasks.values()], ensure_ascii=False)
+            self._file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._file.with_name(f"{self._file.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
+            tmp.write_text(payload, encoding="utf-8")
+            _replace_with_retry(tmp, self._file)
 
     # ------------------------------------------------------------ 对外操作
 
     def list(self) -> list[Task]:
-        return list(self._tasks.values())
+        with self._lock:
+            return list(self._tasks.values())
 
     def get(self, task_id: str) -> Task:
         return self._tasks[task_id]
@@ -135,7 +161,8 @@ class TaskManager:
                 options=options.model_copy(),
                 created_at=_now_ms(),
             )
-            self._tasks[task.id] = task
+            with self._lock:
+                self._tasks[task.id] = task
             created.append(task)
             self._emit(task)
         self._save()
@@ -167,13 +194,15 @@ class TaskManager:
     def remove(self, task_id: str) -> None:
         if task_id in self._cancel:
             self._cancel[task_id].set()
-        self._tasks.pop(task_id, None)
+        with self._lock:
+            self._tasks.pop(task_id, None)
+            self._save()  # 先落盘再通知界面：保存失败时界面不会显示“已删除”
         self._publish_raw(TaskRemovedEvent(id=task_id).dump())
-        self._save()
 
     def save_segments(self, task_id: str, segments: list[Segment]) -> None:
-        self._tasks[task_id].segments = segments
-        self._save()
+        with self._lock:
+            self._tasks[task_id].segments = segments
+            self._save()
 
     def import_live(self, inp: ImportLiveInput) -> Task:
         languages = [s.language for s in inp.segments if s.language]
@@ -193,7 +222,8 @@ class TaskManager:
             created_at=_now_ms(),
             finished_at=_now_ms(),
         )
-        self._tasks[task.id] = task
+        with self._lock:
+            self._tasks[task.id] = task
         self._emit(task)
         self._save()
         return task
