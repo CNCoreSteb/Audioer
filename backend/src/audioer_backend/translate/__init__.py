@@ -31,7 +31,9 @@ class Translator(ABC):
         pass
 
 
-def build_messages(text: str, *, source: str | None, target: str, context: list[str]) -> list[dict]:
+def build_messages(
+    text: str, *, source: str | None, target: str, context: list[str], model: str = ""
+) -> list[dict]:
     """构造同声传译风格的提示词（单独抽出便于测试）。"""
     src = LANG_NAMES.get(source or "", "the source language")
     tgt = LANG_NAMES.get(target, target)
@@ -47,8 +49,10 @@ def build_messages(text: str, *, source: str | None, target: str, context: list[
         messages.append(
             {"role": "system", "content": f"Previous sentences for context (do not translate them):\n{joined}"}
         )
-    # Qwen3 系列的软开关：关闭思考模式以降低延迟（其它模型会忽略这个标记）
-    messages.append({"role": "user", "content": f"{text} /no_think"})
+    # /no_think 是 Qwen3 系列关闭思考模式的软开关，可降低延迟；
+    # 其它模型（如 Gemma）会把它当作待翻译文本的一部分，所以只对 Qwen3 添加
+    suffix = " /no_think" if "qwen3" in model.lower() else ""
+    messages.append({"role": "user", "content": text + suffix})
     return messages
 
 
@@ -80,7 +84,7 @@ class OpenAICompatibleTranslator(Translator):
     async def translate(self, text: str, *, source: str | None, target: str, context: list[str]) -> str:
         payload = {
             "model": self.model,
-            "messages": build_messages(text, source=source, target=target, context=context),
+            "messages": build_messages(text, source=source, target=target, context=context, model=self.model),
             "temperature": 0.2,
             "stream": False,
         }

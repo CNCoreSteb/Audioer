@@ -18,7 +18,12 @@ def test_build_messages_includes_context_and_languages():
     msgs = build_messages("こんにちは", source="ja", target="zh", context=["前の文"])
     assert "Japanese" in msgs[0]["content"] and "Simplified Chinese" in msgs[0]["content"]
     assert "前の文" in msgs[1]["content"]
-    assert msgs[-1]["content"].startswith("こんにちは")
+    assert msgs[-1]["content"] == "こんにちは"
+
+
+def test_no_think_switch_only_for_qwen3():
+    assert build_messages("hi", source="en", target="zh", context=[], model="qwen3:8b")[-1]["content"] == "hi /no_think"
+    assert build_messages("hi", source="en", target="zh", context=[], model="gemma-4-12b")[-1]["content"] == "hi"
 
 
 def test_clean_output_strips_think_blocks_and_quotes():
