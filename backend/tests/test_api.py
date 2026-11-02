@@ -31,7 +31,8 @@ def env(tmp_path, monkeypatch):
     (d / COMPLETE_MARKER).write_text("ok")
     media = tmp_path / "会议.wav"
     media.write_bytes(b"fake")
-    with TestClient(create_app(state)) as client:
+    # TestClient 的连接来源为 "testclient"，需显式放行（真实运行时只允许本机）
+    with TestClient(create_app(state, extra_allowed_clients=frozenset({"testclient"}))) as client:
         yield client, state, engine, media
 
 
@@ -140,3 +141,42 @@ def test_secrets_are_write_only(env):
     assert client.put("/v1/secrets", json={"secrets": {"translation.deepl.apiKey": "x"}}).status_code == 204
     assert state.secrets == {"translation.deepl.apiKey": "x"}
     assert client.get("/v1/secrets").status_code in (404, 405)
+
+
+# ---------------------------------------------------------------- 仅限本机访问
+
+
+def test_loopback_detection():
+    from audioer_backend.net import is_loopback
+
+    for host in ("127.0.0.1", "127.8.9.10", "::1", "[::1]", "::ffff:127.0.0.1", "localhost", "LOCALHOST"):
+        assert is_loopback(host), host
+    for host in ("0.0.0.0", "192.168.1.5", "10.0.0.1", "::", "example.com", "", None, "testclient"):
+        assert not is_loopback(host), host
+
+
+def test_rejects_non_local_clients(env):
+    _client, state, *_ = env
+    app = create_app(state)  # 不放行 testclient：等同于来自非本机的连接
+    with TestClient(app, client=("192.168.1.20", 50000)) as remote:
+        r = remote.get("/v1/health")
+        assert r.status_code == 403 and "本机" in r.text
+        # CORS 预检同样被拒绝（中间件在最外层）
+        assert remote.options("/v1/tasks", headers={"Origin": "http://evil", "Access-Control-Request-Method": "POST"}).status_code == 403
+        from starlette.websockets import WebSocketDisconnect
+
+        with pytest.raises(WebSocketDisconnect):
+            with remote.websocket_connect("/v1/realtime"):
+                pass
+    with TestClient(app, client=("127.0.0.1", 50000)) as local:
+        assert local.get("/v1/health").status_code == 200
+
+
+def test_entry_point_refuses_non_loopback_host(monkeypatch, tmp_path):
+    from audioer_backend import __main__ as entry
+
+    monkeypatch.setenv("AUDIOER_HOST", "0.0.0.0")
+    monkeypatch.setenv("AUDIOER_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(entry.uvicorn, "run", lambda *a, **k: pytest.fail("不应启动服务"))
+    with pytest.raises(SystemExit, match="不是本机回环地址"):
+        entry.main()

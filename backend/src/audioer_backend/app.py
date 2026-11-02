@@ -31,6 +31,7 @@ from .engines.manager import EngineManager, NoModelError, engine_unavailable_rea
 from .events import EventHub
 from .live import LiveSession
 from .models.store import ModelStore
+from .net import LocalOnlyMiddleware
 from .schemas import (
     CreateTasksRequest,
     ImportLiveInput,
@@ -82,7 +83,8 @@ def build_state(settings: Settings, hub: EventHub | None = None, engine_loader=N
     return AppState(settings=settings, hub=hub, store=store, engines=engines, tasks=tasks, vad_factory=vad_factory)
 
 
-def create_app(state: AppState) -> FastAPI:
+def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozenset()) -> FastAPI:
+    """extra_allowed_clients：除本机外额外放行的连接来源，仅测试使用。"""
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         state.hub.bind(asyncio.get_running_loop())
@@ -96,6 +98,8 @@ def create_app(state: AppState) -> FastAPI:
     app = FastAPI(title="Audioer Backend", version=__version__, lifespan=lifespan)
     # 渲染进程来自 file:// 或 Vite 开发服务器；后端只监听回环地址
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+    # 最后添加的中间件位于最外层：先拒绝非本机来源，再处理 CORS 等
+    app.add_middleware(LocalOnlyMiddleware, extra_allowed=extra_allowed_clients)
 
     # ------------------------------------------------------------ 健康检查
 
