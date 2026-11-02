@@ -1,10 +1,12 @@
 // 真实后端端到端检查：由 Electron 托管后端（无需手动启动），先 pnpm build。
 //   node scripts/smoke-backend.mjs <语音目录> <工作目录> [翻译服务地址] [翻译模型]
 // 语音目录需包含 zh_*.wav（虚拟麦克风）与 en_*.wav（文件转写）；工作目录用于截图与临时文件。
-// 会下载 Whisper large-v3 turbo（约 1.5 GB）到默认数据目录，检查结束后保留。
+// 使用独立的临时用户配置，数据目录为 <工作目录>/data（会下载 Whisper large-v3 turbo，约 1.5 GB）；
+// 不会读写用户真实的设置、任务与模型。
 import { _electron as electron } from 'playwright-core'
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { makeTestProfile } from './test-profile.mjs'
 
 const [speechDir, workDir] = process.argv.slice(2, 4).map((p) => p && resolve(p))
 const [translatorUrl, translatorModel] = process.argv.slice(4)
@@ -17,7 +19,8 @@ mkdirSync(shots, { recursive: true })
 const files = readdirSync(speechDir)
 const zh = join(speechDir, files.find((f) => /^zh_.*\.wav$/i.test(f)))
 const en = join(speechDir, files.find((f) => /^en_.*\.wav$/i.test(f)))
-const repoRoot = resolve(import.meta.dirname, '..', '..')
+const testData = join(workDir, 'data')
+const profile = makeTestProfile({ dataDir: testData })
 const MODEL = 'whisper-large-v3-turbo'
 const BACKEND = 'http://127.0.0.1:8765'
 
@@ -35,7 +38,7 @@ if (await health()) {
 
 const app = await electron.launch({
   cwd: resolve(import.meta.dirname, '..'),
-  args: ['.', '--lang=zh-CN', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${zh}`]
+  args: ['.', profile.arg, '--lang=zh-CN', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${zh}`]
 })
 // 文件 / 文件夹选择对话框：按队列依次返回预设路径
 await app.evaluate(({ dialog }) => {
@@ -72,7 +75,7 @@ const card = () => win.locator('div.rounded-xl').filter({ hasText: 'Whisper larg
 await win.waitForLoadState('domcontentloaded')
 await win.evaluate(
   ({ url, model }) => {
-    localStorage.clear()
+    // 临时配置中的 localStorage，与用户真实设置无关
     const state = {
       downloadThreads: 16,
       live: { source: 'mic', language: 'auto', modelId: 'auto', translate: !!url, target: 'en', record: false, endpointMs: 600 },
@@ -93,7 +96,7 @@ await win.waitForFunction(() => !/后端启动中|后端出错|已停止/.test(d
 })
 const h = await health()
 check(!!h && h.instance, `后端由应用自动启动（${((Date.now() - t0) / 1000).toFixed(1)}s，数据目录 ${h?.dataDir}）`)
-check(h?.dataDir === join(repoRoot, 'data'), '默认数据目录为运行目录下的 data/')
+check(h?.dataDir === testData, '后端使用配置中的测试数据目录')
 
 // ---------------- 2. 多线程下载 ----------------
 await nav('模型')
@@ -105,7 +108,7 @@ const speedText = (await card().innerText()).match(/[\d.]+ MB\/s/)?.[0]
 await card().getByText('已安装').waitFor({ timeout: 900000 })
 const secs = (Date.now() - t0) / 1000
 check(true, `多线程下载完成：1547 MB 用时 ${secs.toFixed(0)}s，平均 ${(1547 / secs).toFixed(1)} MB/s（下载中显示 ${speedText ?? '—'}）`)
-const modelDir = join(repoRoot, 'data', 'models', MODEL)
+const modelDir = join(testData, 'models', MODEL)
 check(existsSync(join(modelDir, 'model.bin')) && !readdirSync(modelDir).some((f) => f.endsWith('.part')), '模型文件完整，无残留分段文件')
 
 // ---------------- 3. 文件转写（验证下载的模型可用） ----------------
@@ -154,7 +157,8 @@ await card().getByText('已安装').waitFor({ timeout: 15000 })
 check(true, '从其他文件夹导入后模型可用（只登记路径）')
 await transcribeEn('导入的模型')
 
-// ---------------- 6. 更改数据目录 / 恢复默认 ----------------
+// ---------------- 6. 更改数据目录 / 再改回 ----------------
+// 注意：不测试“恢复默认”——默认数据目录就是用户真实的 data/，测试不能切换过去
 const altDir = join(workDir, 'alt-data')
 rmSync(altDir, { recursive: true, force: true })
 await nav('设置')
@@ -166,8 +170,9 @@ await card().getByRole('button', { name: '下载', exact: true }).waitFor({ time
 check(true, '新数据目录中模型为未安装')
 await nav('设置')
 await shot('d5-settings')
-await win.getByRole('button', { name: '恢复默认' }).click()
-check(await waitDataDir(join(repoRoot, 'data')), '恢复默认数据目录')
+await pick(testData)
+await win.getByRole('button', { name: '更改…' }).click()
+check(await waitDataDir(testData), '改回原数据目录后模型仍在')
 await nav('模型')
 await card().getByText('已安装').waitFor({ timeout: 30000 })
 
@@ -180,6 +185,7 @@ check(existsSync(join(external, 'model.bin')), '删除导入的模型不会删�
 await app.close()
 await new Promise((r) => setTimeout(r, 2000))
 check(!(await health()), '关闭应用后后端进程已结束')
+profile.cleanup()
 
 if (errors.length) {
   console.error(errors.join('\n'))

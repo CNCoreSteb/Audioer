@@ -7,6 +7,7 @@
 import { _electron as electron } from 'playwright-core'
 import { readdirSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { makeTestProfile } from './test-profile.mjs'
 
 const [mediaDir, outDir] = process.argv.slice(2).map((p) => resolve(p))
 if (!mediaDir || !outDir) {
@@ -17,12 +18,15 @@ mkdirSync(outDir, { recursive: true })
 const files = readdirSync(mediaDir).map((f) => join(mediaDir, f))
 const wav = files.find((f) => f.toLowerCase().endsWith('.wav'))
 
+// 独立的临时用户配置与数据目录：不读写用户真实的设置、任务与录音
+const profile = makeTestProfile({ dataDir: join(outDir, 'data') })
 const app = await electron.launch({
   cwd: resolve(import.meta.dirname, '..'),
   // 界面测试使用演示数据，不启动真实后端
   env: { ...process.env, AUDIOER_DEMO: '1' },
   args: [
     '.',
+    profile.arg,
     '--lang=zh-CN',
     '--use-fake-ui-for-media-stream',
     '--use-fake-device-for-media-stream',
@@ -42,9 +46,7 @@ const watch = (page) => {
 }
 watch(win)
 await win.waitForLoadState('domcontentloaded')
-// Start from default settings every run
-await win.evaluate(() => localStorage.clear())
-await win.reload()
+// 临时配置本身就是全新的，无需清空 localStorage
 await win.waitForSelector('text=Audioer')
 
 const shot = async (name, page = win) => {
@@ -134,6 +136,7 @@ await win.waitForTimeout(300)
 await shot('11-live-dark')
 
 await app.close()
+profile.cleanup()
 if (errors.length) {
   console.error('Errors:\n' + errors.join('\n'))
   process.exit(1)

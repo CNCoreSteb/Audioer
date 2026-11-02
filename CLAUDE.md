@@ -89,6 +89,7 @@ node scripts/smoke.mjs <媒体目录> <截图目录>   # 先 pnpm build；驱动
 
 - 端到端脚本会把 `<媒体目录>` 里第一个 `.wav` 作为虚拟麦克风输入（Chromium `--use-file-for-fake-audio-capture`），所有检查项打印 ✓/✗，失败时退出码非 0
 - 改动 UI 或实时链路后，应跑 `pnpm typecheck && pnpm test`，涉及交互的改动再跑一次 smoke 并查看截图
+- **测试绝不能读写用户真实数据**：Electron 测试脚本一律通过 `scripts/test-profile.mjs` 使用临时 `--user-data-dir` 并指定测试数据目录（默认数据目录即用户真实的 `data/`，测试中不能切换过去或在其中下载 / 删除模型）
 - `scripts/smoke.mjs` 以 `AUDIOER_DEMO=1` 运行（不启动后端）
 - `scripts/smoke-backend.mjs <语音目录> <工作目录> [翻译地址] [翻译模型]`：由应用托管真实后端的端到端检查，覆盖自动启动、多线程下载、转写、实时翻译、手动导入、数据目录切换、退出结束后端（需 8765 端口空闲；会下载 Whisper turbo，结束时删除）
 - pnpm 12 默认拦截依赖的构建脚本，允许列表在 `app/pnpm-workspace.yaml` 的 `allowBuilds`（electron 需要下载二进制）

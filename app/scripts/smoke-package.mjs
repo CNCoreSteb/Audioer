@@ -7,6 +7,7 @@ import { _electron as electron } from 'playwright-core'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { makeTestProfile } from './test-profile.mjs'
 
 const [zip, workDir, speechDir] = process.argv.slice(2, 5).map((p) => p && resolve(p))
 if (!zip || !workDir || !speechDir) {
@@ -47,7 +48,10 @@ const check = (cond, msg) => {
   console.log(cond ? '✓' : '✗', msg)
 }
 
-const app = await electron.launch({ executablePath: exe, args: ['--lang=zh-CN'], cwd: root })
+// 独立的临时用户配置：打包版默认也使用 %APPDATA%\Audioer，测试不能动用户的设置
+// （不指定数据目录：验证便携版默认把数据放在解压目录内）
+const profile = makeTestProfile()
+const app = await electron.launch({ executablePath: exe, args: [profile.arg, '--lang=zh-CN'], cwd: root })
 await app.evaluate(({ dialog }) => {
   globalThis.__picks = []
   dialog.showOpenDialog = async () => {
@@ -78,6 +82,7 @@ if (isOffline) {
   await shot('p1-setup')
   if (measureOnly) {
     await app.close()
+    profile.cleanup()
     console.log(errors.length ? errors.join('\n') : 'OK（仅测速）')
     process.exit(errors.length ? 1 : 0)
   }
@@ -130,6 +135,7 @@ await shot('p3-transcribed')
 await app.close()
 await new Promise((r) => setTimeout(r, 2000))
 check(!(await health()), '关闭应用后后端进程已结束')
+profile.cleanup()
 
 if (errors.length) {
   console.error(errors.join('\n'))
