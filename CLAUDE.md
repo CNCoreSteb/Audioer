@@ -69,7 +69,7 @@ Audioer：本地语音转文字桌面工具，主打中 / 英 / 日三语。
 - **开发机**：Windows 10 + RTX 4090 24GB；全局 Python 为 3.14，后端需用 uv 固定 3.12（多数 ASR 依赖尚无 3.14 wheel）
 
 ```
-app/       Electron + React 桌面前端（后端不在线时自动退回 MockApi 演示模式）
+app/       Electron + React 桌面前端（自动托管后端；AUDIOER_DEMO=1 时使用 MockApi 演示数据）
 backend/   Python 推理后端（FastAPI，uv 管理，Python 3.12，torch 2.14.1+cu126）
 ```
 
@@ -89,28 +89,31 @@ node scripts/smoke.mjs <媒体目录> <截图目录>   # 先 pnpm build；驱动
 
 - 端到端脚本会把 `<媒体目录>` 里第一个 `.wav` 作为虚拟麦克风输入（Chromium `--use-file-for-fake-audio-capture`），所有检查项打印 ✓/✗，失败时退出码非 0
 - 改动 UI 或实时链路后，应跑 `pnpm typecheck && pnpm test`，涉及交互的改动再跑一次 smoke 并查看截图
-- `scripts/smoke-backend.mjs <语音目录> <截图目录> [翻译地址] [翻译模型]`：连接真实后端的端到端检查（需先启动后端并下载模型）
+- `scripts/smoke.mjs` 以 `AUDIOER_DEMO=1` 运行（不启动后端）
+- `scripts/smoke-backend.mjs <语音目录> <工作目录> [翻译地址] [翻译模型]`：由应用托管真实后端的端到端检查，覆盖自动启动、多线程下载、转写、实时翻译、手动导入、数据目录切换、退出结束后端（需 8765 端口空闲；会下载 Whisper turbo，结束时删除）
 - pnpm 12 默认拦截依赖的构建脚本，允许列表在 `app/pnpm-workspace.yaml` 的 `allowBuilds`（electron 需要下载二进制）
 
 后端（在 `backend/` 下，一律经 uv）：
 
 ```bash
 uv sync --extra qwen      # 安装依赖（含 Qwen3-ASR 可选组）
-uv run audioer-backend    # 启动，监听 127.0.0.1:8765；修改代码后需重启
+uv run audioer-backend    # 手动启动（桌面应用平时会自动托管）；修改代码后需重启
 uv run pytest             # 测试（假引擎 / 假 VAD，不需要 GPU）
 uv run python scripts/e2e_real.py <语音目录> [--translator-url ...]   # 真实模型验证
 ```
 
 - 运行中的后端会锁住 `.venv\Scripts\audioer-backend.exe`，执行 `uv add` / `uv sync` 前先停止后端
 - Windows 终端为 GBK，查看中文输出时加 `PYTHONUTF8=1 PYTHONIOENCODING=utf-8`
-- 数据目录 `%LOCALAPPDATA%\Audioer\backend`（模型、tasks.json）；测试产生的任务记得清理
+- 数据目录默认为运行目录下的 `data/`（开发时即仓库根目录 `data/`，已 gitignore），存放模型、tasks.json、录音；测试产生的数据记得清理
 
 ## 架构要点
 
 - **前后端契约在 `app/src/shared/`**：`types.ts`（Task / Segment / ModelInfo）与 `realtime.ts`（实时协议）。后端 Pydantic 模型必须与之一一对应，改契约时两端同时改
 - **实时协议**：WebSocket `/v1/realtime`。客户端先发 `{type:'start', config}`，再发 PCM16 / 16kHz / 单声道二进制帧（约 100ms 一帧），最后发 `{type:'stop'}`；服务端回 `partial`（可变假设，覆盖上一条）/ `final`（定稿）/ `translation`（按 id 关联）/ `stats` / `error` / `ended`
 - **后端结构**：见 `backend/README.md`。实时会话 `live.py`（VAD 断句 + 中间结果 + 定稿 + 异步翻译）；GPU 推理经 `EngineManager` 的优先级锁串行化，实时请求优先，文件任务按 ≤28 s 的块逐块让行
-- **API 抽象**：`app/src/renderer/src/lib/api/types.ts` 的 `AudioerApi`。`lib/api/index.ts` 启动时探测后端，在线用 `HttpApi`（`http.ts`），否则用 `MockApi`（`mock.ts` + `mock-live.ts`，按真实音量判断说话）；UI 层不感知两者差异
+- **仅限本机访问**：后端暂无鉴权，监听地址强制为回环地址（非回环的 AUDIOER_HOST 拒绝启动），`net.LocalOnlyMiddleware` 再按连接来源拒绝非本机请求；修改网络相关代码时不得放开这两层限制
+- **后端托管**：`src/main/backend.ts`（`BackendManager`）用 `uv run --project backend --extra qwen audioer-backend` 启动，经环境变量传入数据目录、端口与实例标识；端口上已有他人启动的后端则复用（external），是本应用遗留的（health.instance 相同）则先结束；退出时 `taskkill /T /F` 结束进程树。主进程配置（数据目录、端口、实例标识）存于 userData/audioer-config.json（`src/main/config.ts`）
+- **API 抽象**：`app/src/renderer/src/lib/api/types.ts` 的 `AudioerApi`。`lib/api/index.ts` 导出的 `api` 是可切换实现的代理：桌面版先用 `OfflineApi`，`store/backend.ts` 收到主进程“后端就绪”后切换为 `HttpApi`（`http.ts`），并通过 `apiVersion` 触发重新订阅与刷新；演示模式与无后端的浏览器调试用 `MockApi`；UI 层不感知差异
 - **Electron 进程划分**：
   - `src/main/`：窗口、IPC、`media://` 协议（支持 HTTP Range，只放行媒体扩展名）、悬浮窗（`overlay.ts`）、系统声音捕获 / 录音落盘 / API Key（`system-services.ts`）
   - `src/preload/`：唯一的桥 `window.audioer`，类型在 `bridge.d.ts`；渲染进程保持 `sandbox + contextIsolation`，不开 `nodeIntegration`
