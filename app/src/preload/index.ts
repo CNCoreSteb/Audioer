@@ -1,0 +1,34 @@
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import type { OverlayState } from '../shared/realtime'
+import type { AudioerBridge } from './bridge'
+
+function listen<T>(channel: string, cb: (value: T) => void): () => void {
+  const handler = (_e: Electron.IpcRendererEvent, value: T): void => cb(value)
+  ipcRenderer.on(channel, handler)
+  return () => ipcRenderer.removeListener(channel, handler)
+}
+
+const bridge: AudioerBridge = {
+  platform: process.platform,
+  openMediaFiles: () => ipcRenderer.invoke('dialog:open-media'),
+  saveTextFile: (args) => ipcRenderer.invoke('dialog:save-text', args),
+  showItemInFolder: (path) => ipcRenderer.invoke('shell:show-item', path),
+  setWindowTheme: (theme) => ipcRenderer.invoke('window:set-theme', theme),
+  // File.path was removed from Electron; this is the supported way to get a dropped file's path.
+  getPathForFile: (file) => webUtils.getPathForFile(file),
+  saveRecording: (name, data) => ipcRenderer.invoke('recording:save', { name, data }),
+  secrets: {
+    set: (key, value) => ipcRenderer.invoke('secrets:set', key, value),
+    has: (key) => ipcRenderer.invoke('secrets:has', key)
+  },
+  overlay: {
+    setOpen: (open) => ipcRenderer.invoke('overlay:set-open', open),
+    isOpen: () => ipcRenderer.invoke('overlay:is-open'),
+    onVisibility: (cb) => listen<boolean>('overlay:visibility', cb),
+    pushState: (state) => ipcRenderer.send('overlay:state', state),
+    onState: (cb) => listen<OverlayState>('overlay:state', cb),
+    setIgnoreMouse: (ignore) => ipcRenderer.send('overlay:set-ignore-mouse', ignore)
+  }
+}
+
+contextBridge.exposeInMainWorld('audioer', bridge)

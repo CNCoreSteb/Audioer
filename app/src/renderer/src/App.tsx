@@ -1,0 +1,92 @@
+import { useEffect } from 'react'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { Toaster } from '@/components/ui/sonner'
+import { api } from '@/lib/api'
+import { useApplyTheme } from '@/hooks/use-theme'
+import { useAddFiles } from '@/hooks/use-add-files'
+import { useOverlaySync } from '@/hooks/use-overlay-sync'
+import { useLive } from '@/store/live'
+import { useModels } from '@/store/models'
+import { useTasks } from '@/store/tasks'
+import { useUi } from '@/store/ui'
+import { TitleBar } from '@/features/layout/TitleBar'
+import { DropOverlay } from '@/features/layout/DropOverlay'
+import { TaskSidebar } from '@/features/queue/TaskSidebar'
+import { NewTaskDialog } from '@/features/queue/NewTaskDialog'
+import { EditorView } from '@/features/editor/EditorView'
+import { LiveView } from '@/features/live/LiveView'
+import { ModelsView } from '@/features/models/ModelsView'
+import { OverlayApp } from '@/features/overlay/OverlayApp'
+import { SettingsView } from '@/features/settings/SettingsView'
+
+function useBackendSync(): void {
+  useEffect(() => {
+    const unsubscribe = api.subscribe((e) => {
+      if (e.type === 'task') useTasks.getState().upsert(e.task)
+      else if (e.type === 'task-removed') useTasks.getState().remove(e.id)
+      else if (e.type === 'model') useModels.getState().upsert(e.model)
+    })
+    void api.listModels().then((m) => useModels.getState().setAll(m))
+    void api.listTasks().then((tasks) => tasks.forEach((t) => useTasks.getState().upsert(t)))
+    return unsubscribe
+  }, [])
+}
+
+function useGlobalShortcuts(browse: () => Promise<void>): void {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      const mod = e.ctrlKey || e.metaKey
+      if (mod && !e.shiftKey && e.key.toLowerCase() === 'o') {
+        e.preventDefault()
+        void browse()
+      } else if (mod && e.shiftKey && e.key.toLowerCase() === 'r') {
+        // Start / stop live transcription from anywhere in the app
+        e.preventDefault()
+        const live = useLive.getState()
+        if (live.status === 'running') void live.stop()
+        else if (live.status === 'idle') {
+          useUi.getState().setView('live')
+          void live.start()
+        }
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [browse])
+}
+
+function MainApp(): React.JSX.Element {
+  useApplyTheme()
+  useBackendSync()
+  useOverlaySync()
+  const { browse } = useAddFiles()
+  useGlobalShortcuts(browse)
+  const view = useUi((s) => s.view)
+
+  return (
+    <TooltipProvider delayDuration={400}>
+      <div className="flex h-full flex-col">
+        <TitleBar />
+        <main className="flex min-h-0 flex-1">
+          {view === 'live' && <LiveView />}
+          {view === 'transcribe' && (
+            <>
+              <TaskSidebar />
+              <EditorView />
+            </>
+          )}
+          {view === 'models' && <ModelsView />}
+          {view === 'settings' && <SettingsView />}
+        </main>
+      </div>
+      <DropOverlay />
+      <NewTaskDialog />
+      <Toaster position="bottom-right" />
+    </TooltipProvider>
+  )
+}
+
+export default function App(): React.JSX.Element {
+  // The floating subtitle window loads the same bundle at #/overlay
+  return window.location.hash === '#/overlay' ? <OverlayApp /> : <MainApp />
+}

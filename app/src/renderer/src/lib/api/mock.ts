@@ -1,0 +1,322 @@
+import type { ApiEvent, LanguageCode, ModelInfo, Segment, Task, TranscriptionOptions, Word } from '@shared/types'
+import { MODEL_CATALOG, recommendedModel } from '../models'
+import { uid } from '../format'
+import type { LiveConfig, LiveEvent } from '@shared/realtime'
+import type { AudioerApi, ImportLiveInput, LiveSession, NewTaskInput } from './types'
+import { MockLiveSession } from './mock-live'
+
+type Lang = Exclude<LanguageCode, 'auto'>
+
+const SAMPLES: Record<Lang, string[]> = {
+  zh: [
+    '大家好，欢迎收听本期节目。',
+    '今天我们来聊一聊语音识别技术的最新进展。',
+    '过去几年里，端到端模型的准确率提升非常明显。',
+    '特别是在中文和方言的场景下，',
+    '新一代模型已经可以处理带口音的普通话了。',
+    '不过在嘈杂环境中，识别效果还是会下降。',
+    '所以我们通常会先做语音活动检测，',
+    '把长音频切成比较短的片段再送进模型。',
+    '这样既能节省显存，也能得到更准确的时间戳。',
+    '接下来我们看一个具体的例子。',
+    '这段录音大约有一个小时，',
+    '在一张消费级显卡上只需要两分钟左右就能转写完成。'
+  ],
+  en: [
+    'Hi everyone, and welcome back to the show.',
+    "Today we're talking about the state of speech recognition.",
+    'Over the last few years, end-to-end models have improved dramatically.',
+    'Word error rates on clean speech are now below five percent,',
+    'and even noisy recordings are surprisingly usable.',
+    'The trick is to split long audio with voice activity detection',
+    'before sending each chunk to the model.',
+    'That keeps memory usage low and timestamps accurate.',
+    "Let's walk through a concrete example.",
+    'This recording is roughly one hour long,',
+    'and it transcribes in about two minutes on a consumer GPU.'
+  ],
+  ja: [
+    '皆さん、こんにちは。今日もよろしくお願いします。',
+    '今回は音声認識の最新動向についてお話しします。',
+    'ここ数年で、エンドツーエンドモデルの精度は大きく向上しました。',
+    '特に日本語の話し言葉にも強くなっています。',
+    'ただし、雑音が多い環境では精度が落ちることがあります。',
+    'そこで、まず音声区間検出で長い音声を短く区切り、',
+    'それぞれをモデルに入力するのが一般的です。',
+    'こうすることでメモリを節約でき、タイムスタンプも正確になります。',
+    'では、具体的な例を見てみましょう。',
+    'この録音は約一時間ありますが、',
+    '一般的なGPUなら二分ほどで書き起こしが終わります。'
+  ]
+}
+
+function guessLanguage(fileName: string): Lang {
+  if (/[぀-ヿ]/.test(fileName)) return 'ja'
+  if (/[一-鿿]/.test(fileName)) return 'zh'
+  // `_` counts as a word char, so \b would miss "interview_en.wav"
+  if (/(^|[^a-z])(ja|jp|japanese)([^a-z]|$)/i.test(fileName)) return 'ja'
+  if (/(^|[^a-z])(en|eng|english)([^a-z]|$)/i.test(fileName)) return 'en'
+  return 'zh'
+}
+
+function makeWords(text: string, start: number, end: number, lang: Lang): Word[] {
+  const tokens = lang === 'en' ? text.split(/(?<=\s)/) : [...text]
+  const weights = tokens.map((t) => (/[\p{P}\s]/u.test(t.trim() || ' ') ? 0.3 : Math.max(1, t.trim().length)))
+  const total = weights.reduce((a, b) => a + b, 0)
+  let t = start
+  return tokens.map((tok, i) => {
+    const d = ((end - start) * weights[i]) / total
+    const w: Word = {
+      start: t,
+      end: t + d,
+      text: tok,
+      probability: Math.random() < 0.03 ? 0.3 + Math.random() * 0.3 : 0.85 + Math.random() * 0.15
+    }
+    t += d
+    return w
+  })
+}
+
+/** Builds a plausible transcript covering `duration` seconds. */
+function fakeSegments(duration: number, lang: Lang): Segment[] {
+  const lines = SAMPLES[lang]
+  const segments: Segment[] = []
+  let t = 0.4 + Math.random()
+  let i = 0
+  while (t < duration - 1) {
+    const text = lines[i % lines.length]
+    const len = Math.min(duration - t, 1.8 + text.length * (lang === 'en' ? 0.055 : 0.17) + Math.random())
+    if (len < 0.6) break
+    const words = makeWords(text, t, t + len, lang)
+    const confidence = words.reduce((a, w) => a + (w.probability ?? 1), 0) / words.length
+    segments.push({ id: uid('s'), start: t, end: t + len, text, words, confidence })
+    t += len + 0.15 + Math.random() * (Math.random() < 0.15 ? 2.5 : 0.6)
+    i++
+  }
+  return segments
+}
+
+const clone = <T>(v: T): T => structuredClone(v)
+
+export class MockApi implements AudioerApi {
+  readonly mode = 'mock' as const
+  private listeners = new Set<(e: ApiEvent) => void>()
+  private tasks = new Map<string, Task>()
+  private timers = new Map<string, ReturnType<typeof setInterval>>()
+  private models: ModelInfo[] = MODEL_CATALOG.map((m) => ({
+    ...m,
+    status: m.id === 'qwen3-asr-1.7b' || m.id === 'whisper-large-v3-turbo' ? 'installed' : 'available'
+  }))
+
+  subscribe(listener: (e: ApiEvent) => void): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  private emit(e: ApiEvent): void {
+    for (const l of this.listeners) l(clone(e))
+  }
+
+  private emitTask(task: Task): void {
+    this.emit({ type: 'task', task })
+  }
+
+  // ---------- models ----------
+
+  async listModels(): Promise<ModelInfo[]> {
+    return clone(this.models)
+  }
+
+  private updateModel(id: string, patch: Partial<ModelInfo>): void {
+    const m = this.models.find((x) => x.id === id)
+    if (!m) return
+    Object.assign(m, patch)
+    this.emit({ type: 'model', model: m })
+  }
+
+  async downloadModel(id: string): Promise<void> {
+    const model = this.models.find((m) => m.id === id)
+    if (!model || model.status !== 'available') return
+    this.updateModel(id, { status: 'downloading', downloadProgress: 0 })
+    const timer = setInterval(() => {
+      const p = Math.min(1, (model.downloadProgress ?? 0) + 0.02 + Math.random() * 0.03)
+      if (p >= 1) {
+        clearInterval(timer)
+        this.timers.delete('dl:' + id)
+        this.updateModel(id, { status: 'installed', downloadProgress: undefined })
+      } else {
+        this.updateModel(id, { downloadProgress: p })
+      }
+    }, 150)
+    this.timers.set('dl:' + id, timer)
+  }
+
+  async cancelDownload(id: string): Promise<void> {
+    clearInterval(this.timers.get('dl:' + id))
+    this.timers.delete('dl:' + id)
+    this.updateModel(id, { status: 'available', downloadProgress: undefined })
+  }
+
+  async deleteModel(id: string): Promise<void> {
+    this.updateModel(id, { status: 'available' })
+  }
+
+  // ---------- tasks ----------
+
+  async listTasks(): Promise<Task[]> {
+    return [...this.tasks.values()].map(clone)
+  }
+
+  async createTasks(inputs: NewTaskInput[], options: TranscriptionOptions): Promise<Task[]> {
+    const created = inputs.map<Task>((input) => ({
+      id: uid('t'),
+      filePath: input.filePath,
+      fileName: input.fileName,
+      media: { kind: input.kind, duration: input.duration },
+      status: 'queued',
+      progress: 0,
+      options: clone(options),
+      segments: [],
+      createdAt: Date.now()
+    }))
+    for (const t of created) {
+      this.tasks.set(t.id, t)
+      this.emitTask(t)
+    }
+    this.pump()
+    return created.map(clone)
+  }
+
+  /** One task at a time, like a single-GPU backend. */
+  private pump(): void {
+    if ([...this.tasks.values()].some((t) => ['preparing', 'transcribing', 'aligning'].includes(t.status))) return
+    const next = [...this.tasks.values()].find((t) => t.status === 'queued')
+    if (next) this.run(next)
+  }
+
+  private run(task: Task): void {
+    const lang: Lang = task.options.language === 'auto' ? guessLanguage(task.fileName) : task.options.language
+    const model =
+      task.options.modelId === 'auto'
+        ? recommendedModel(lang, this.models)
+        : this.models.find((m) => m.id === task.options.modelId)
+    const duration = task.media.duration ?? 180
+    const all = fakeSegments(duration, lang)
+    const align = model?.engine === 'qwen3-asr' && task.options.wordTimestamps
+    // Simulated wall time: ~40x realtime, clamped to 5–16 s so the demo stays snappy.
+    const wall = Math.min(16, Math.max(5, duration / 40))
+    const started = performance.now()
+
+    Object.assign(task, {
+      status: 'preparing',
+      progress: 0,
+      error: undefined,
+      segments: [],
+      resolvedModelId: model?.id,
+      detectedLanguage: undefined,
+      finishedAt: undefined
+    } satisfies Partial<Task>)
+    this.emitTask(task)
+
+    const timer = setInterval(() => {
+      const elapsed = (performance.now() - started) / 1000
+      const p = Math.min(1, elapsed / wall)
+      const asrEnd = align ? 0.88 : 1
+      if (p < 0.06) {
+        task.status = 'preparing'
+      } else if (p < asrEnd) {
+        task.status = 'transcribing'
+        task.detectedLanguage = lang
+        const covered = ((p - 0.06) / (asrEnd - 0.06)) * duration
+        task.segments = all.filter((s) => s.end <= covered).map((s) => (align ? { ...s, words: undefined } : s))
+      } else {
+        task.status = 'aligning'
+        task.segments = all
+      }
+      task.progress = p
+      task.speed = duration / Math.max(1, wall)
+
+      if (p >= 1) {
+        clearInterval(timer)
+        this.timers.delete(task.id)
+        if (task.fileName.toLowerCase().includes('fail')) {
+          Object.assign(task, { status: 'failed', error: 'CUDA out of memory (simulated)', segments: [] })
+        } else {
+          Object.assign(task, { status: 'done', progress: 1, segments: all, finishedAt: Date.now() })
+        }
+        this.emitTask(task)
+        this.pump()
+        return
+      }
+      this.emitTask(task)
+    }, 250)
+    this.timers.set(task.id, timer)
+  }
+
+  async cancelTask(id: string): Promise<void> {
+    const task = this.tasks.get(id)
+    if (!task || task.status === 'done' || task.status === 'failed') return
+    clearInterval(this.timers.get(id))
+    this.timers.delete(id)
+    Object.assign(task, { status: 'cancelled', segments: [] })
+    this.emitTask(task)
+    this.pump()
+  }
+
+  async retryTask(id: string): Promise<void> {
+    const task = this.tasks.get(id)
+    if (!task) return
+    Object.assign(task, { status: 'queued', progress: 0, error: undefined, segments: [] })
+    this.emitTask(task)
+    this.pump()
+  }
+
+  async removeTask(id: string): Promise<void> {
+    await this.cancelTask(id)
+    this.tasks.delete(id)
+    this.emit({ type: 'task-removed', id })
+    this.pump()
+  }
+
+  async saveSegments(id: string, segments: Segment[]): Promise<void> {
+    const task = this.tasks.get(id)
+    if (task) task.segments = clone(segments)
+  }
+
+  async importLiveSession(input: ImportLiveInput): Promise<Task> {
+    const languages = input.segments.map((s) => s.language).filter(Boolean)
+    const task: Task = {
+      id: uid('t'),
+      filePath: input.filePath ?? '',
+      fileName: input.fileName,
+      media: { kind: 'audio', duration: input.duration },
+      status: 'done',
+      progress: 1,
+      options: {
+        modelId: 'auto',
+        language: input.language ?? 'auto',
+        task: 'transcribe',
+        wordTimestamps: false,
+        vad: true,
+        prompt: ''
+      },
+      detectedLanguage: languages[0],
+      segments: input.segments.map((s) => ({
+        id: s.id,
+        start: s.start,
+        end: s.end,
+        text: s.text,
+        translation: s.translation
+      })),
+      createdAt: Date.now(),
+      finishedAt: Date.now()
+    }
+    this.tasks.set(task.id, task)
+    this.emitTask(task)
+    return clone(task)
+  }
+
+  async startLive(config: LiveConfig, onEvent: (e: LiveEvent) => void): Promise<LiveSession> {
+    return new MockLiveSession(config, onEvent)
+  }
+}

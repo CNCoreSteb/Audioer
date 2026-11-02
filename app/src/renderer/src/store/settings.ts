@@ -1,0 +1,126 @@
+import { create } from 'zustand'
+import { persist } from 'zustand/middleware'
+import type { TranscriptionOptions } from '@shared/types'
+import type { LiveConfig, LiveSource, OverlayPrefs, TargetLanguage, TranslationEngine } from '@shared/realtime'
+
+export type ThemePref = 'system' | 'light' | 'dark'
+export type UiLanguage = 'zh-CN' | 'en' | 'ja'
+export type ModelSource = 'huggingface' | 'hf-mirror' | 'modelscope'
+export type CloudProvider = 'openai-compatible' | 'deepl'
+
+export interface LiveSettings {
+  source: LiveSource
+  micDeviceId: string
+  language: LiveConfig['language']
+  modelId: string
+  endpointMs: number
+  prompt: string
+  translate: boolean
+  target: TargetLanguage
+  /** Keep a compressed recording so the session can be reopened in the editor */
+  record: boolean
+}
+
+export interface TranslationSettings {
+  engine: TranslationEngine
+  /** Any OpenAI-compatible local server: Ollama, LM Studio, llama.cpp server, vLLM … */
+  local: { baseUrl: string; model: string }
+  cloud: { provider: CloudProvider; baseUrl: string; model: string }
+}
+
+export interface SettingsState {
+  theme: ThemePref
+  uiLanguage: UiLanguage
+  defaults: TranscriptionOptions
+  /** Skip the options dialog when adding files and use `defaults` directly */
+  skipNewTaskDialog: boolean
+  /** Max line width for subtitle export, in CJK characters (Latin counts as 0.5) */
+  maxLineWidth: number
+  modelSource: ModelSource
+  backendUrl: string
+  followPlayback: boolean
+  live: LiveSettings
+  translation: TranslationSettings
+  overlay: OverlayPrefs
+  set: (patch: Partial<Omit<SettingsState, 'set' | 'setDefaults' | 'setLive' | 'setTranslation' | 'setOverlay'>>) => void
+  setDefaults: (patch: Partial<TranscriptionOptions>) => void
+  setLive: (patch: Partial<LiveSettings>) => void
+  setTranslation: (patch: Partial<TranslationSettings>) => void
+  setOverlay: (patch: Partial<OverlayPrefs>) => void
+}
+
+function detectUiLanguage(): UiLanguage {
+  const l = navigator.language.toLowerCase()
+  if (l.startsWith('ja')) return 'ja'
+  if (l.startsWith('zh')) return 'zh-CN'
+  return 'en'
+}
+
+const uiLang = detectUiLanguage()
+
+export const useSettings = create<SettingsState>()(
+  persist(
+    (set) => ({
+      theme: 'system',
+      uiLanguage: uiLang,
+      defaults: {
+        modelId: 'auto',
+        language: 'auto',
+        task: 'transcribe',
+        wordTimestamps: true,
+        vad: true,
+        prompt: ''
+      },
+      skipNewTaskDialog: false,
+      maxLineWidth: 22,
+      modelSource: 'huggingface',
+      backendUrl: 'http://127.0.0.1:8765',
+      followPlayback: true,
+      live: {
+        source: 'system',
+        micDeviceId: '',
+        language: 'auto',
+        modelId: 'auto',
+        endpointMs: 600,
+        prompt: '',
+        translate: true,
+        target: uiLang === 'en' ? 'en' : uiLang === 'ja' ? 'ja' : 'zh',
+        record: true
+      },
+      translation: {
+        engine: 'local',
+        local: { baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen3:8b' },
+        cloud: { provider: 'openai-compatible', baseUrl: 'https://api.openai.com/v1', model: '' }
+      },
+      overlay: { fontSize: 26, opacity: 0.6, maxLines: 2, showOriginal: true, showTranslation: true },
+      set: (patch) => set(patch),
+      setDefaults: (patch) => set((s) => ({ defaults: { ...s.defaults, ...patch } })),
+      setLive: (patch) => set((s) => ({ live: { ...s.live, ...patch } })),
+      setTranslation: (patch) => set((s) => ({ translation: { ...s.translation, ...patch } })),
+      setOverlay: (patch) => set((s) => ({ overlay: { ...s.overlay, ...patch } }))
+    }),
+    {
+      name: 'audioer.settings',
+      version: 2,
+      // v1 -> v2 added live / translation / overlay; fill them from the defaults
+      migrate: (persisted) => persisted as SettingsState,
+      merge: (persisted, current) => {
+        const p = (persisted ?? {}) as Partial<SettingsState>
+        return {
+          ...current,
+          ...p,
+          live: { ...current.live, ...p.live },
+          translation: { ...current.translation, ...p.translation },
+          overlay: { ...current.overlay, ...p.overlay }
+        }
+      }
+    }
+  )
+)
+
+// The overlay window shares localStorage with the main window; pick up changes made there.
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === 'audioer.settings') void useSettings.persist.rehydrate()
+  })
+}
