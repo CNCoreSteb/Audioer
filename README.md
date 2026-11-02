@@ -23,6 +23,28 @@ node scripts/smoke-backend.mjs <语音目录> <工作目录> [翻译地址] [翻
 
 桌面应用启动时会自动用 uv 拉起后端（需已安装 [uv](https://docs.astral.sh/uv/)，首次启动会同步依赖），退出时一并结束；若 8765 端口上已有手动启动的后端则直接复用。数据（模型、任务、录音）默认存放在运行目录下的 `data/`，可在“设置 → 后端”中更改。
 
+## 打包（Windows）
+
+```bash
+cd app
+pnpm dist            # 便携 zip + 安装程序（首次运行时在线安装运行环境）
+pnpm dist:offline    # 另外生成离线完整包（预装运行环境，约 5 GB；--mirror=auto|official|china，默认测速选择）
+node scripts/smoke-package.mjs <zip> <工作目录> <语音目录> [--measure-only]   # 解压并验证打包产物
+```
+
+产物在 `app/release/`：
+
+| 文件 | 说明 |
+|---|---|
+| `Audioer-<版本>-win-x64-portable.zip`（约 190 MB） | 便携版，解压即用；数据默认在解压目录的 `data/` |
+| `Audioer-<版本>-win-x64-setup.exe`（约 140 MB） | 安装版（按用户安装，无需管理员）；数据默认在 `%LOCALAPPDATA%\Audioer\data`，卸载 / 升级不会删除 |
+| `Audioer-<版本>-win-x64-offline.zip`（约 5 GB） | 离线完整包，运行环境已预装在 `runtime/`，无需联网 |
+
+安装包附带独立 Python 3.12、uv 与后端源码，依赖清单由 `backend/uv.lock` 导出（带哈希校验）。
+在线版首次运行时显示安装向导：自动测速官方源（PyPI + PyTorch）与国内镜像（清华 + 阿里云）并推荐更快的一个，
+把 PyTorch 等依赖（约 3 GB 下载、5 GB 磁盘）安装到 `<数据目录>/runtime/`，之后可离线使用，应用升级也无需重装。
+未配置代码签名证书，Windows 首次运行会出现 SmartScreen 提示。
+
 以 `AUDIOER_DEMO=1` 启动则不运行后端，使用 `MockApi` 演示数据（标题栏显示“演示模式”）：识别与翻译的文字为模拟数据，但音频采集（含系统声音）、音量检测断句、悬浮字幕、录音、播放、波形、编辑、撤销、查找替换、导出都是真实功能。实时模拟引擎会根据真实音量判断“有人在说话”。
 
 ### 结构

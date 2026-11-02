@@ -93,6 +93,18 @@ node scripts/smoke.mjs <媒体目录> <截图目录>   # 先 pnpm build；驱动
 - `scripts/smoke-backend.mjs <语音目录> <工作目录> [翻译地址] [翻译模型]`：由应用托管真实后端的端到端检查，覆盖自动启动、多线程下载、转写、实时翻译、手动导入、数据目录切换、退出结束后端（需 8765 端口空闲；会下载 Whisper turbo，结束时删除）
 - pnpm 12 默认拦截依赖的构建脚本，允许列表在 `app/pnpm-workspace.yaml` 的 `allowBuilds`（electron 需要下载二进制）
 
+打包（在 `app/` 下，详见根目录 README“打包”一节）：
+
+```bash
+pnpm dist                # 便携 zip + 安装程序（release/）
+pnpm dist:offline        # 另加离线完整包（预装运行环境，会下载约 3 GB）
+node scripts/smoke-package.mjs <zip> <工作目录> <语音目录> [--measure-only]   # 解压并验证打包产物
+```
+
+- 打包版用附带的 Python（`resources/python`）以 `python -m audioer_backend` 启动后端，依赖目录经 PYTHONPATH 指定（`src/main/runtime.ts`）；运行环境缺失时进入 setup 状态显示安装向导
+- 运行环境安装逻辑只有一份（`RuntimeInstaller`）：首次运行与离线包构建（`Audioer.exe --install-runtime=<目录>`）共用
+- 依赖变更后需重新 `uv lock`；打包时由 `uv export` 生成带哈希的 requirements，清单哈希变化会让已安装的运行环境失效并提示重装
+
 后端（在 `backend/` 下，一律经 uv）：
 
 ```bash
