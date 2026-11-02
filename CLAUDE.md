@@ -1,0 +1,128 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+---
+
+## 🚨 核心规则（必须遵守）
+
+### 1. 文档创建/修改限制
+
+- ❌ **禁止每一步都主动创建任何文档**（例：YYYYMMDD-xx主题修复-step1），除非用户明确要求
+- ❌ **禁止主动修改与当前改动无关的文档**，除非用户明确要求
+- ✅ **主动修改所有有关文档**，除非用户明确不要求
+- ✅ **主动添加详细代码注释**，除非用户明确不要求
+- ✅ **所有文档必须创建在 `docs/` 目录下**，按主题建立子目录
+- ✅ **所有与主服务器相关但不强依赖的（小模块、临时使用等无法放入 docs 的），统一放在 `others/` 目录下**，按主题建立子目录
+- ✅ **所有系统依赖的独立小程序或者脚本放到 `scripts/` 目录下**，除非用户明确不要求
+- ✅ **所有管理员用到的工具脚本放到 `tools/` 目录下**，除非用户明确不要求
+
+### 2. 代码修改原则
+
+- ✅ 只修改与当前任务直接相关的代码
+- ❌ 不要进行"顺手"的重构或"改进"
+- ❌ 不要添加用户未要求的功能
+- ✅ 所有改进类或推荐修复和优化类除恶性bug以外均需要单独列出以询问用户
+
+- **重要说明**项目目前处在开发阶段，所有的为了改进服务器未来或重要改动的破坏性，无兼容性修改是可接受的，在修改一些内容的时候不需要任何兼容层，迁移层等
+
+### 3. Git 安全规则
+
+- ❌ 永远不要运行 `git push --force`、`git reset --hard`、`--no-verify`
+- ✅ 只有在用户明确指示时才执行 Git 操作
+
+### 4.Git 提交规范
+
+- **Language:** Code in English, commit messages and comments in Chinese
+- **Commit style:** 必须遵循 `提交类型(被修改的模块): 提交描述` 格式
+  - 提交类型：`feat` / `fix` / `refactor` / `perf` / `docs` / `chore` / `test` / `style`
+  - 被修改的模块：精简表示主要改动范围（如 `composite` / `himawari9` / `nmc_radar` / `dashboard` / `config` / `docker` 等）
+  - 提交描述：中文，简明说明改动意图
+  - 多行 body 用 HEREDOC 传入保证格式正确
+  - **禁止**附加 `Co-Authored-By` 或任何自动生成署名
+  - **禁止**不经过用户确认直接提交，每次必须将修改内容的 summary 展示给用户确认后再提交
+
+### 5.Python使用规范
+
+- ❌ **严禁直接调用python**（例： python，python3），除非用户明确要求
+- ❌ **严禁自行安装python或conda**，除非用户明确要求
+- ✅ **必须使用本地uv或全局uv进行操作**，除非用户明确不要求
+- ✅ **若Python项目初始时不存在本地uv环境，则必须使用uv进行初始化**，除非用户明确不要求
+
+### 个性化规定
+
+- 必须使用中文进行交流与代码注释编写
+- 每次对话结束时新建一行输出喵字
+
+---
+
+### 以下区域授权你可完全自主增加或修改
+
+## 项目概述
+
+Audioer：本地语音转文字桌面工具，主打中 / 英 / 日三语。
+
+- **核心功能**：实时转写 + 实时翻译（系统声音 WASAPI loopback / 麦克风，主窗口实时面板 + 置顶悬浮字幕）
+- **次要功能**：文件转写与字幕编辑（类似 Buzz）、导出 SRT / 双语 SRT / VTT / TXT / JSON
+- **目标引擎**：Qwen3-ASR（1.7B / 0.6B，配 Qwen3-ForcedAligner 出时间戳）、Whisper（faster-whisper）、kotoba-whisper
+- **翻译**：本地 LLM（任意 OpenAI 兼容服务，默认 Ollama）或云端 API（OpenAI 兼容 / DeepL），设置中可切换
+- **开发机**：Windows 10 + RTX 4090 24GB；全局 Python 为 3.14，后端需用 uv 固定 3.12（多数 ASR 依赖尚无 3.14 wheel）
+
+```
+app/       Electron + React 桌面前端（后端不在线时自动退回 MockApi 演示模式）
+backend/   Python 推理后端（FastAPI，uv 管理，Python 3.12，torch 2.14.1+cu126）
+```
+
+## 命令速查
+
+前端（在 `app/` 下，包管理器为 pnpm）：
+
+```bash
+pnpm install
+pnpm dev          # Electron 开发模式（热更新）
+pnpm dev:web      # 仅渲染进程，浏览器调 UI：http://localhost:5199（无 Electron API，走浏览器降级）
+pnpm typecheck    # tsc 检查 main/preload 与 renderer 两套配置
+pnpm test         # vitest 单元测试
+pnpm build
+node scripts/smoke.mjs <媒体目录> <截图目录>   # 先 pnpm build；驱动真实 Electron 走完整流程并截图
+```
+
+- 端到端脚本会把 `<媒体目录>` 里第一个 `.wav` 作为虚拟麦克风输入（Chromium `--use-file-for-fake-audio-capture`），所有检查项打印 ✓/✗，失败时退出码非 0
+- 改动 UI 或实时链路后，应跑 `pnpm typecheck && pnpm test`，涉及交互的改动再跑一次 smoke 并查看截图
+- `scripts/smoke-backend.mjs <语音目录> <截图目录> [翻译地址] [翻译模型]`：连接真实后端的端到端检查（需先启动后端并下载模型）
+- pnpm 12 默认拦截依赖的构建脚本，允许列表在 `app/pnpm-workspace.yaml` 的 `allowBuilds`（electron 需要下载二进制）
+
+后端（在 `backend/` 下，一律经 uv）：
+
+```bash
+uv sync --extra qwen      # 安装依赖（含 Qwen3-ASR 可选组）
+uv run audioer-backend    # 启动，监听 127.0.0.1:8765；修改代码后需重启
+uv run pytest             # 测试（假引擎 / 假 VAD，不需要 GPU）
+uv run python scripts/e2e_real.py <语音目录> [--translator-url ...]   # 真实模型验证
+```
+
+- 运行中的后端会锁住 `.venv\Scripts\audioer-backend.exe`，执行 `uv add` / `uv sync` 前先停止后端
+- Windows 终端为 GBK，查看中文输出时加 `PYTHONUTF8=1 PYTHONIOENCODING=utf-8`
+- 数据目录 `%LOCALAPPDATA%\Audioer\backend`（模型、tasks.json）；测试产生的任务记得清理
+
+## 架构要点
+
+- **前后端契约在 `app/src/shared/`**：`types.ts`（Task / Segment / ModelInfo）与 `realtime.ts`（实时协议）。后端 Pydantic 模型必须与之一一对应，改契约时两端同时改
+- **实时协议**：WebSocket `/v1/realtime`。客户端先发 `{type:'start', config}`，再发 PCM16 / 16kHz / 单声道二进制帧（约 100ms 一帧），最后发 `{type:'stop'}`；服务端回 `partial`（可变假设，覆盖上一条）/ `final`（定稿）/ `translation`（按 id 关联）/ `stats` / `error` / `ended`
+- **后端结构**：见 `backend/README.md`。实时会话 `live.py`（VAD 断句 + 中间结果 + 定稿 + 异步翻译）；GPU 推理经 `EngineManager` 的优先级锁串行化，实时请求优先，文件任务按 ≤28 s 的块逐块让行
+- **API 抽象**：`app/src/renderer/src/lib/api/types.ts` 的 `AudioerApi`。`lib/api/index.ts` 启动时探测后端，在线用 `HttpApi`（`http.ts`），否则用 `MockApi`（`mock.ts` + `mock-live.ts`，按真实音量判断说话）；UI 层不感知两者差异
+- **Electron 进程划分**：
+  - `src/main/`：窗口、IPC、`media://` 协议（支持 HTTP Range，只放行媒体扩展名）、悬浮窗（`overlay.ts`）、系统声音捕获 / 录音落盘 / API Key（`system-services.ts`）
+  - `src/preload/`：唯一的桥 `window.audioer`，类型在 `bridge.d.ts`；渲染进程保持 `sandbox + contextIsolation`，不开 `nodeIntegration`
+  - `src/renderer/`：React 19 + Tailwind 4 + shadcn/ui（`components/ui/` 由 shadcn CLI 生成）+ zustand（`store/`）
+- **悬浮字幕窗**与主窗口是同一个 bundle，路由 `#/overlay`；状态由主窗口经主进程中转推送（`use-overlay-sync.ts`），两窗口共享 localStorage，设置变更靠 `storage` 事件同步
+- **API Key** 用 `safeStorage`（Windows DPAPI）加密存于 userData，渲染进程只能写入 / 删除 / 查询是否存在，不能读回明文；主进程经 `secrets:push-to-backend` 把明文直接 PUT 到本机后端 `/v1/secrets`（只允许回环地址），后端只存内存
+
+## 约定
+
+- **路径别名**：`@/` → `app/src/renderer/src/`，`@shared/` → `app/src/shared/`
+- **界面文案**：一律走 i18next，三份语言文件 `i18n/zh-CN.ts`、`en.ts`、`ja.ts`；`zh-CN.ts` 导出的类型是基准，新增 key 必须三份同时补齐（否则 typecheck 失败）
+- **中日文显示**：转写文本元素需带 `lang` 属性（如 `lang={task.detectedLanguage}`），以选用正确的字形（Han unification）；导出折行按字宽计算（CJK 记 1，拉丁字母记 0.5）
+- **纯逻辑放 `lib/` 并配测试**：字幕导出 `subtitle.ts`、片段编辑 `segments.ts`、PCM 处理 `audio/pcm.ts`；测试在相邻的 `__tests__/`
+- **Git 分支**：`dev` 用于开发，`main` 用于发布
+- **本项目提交模块名**：`app`（前端整体）/ `live`（实时转写）/ `overlay`（悬浮字幕）/ `editor`（字幕编辑器）/ `queue`（任务队列）/ `settings` / `i18n` / `main`（Electron 主进程）/ `shared`（前后端契约）/ `backend` / `docs`
