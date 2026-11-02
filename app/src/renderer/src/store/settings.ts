@@ -37,6 +37,9 @@ export interface SettingsState {
   /** Max line width for subtitle export, in CJK characters (Latin counts as 0.5) */
   maxLineWidth: number
   modelSource: ModelSource
+  /** 模型下载线程数（大文件分段并行下载） */
+  downloadThreads: number
+  /** 仅浏览器调试模式使用；桌面版由主进程托管后端 */
   backendUrl: string
   followPlayback: boolean
   live: LiveSettings
@@ -74,6 +77,7 @@ export const useSettings = create<SettingsState>()(
       skipNewTaskDialog: false,
       maxLineWidth: 22,
       modelSource: 'huggingface',
+      downloadThreads: 8,
       backendUrl: 'http://127.0.0.1:8765',
       followPlayback: true,
       live: {

@@ -19,6 +19,8 @@ const wav = files.find((f) => f.toLowerCase().endsWith('.wav'))
 
 const app = await electron.launch({
   cwd: resolve(import.meta.dirname, '..'),
+  // 界面测试使用演示数据，不启动真实后端
+  env: { ...process.env, AUDIOER_DEMO: '1' },
   args: [
     '.',
     '--lang=zh-CN',

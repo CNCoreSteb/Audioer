@@ -2,7 +2,7 @@ import type { ApiEvent, LanguageCode, ModelInfo, Segment, Task, TranscriptionOpt
 import { MODEL_CATALOG, recommendedModel } from '../models'
 import { uid } from '../format'
 import type { LiveConfig, LiveEvent } from '@shared/realtime'
-import type { AudioerApi, ImportLiveInput, LiveSession, NewTaskInput } from './types'
+import type { AudioerApi, ImportLiveInput, LiveSession, ManualEntry, NewTaskInput } from './types'
 import { MockLiveSession } from './mock-live'
 
 type Lang = Exclude<LanguageCode, 'auto'>
@@ -317,6 +317,34 @@ export class MockApi implements AudioerApi {
   }
 
   async syncSecrets(): Promise<void> {}
+
+  // 演示：手动下载只模拟“校验通过 / 导入成功”
+  async manualInfo(modelId: string): Promise<ManualEntry[]> {
+    const m = this.models.find((x) => x.id === modelId)
+    if (!m) return []
+    return [
+      {
+        id: m.id,
+        name: m.name,
+        repo: m.repo,
+        pageUrl: `https://huggingface.co/${m.repo}/tree/main`,
+        mirrorUrl: `https://hf-mirror.com/${m.repo}/tree/main`,
+        dir: `data/models/${m.id}`,
+        requiredFiles: ['config.json'],
+        installed: m.status === 'installed',
+        sizeMB: m.sizeMB
+      }
+    ]
+  }
+
+  async verifyModel(modelId: string): Promise<ModelInfo> {
+    this.updateModel(modelId, { status: 'installed' })
+    return clone(this.models.find((m) => m.id === modelId)!)
+  }
+
+  async importModel(modelId: string): Promise<ModelInfo> {
+    return this.verifyModel(modelId)
+  }
 
   async startLive(config: LiveConfig, onEvent: (e: LiveEvent) => void): Promise<LiveSession> {
     return new MockLiveSession(config, onEvent)

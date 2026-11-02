@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertCircle, Check, Download, HardDrive, MemoryStick, Trash2, X } from 'lucide-react'
+import { AlertCircle, Check, Download, FolderInput, HardDrive, MemoryStick, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import type { LanguageCode, ModelInfo } from '@shared/types'
 import { Badge } from '@/components/ui/badge'
@@ -10,6 +10,7 @@ import { api } from '@/lib/api'
 import { formatSize } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useModels } from '@/store/models'
+import { ManualDownloadDialog } from './ManualDownloadDialog'
 
 type Filter = 'all' | Exclude<LanguageCode, 'auto'>
 
@@ -23,6 +24,7 @@ export function ModelsView(): React.JSX.Element {
   const { t } = useTranslation()
   const models = useModels((s) => s.models)
   const [filter, setFilter] = useState<Filter>('all')
+  const [manual, setManual] = useState<ModelInfo | null>(null)
   const installed = models.filter((m) => m.status === 'installed')
   const shown = filter === 'all' ? models : models.filter((m) => m.languages.includes(filter))
 
@@ -60,12 +62,36 @@ export function ModelsView(): React.JSX.Element {
 
         <div className="mt-4 grid gap-3 md:grid-cols-2">
           {shown.map((m) => (
-            <ModelCard key={m.id} model={m} />
+            <ModelCard key={m.id} model={m} onManual={() => setManual(m)} />
           ))}
         </div>
       </div>
+      <ManualDownloadDialog model={manual} onClose={() => setManual(null)} />
     </div>
   )
+}
+
+/** 根据进度变化估算下载速度（MB/s），平滑处理。 */
+function useDownloadSpeed(m: ModelInfo): number | null {
+  const last = useRef<{ p: number; t: number } | null>(null)
+  const [speed, setSpeed] = useState<number | null>(null)
+  useEffect(() => {
+    if (m.status !== 'downloading' || m.downloadProgress === undefined) {
+      last.current = null
+      setSpeed(null)
+      return
+    }
+    const now = performance.now()
+    const prev = last.current
+    if (prev && now - prev.t > 300) {
+      const mbps = ((m.downloadProgress - prev.p) * m.sizeMB) / ((now - prev.t) / 1000)
+      if (mbps >= 0) setSpeed((s) => (s === null ? mbps : s * 0.6 + mbps * 0.4))
+      last.current = { p: m.downloadProgress, t: now }
+    } else if (!prev) {
+      last.current = { p: m.downloadProgress, t: now }
+    }
+  }, [m.status, m.downloadProgress, m.sizeMB])
+  return speed
 }
 
 function Dots({ value }: { value: number }): React.JSX.Element {
@@ -78,9 +104,10 @@ function Dots({ value }: { value: number }): React.JSX.Element {
   )
 }
 
-function ModelCard({ model: m }: { model: ModelInfo }): React.JSX.Element {
+function ModelCard({ model: m, onManual }: { model: ModelInfo; onManual: () => void }): React.JSX.Element {
   const { t } = useTranslation()
   const percent = Math.round((m.downloadProgress ?? 0) * 100)
+  const speed = useDownloadSpeed(m)
 
   return (
     <div
@@ -152,7 +179,11 @@ function ModelCard({ model: m }: { model: ModelInfo }): React.JSX.Element {
         {m.status === 'downloading' && (
           <>
             <div className="flex-1">
-              <div className="text-muted-foreground mb-1 text-xs">{t('models.downloading', { percent })}</div>
+              <div className="text-muted-foreground mb-1 flex justify-between text-xs">
+                {/* 列文件、解析 CDN 地址期间还没有字节到达，显示“正在连接” */}
+                <span>{(m.downloadProgress ?? 0) > 0 ? t('models.downloading', { percent }) : t('models.connecting')}</span>
+                {speed !== null && speed > 0.05 && <span className="font-mono tabular-nums">{speed.toFixed(1)} MB/s</span>}
+              </div>
               <Progress value={percent} className="h-1.5" />
             </div>
             <Button variant="ghost" size="sm" className="h-7 gap-1 text-xs" onClick={() => void run(() => api.cancelDownload(m.id))}>
@@ -171,6 +202,12 @@ function ModelCard({ model: m }: { model: ModelInfo }): React.JSX.Element {
           >
             <Download className="size-3.5" />
             {t('models.download')}
+          </Button>
+        )}
+        {m.status === 'available' && !m.unavailableReason && (
+          <Button variant="ghost" size="sm" className="text-muted-foreground h-7 gap-1.5 text-xs" onClick={onManual}>
+            <FolderInput className="size-3.5" />
+            {t('manual.button')}
           </Button>
         )}
       </div>

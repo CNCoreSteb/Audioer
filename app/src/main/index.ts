@@ -1,8 +1,11 @@
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, protocol, shell } from 'electron'
 import { join } from 'node:path'
+import { existsSync, mkdirSync, statSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { MEDIA_EXTENSIONS } from '../shared/types'
 import { handleMediaRequest, MEDIA_SCHEME } from './media-protocol'
+import { BackendManager } from './backend'
+import { dataDir, defaultDataDir, getConfig, saveConfig } from './config'
 import { closeOverlay, registerOverlayIpc } from './overlay'
 import { registerRecordingIpc, registerSecretsIpc, registerSystemAudioCapture } from './system-services'
 
@@ -22,6 +25,9 @@ const titleBarColors = {
 }
 
 let mainWindow: BrowserWindow | null = null
+const backend = new BackendManager()
+// AUDIOER_DEMO=1：不启动后端，界面使用演示数据（UI 开发、无 GPU 环境、界面自动化测试）
+const demoMode = process.env['AUDIOER_DEMO'] === '1'
 
 function createWindow(): void {
   const dark = nativeTheme.shouldUseDarkColors
@@ -99,10 +105,39 @@ function registerIpc(): void {
 
   ipcMain.handle('shell:show-item', (_e, path: string) => shell.showItemInFolder(path))
 
+  // 只允许打开已存在的目录（模型目录、数据目录等）
+  ipcMain.handle('shell:open-dir', async (_e, path: string) => {
+    if (typeof path === 'string' && existsSync(path) && statSync(path).isDirectory()) await shell.openPath(path)
+  })
+
+  ipcMain.handle('dialog:open-directory', async (_e, title?: string) => {
+    if (!mainWindow) return null
+    const result = await dialog.showOpenDialog(mainWindow, { title, properties: ['openDirectory', 'createDirectory'] })
+    return result.canceled ? null : result.filePaths[0]
+  })
+
   ipcMain.handle('window:set-theme', (_e, theme: 'light' | 'dark') => {
     if (!mainWindow || process.platform === 'darwin') return
     mainWindow.setTitleBarOverlay({ ...titleBarColors[theme], height: TITLEBAR_HEIGHT })
     mainWindow.setBackgroundColor(theme === 'dark' ? '#09090b' : '#ffffff')
+  })
+}
+
+function registerBackendIpc(): void {
+  backend.onState((state) => mainWindow?.webContents.send('backend:state', state))
+  ipcMain.handle('backend:get-state', () => backend.getState())
+  ipcMain.on('app:is-demo-sync', (e) => {
+    e.returnValue = demoMode
+  })
+  ipcMain.handle('backend:get-logs', () => backend.getLogs())
+  ipcMain.handle('backend:restart', () => backend.restart())
+  ipcMain.handle('backend:get-data-dir', () => ({ current: dataDir(), default: defaultDataDir(), custom: !!getConfig().dataDir }))
+  // dir 为 null 表示恢复默认；修改后重启后端生效（已有模型不会自动迁移）
+  ipcMain.handle('backend:set-data-dir', async (_e, dir: string | null) => {
+    if (dir) mkdirSync(dir, { recursive: true })
+    saveConfig({ dataDir: dir || undefined })
+    if (backend.getState().managed) await backend.restart()
+    return backend.getState()
   })
 }
 
@@ -113,12 +148,17 @@ app.whenReady().then(() => {
   registerRecordingIpc()
   registerSecretsIpc()
   registerSystemAudioCapture()
+  registerBackendIpc()
   createWindow()
+  if (!demoMode) void backend.start()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
 })
+
+// 退出时结束托管的后端（含其下载子进程）
+app.on('before-quit', () => backend.stopSync())
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()

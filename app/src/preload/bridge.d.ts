@@ -1,4 +1,7 @@
 import type { OverlayState } from '../shared/realtime'
+import type { BackendState } from '../shared/backend'
+
+export type { BackendState }
 
 /** API exposed by the preload script as `window.audioer`. Absent when running in a plain browser. */
 export interface AudioerBridge {
@@ -21,6 +24,22 @@ export interface AudioerBridge {
   }
   /** 主进程把解密后的密钥直接发给本机后端（只允许回环地址） */
   pushSecretsToBackend(baseUrl: string): Promise<void>
+  /** 选择文件夹；取消返回 null */
+  openDirectory(title?: string): Promise<string | null>
+  /** 在资源管理器中打开目录（仅限已存在的目录） */
+  openDir(path: string): Promise<void>
+  /** 以 AUDIOER_DEMO=1 启动：不运行后端，使用演示数据 */
+  demo: boolean
+  /** 托管后端（由主进程启动 / 重启 / 结束） */
+  backend: {
+    getState(): Promise<BackendState>
+    onState(cb: (state: BackendState) => void): () => void
+    getLogs(): Promise<string[]>
+    restart(): Promise<void>
+    getDataDir(): Promise<{ current: string; default: string; custom: boolean }>
+    /** null 表示恢复默认；会重启后端 */
+    setDataDir(dir: string | null): Promise<BackendState>
+  }
   overlay: {
     setOpen(open: boolean): Promise<void>
     isOpen(): Promise<boolean>

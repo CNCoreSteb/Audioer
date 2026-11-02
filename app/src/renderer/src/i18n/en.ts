@@ -125,6 +125,7 @@ const en: Messages = {
     downloading: 'Downloading {{percent}}%',
     cancel: 'Cancel',
     delete: 'Delete',
+    connecting: 'Connecting…',
     downloadFailed: 'Download failed: {{error}}',
     installed: 'Installed',
     recommended: 'Best for {{lang}}',
@@ -248,6 +249,44 @@ const en: Messages = {
     maxLines: 'Lines shown',
     showOriginal: 'Show original',
     showTranslation: 'Show translation'
+  },
+  backend: {
+    status: {
+      starting: 'Starting backend…',
+      running: 'Running',
+      external: 'External backend',
+      stopped: 'Stopped',
+      error: 'Backend error'
+    },
+    startingHint: 'The first start installs dependencies and may take a few minutes. See Settings → Backend → Show logs for progress.',
+    restart: 'Restart backend',
+    externalHint: 'A backend not started by this app is already listening (e.g. a manual “uv run audioer-backend”), so it is used as-is; manage its data directory and restarts there.',
+    dataDir: 'Data directory',
+    dataDirHint: 'Models, task history and recordings live here. Defaults to the data folder next to the app. Changing it restarts the backend; downloaded models are not moved automatically (move the models folder yourself).',
+    dataDirExternal: 'Data directory used by the external backend.',
+    chooseDataDir: 'Choose data directory',
+    changeDataDir: 'Change…',
+    resetDataDir: 'Reset to default',
+    dataDirChanged: 'Data directory changed; backend restarted',
+    openFolder: 'Open folder',
+    threads: 'Download threads',
+    threadsHint: 'Large files are downloaded in parallel segments; lower this on slow or throttled networks. Interrupted downloads resume where they stopped.',
+    showLogs: 'Show logs',
+    hideLogs: 'Hide logs'
+  },
+  manual: {
+    button: 'Manual download',
+    title: 'Download {{name}} manually',
+    steps: '1. Open the page below and download every file in the repository; 2. put them in the target folder (or use “Import from folder” to point at a model you already have); 3. press “Verify”.',
+    mirror: 'HF mirror',
+    targetDir: 'Target folder',
+    linkedTo: 'Imported from',
+    required: 'Required files',
+    import: 'Import from folder…',
+    chooseFolder: 'Choose the folder containing {{name}}',
+    verify: 'Verify',
+    done: '{{name}} is ready',
+    imported: 'Imported {{name}}'
   },
   common: { cancel: 'Cancel', close: 'Close', ok: 'OK' }
 }

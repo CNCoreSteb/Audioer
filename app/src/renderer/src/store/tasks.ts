@@ -17,6 +17,8 @@ interface TasksState {
   history: Record<string, History>
   upsert: (task: Task) => void
   remove: (id: string) => void
+  /** 切换后端时清空 */
+  reset: () => void
   select: (id: string | null) => void
   /** Apply an edit to a finished task's segments; recorded for undo and saved to the backend. */
   editSegments: (taskId: string, updater: (segments: Segment[]) => Segment[]) => void
@@ -60,6 +62,8 @@ export const useTasks = create<TasksState>()((set, get) => ({
     }),
 
   select: (id) => set({ selectedId: id }),
+
+  reset: () => set({ tasks: {}, order: [], selectedId: null, history: {} }),
 
   editSegments: (taskId, updater) => {
     const task = get().tasks[taskId]

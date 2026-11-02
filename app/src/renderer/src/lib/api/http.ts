@@ -1,7 +1,7 @@
 import type { ApiEvent, ModelInfo, Segment, Task, TranscriptionOptions } from '@shared/types'
 import type { LiveConfig, LiveEvent } from '@shared/realtime'
 import { useSettings } from '@/store/settings'
-import type { AudioerApi, ImportLiveInput, LiveSession, NewTaskInput } from './types'
+import type { AudioerApi, ImportLiveInput, LiveSession, ManualEntry, NewTaskInput } from './types'
 
 /** /v1/health 的返回内容（设置页展示用） */
 export interface BackendHealth {
@@ -27,7 +27,7 @@ export class HttpApi implements AudioerApi {
 
   constructor(
     readonly baseUrl: string,
-    readonly health: BackendHealth
+    public health: BackendHealth
   ) {
     this.connectEvents()
   }
@@ -38,9 +38,17 @@ export class HttpApi implements AudioerApi {
 
   // ------------------------------------------------------------ 事件推送
 
+  private events: WebSocket | null = null
+
+  dispose(): void {
+    this.closed = true
+    this.events?.close()
+  }
+
   private connectEvents(): void {
     if (this.closed) return
     const ws = new WebSocket(`${this.wsBase}/v1/events`)
+    this.events = ws
     ws.onopen = () => {
       this.reconnectDelay = 1000
     }
@@ -93,8 +101,11 @@ export class HttpApi implements AudioerApi {
   }
 
   async downloadModel(id: string): Promise<void> {
-    const source = useSettings.getState().modelSource
-    await this.request('POST', `/v1/models/${encodeURIComponent(id)}/download?source=${source}`)
+    const { modelSource, downloadThreads } = useSettings.getState()
+    await this.request(
+      'POST',
+      `/v1/models/${encodeURIComponent(id)}/download?source=${modelSource}&threads=${downloadThreads}`
+    )
   }
 
   async cancelDownload(id: string): Promise<void> {
@@ -131,6 +142,19 @@ export class HttpApi implements AudioerApi {
 
   importLiveSession(input: ImportLiveInput): Promise<Task> {
     return this.request('POST', '/v1/tasks/import', input)
+  }
+
+  async manualInfo(modelId: string): Promise<ManualEntry[]> {
+    const res = await this.request<{ entries: ManualEntry[] }>('GET', `/v1/models/${encodeURIComponent(modelId)}/manual`)
+    return res.entries
+  }
+
+  verifyModel(modelId: string): Promise<ModelInfo> {
+    return this.request('POST', `/v1/models/${encodeURIComponent(modelId)}/verify`)
+  }
+
+  importModel(modelId: string, entryId: string, path: string): Promise<ModelInfo> {
+    return this.request('POST', `/v1/models/${encodeURIComponent(modelId)}/import`, { entryId, path })
   }
 
   async syncSecrets(): Promise<void> {

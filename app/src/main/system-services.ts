@@ -1,6 +1,7 @@
 import { app, desktopCapturer, ipcMain, safeStorage, session } from 'electron'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { dataDir } from './config'
 
 /**
  * System audio capture: the renderer calls getDisplayMedia({audio:true, video:true}); we answer with the
@@ -21,10 +22,11 @@ export function registerSystemAudioCapture(): void {
   )
 }
 
-/** Live-session recordings are written to <userData>/recordings so they can be reopened in the editor. */
+/** 实时会话的录音写入 <数据目录>/recordings，之后可在编辑器中打开。 */
 export function registerRecordingIpc(): void {
   ipcMain.handle('recording:save', async (_e, args: { name: string; data: Uint8Array }) => {
-    const dir = join(app.getPath('userData'), 'recordings')
+    // 录音与模型等一起放在数据目录下（默认是运行目录的 data/）
+    const dir = join(dataDir(), 'recordings')
     await mkdir(dir, { recursive: true })
     const safeName = args.name.replace(/[\\/:*?"<>|]/g, '_')
     const path = join(dir, safeName)

@@ -125,6 +125,7 @@ const ja: Messages = {
     downloading: 'ダウンロード中 {{percent}}%',
     cancel: 'キャンセル',
     delete: '削除',
+    connecting: '接続中…',
     downloadFailed: 'ダウンロードに失敗しました：{{error}}',
     installed: 'インストール済み',
     recommended: '{{lang}}におすすめ',
@@ -248,6 +249,44 @@ const ja: Messages = {
     maxLines: '表示行数',
     showOriginal: '原文を表示',
     showTranslation: '訳文を表示'
+  },
+  backend: {
+    status: {
+      starting: 'バックエンド起動中…',
+      running: '実行中',
+      external: '外部バックエンド',
+      stopped: '停止',
+      error: 'バックエンドエラー'
+    },
+    startingHint: '初回起動時は依存関係をインストールするため数分かかることがあります。進捗は「設定 → バックエンド → ログを表示」で確認できます。',
+    restart: 'バックエンドを再起動',
+    externalHint: 'このアプリ以外で起動されたバックエンド（手動の uv run audioer-backend など）が既に動作しているため、そのまま使用しています。データディレクトリや再起動はそちらで管理してください。',
+    dataDir: 'データディレクトリ',
+    dataDirHint: 'モデル・タスク履歴・録音を保存します。既定はアプリと同じ場所の data フォルダーです。変更するとバックエンドを再起動します。ダウンロード済みモデルは自動で移動しません（models フォルダーを手動で移動してください）。',
+    dataDirExternal: '外部バックエンドが使用しているデータディレクトリです。',
+    chooseDataDir: 'データディレクトリを選択',
+    changeDataDir: '変更…',
+    resetDataDir: '既定に戻す',
+    dataDirChanged: 'データディレクトリを変更し、バックエンドを再起動しました',
+    openFolder: 'フォルダーを開く',
+    threads: 'ダウンロードスレッド数',
+    threadsHint: '大きなファイルを分割して並列ダウンロードします。回線が遅い・制限される場合は下げてください。中断しても続きから再開します。',
+    showLogs: 'ログを表示',
+    hideLogs: 'ログを隠す'
+  },
+  manual: {
+    button: '手動ダウンロード',
+    title: '{{name}} を手動でダウンロード',
+    steps: '1. 下のページを開いてリポジトリの全ファイルをダウンロード、2.「保存先フォルダー」に置く（または「フォルダーからインポート」で手元のモデルを指定）、3.「検証して完了」を押します。',
+    mirror: 'HF ミラー',
+    targetDir: '保存先フォルダー',
+    linkedTo: 'インポート元',
+    required: '必須ファイル',
+    import: 'フォルダーからインポート…',
+    chooseFolder: '{{name}} のフォルダーを選択',
+    verify: '検証して完了',
+    done: '{{name}} の準備ができました',
+    imported: '{{name}} をインポートしました'
   },
   common: { cancel: 'キャンセル', close: '閉じる', ok: 'OK' }
 }

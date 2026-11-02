@@ -1,15 +1,12 @@
 import { useTranslation } from 'react-i18next'
 import { Monitor, Moon, Sun } from 'lucide-react'
-import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Slider } from '@/components/ui/slider'
-import { Button } from '@/components/ui/button'
-import { api } from '@/lib/api'
-import { HttpApi } from '@/lib/api/http'
 import { cn } from '@/lib/utils'
 import { useSettings, type ModelSource, type ThemePref, type UiLanguage } from '@/store/settings'
 import { OptionsForm, ToggleRow } from '@/features/queue/OptionsForm'
 import { LiveSettingsSection, OverlaySettingsSection, TranslationSettingsSection } from './LiveSettings'
+import { BackendSettingsSection } from './BackendSettings'
 import { Field, Section } from './parts'
 
 const SHORTCUTS: [string, string][] = [
@@ -116,31 +113,7 @@ export function SettingsView(): React.JSX.Element {
           </Field>
         </Section>
 
-        <Section title={t('settings.backend')}>
-          <Field label={t('settings.backendUrl')}>
-            <Input
-              value={s.backendUrl}
-              onChange={(e) => s.set({ backendUrl: e.target.value })}
-              className="w-72 font-mono text-sm"
-            />
-          </Field>
-          <div className="flex flex-wrap items-center gap-2 text-sm">
-            <span className="text-muted-foreground">{t('settings.backendStatus')}</span>
-            <span className={cn('size-2 rounded-full', api.mode === 'mock' ? 'bg-warning' : 'bg-success')} />
-            <span>{api.mode === 'mock' ? t('settings.backendMock') : t('settings.backendConnected')}</span>
-            {api instanceof HttpApi && (
-              <span className="text-muted-foreground font-mono text-xs">
-                {api.health.device.toUpperCase()}
-                {api.health.gpu && ` · ${api.health.gpu.name} · ${Math.round(api.health.gpu.vramTotalMB / 1024)} GB`}
-              </span>
-            )}
-            {/* 地址变更或后端刚启动时，重新加载窗口以重新探测 */}
-            <Button variant="outline" size="sm" className="ml-auto h-7 text-xs" onClick={() => window.location.reload()}>
-              {t('settings.reconnect')}
-            </Button>
-          </div>
-          {api.mode === 'mock' && <p className="text-muted-foreground text-xs">{t('settings.backendHint')}</p>}
-        </Section>
+        <BackendSettingsSection />
 
         <Section title={t('settings.shortcuts')}>
           <dl className="grid gap-2 text-sm">

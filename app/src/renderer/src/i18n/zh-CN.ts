@@ -121,6 +121,7 @@ const zhCN = {
     downloading: '下载中 {{percent}}%',
     cancel: '取消',
     delete: '删除',
+    connecting: '正在连接下载源…',
     downloadFailed: '下载失败：{{error}}',
     installed: '已安装',
     recommended: '{{lang}}推荐',
@@ -244,6 +245,44 @@ const zhCN = {
     maxLines: '显示行数',
     showOriginal: '显示原文',
     showTranslation: '显示译文'
+  },
+  backend: {
+    status: {
+      starting: '后端启动中…',
+      running: '运行中',
+      external: '外部后端',
+      stopped: '已停止',
+      error: '后端出错'
+    },
+    startingHint: '首次启动会自动安装依赖，可能需要几分钟。可在“设置 → 后端 → 查看日志”中查看进度。',
+    restart: '重启后端',
+    externalHint: '端口上已有一个不是由本应用启动的后端（例如手动运行的 uv run audioer-backend），正在直接使用它；数据目录与重启需在该后端处管理。',
+    dataDir: '数据目录',
+    dataDirHint: '模型、任务记录与录音都保存在这里。默认是程序运行目录下的 data 文件夹。更改后会重启后端，已下载的模型不会自动迁移（可手动移动 models 文件夹）。',
+    dataDirExternal: '外部后端正在使用的数据目录。',
+    chooseDataDir: '选择数据目录',
+    changeDataDir: '更改…',
+    resetDataDir: '恢复默认',
+    dataDirChanged: '数据目录已更改，后端已重启',
+    openFolder: '打开文件夹',
+    threads: '下载线程数',
+    threadsHint: '大文件分段并行下载；网络较差或被限速时可适当调低。中断后再次下载会从断点继续。',
+    showLogs: '查看日志',
+    hideLogs: '收起日志'
+  },
+  manual: {
+    button: '手动下载',
+    title: '手动下载 {{name}}',
+    steps: '1. 打开下方页面，下载仓库中的全部文件；2. 放入“目标文件夹”（或用“从其他文件夹导入”指向你已有的模型）；3. 点击“校验并完成”。',
+    mirror: 'HF 镜像（国内）',
+    targetDir: '目标文件夹',
+    linkedTo: '已导入，指向',
+    required: '必需文件',
+    import: '从其他文件夹导入…',
+    chooseFolder: '选择 {{name}} 所在文件夹',
+    verify: '校验并完成',
+    done: '{{name}} 已就绪',
+    imported: '已导入 {{name}}'
   },
   common: { cancel: '取消', close: '关闭', ok: '确定' }
 }

@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { OverlayState } from '../shared/realtime'
+import type { BackendState } from '../shared/backend'
 import type { AudioerBridge } from './bridge'
 
 function listen<T>(channel: string, cb: (value: T) => void): () => void {
@@ -22,6 +23,18 @@ const bridge: AudioerBridge = {
     has: (key) => ipcRenderer.invoke('secrets:has', key)
   },
   pushSecretsToBackend: (baseUrl) => ipcRenderer.invoke('secrets:push-to-backend', baseUrl),
+  openDirectory: (title) => ipcRenderer.invoke('dialog:open-directory', title),
+  openDir: (path) => ipcRenderer.invoke('shell:open-dir', path),
+  // 同步读取，渲染进程初始化时就要决定用哪种后端实现
+  demo: ipcRenderer.sendSync('app:is-demo-sync') === true,
+  backend: {
+    getState: () => ipcRenderer.invoke('backend:get-state'),
+    onState: (cb) => listen<BackendState>('backend:state', cb),
+    getLogs: () => ipcRenderer.invoke('backend:get-logs'),
+    restart: () => ipcRenderer.invoke('backend:restart'),
+    getDataDir: () => ipcRenderer.invoke('backend:get-data-dir'),
+    setDataDir: (dir) => ipcRenderer.invoke('backend:set-data-dir', dir)
+  },
   overlay: {
     setOpen: (open) => ipcRenderer.invoke('overlay:set-open', open),
     isOpen: () => ipcRenderer.invoke('overlay:is-open'),

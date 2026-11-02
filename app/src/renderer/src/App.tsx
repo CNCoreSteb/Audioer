@@ -5,6 +5,7 @@ import { api } from '@/lib/api'
 import { useApplyTheme } from '@/hooks/use-theme'
 import { useAddFiles } from '@/hooks/use-add-files'
 import { useOverlaySync } from '@/hooks/use-overlay-sync'
+import { initBackend, useBackend } from '@/store/backend'
 import { useLive } from '@/store/live'
 import { useModels } from '@/store/models'
 import { useTasks } from '@/store/tasks'
@@ -20,7 +21,11 @@ import { OverlayApp } from '@/features/overlay/OverlayApp'
 import { SettingsView } from '@/features/settings/SettingsView'
 
 function useBackendSync(): void {
+  // 后端实现切换（如托管后端启动完成）时重新订阅并刷新列表
+  const apiVersion = useBackend((s) => s.apiVersion)
+  useEffect(() => initBackend(), [])
   useEffect(() => {
+    useTasks.getState().reset()
     const unsubscribe = api.subscribe((e) => {
       if (e.type === 'task') useTasks.getState().upsert(e.task)
       else if (e.type === 'task-removed') useTasks.getState().remove(e.id)
@@ -29,7 +34,7 @@ function useBackendSync(): void {
     void api.listModels().then((m) => useModels.getState().setAll(m))
     void api.listTasks().then((tasks) => tasks.forEach((t) => useTasks.getState().upsert(t)))
     return unsubscribe
-  }, [])
+  }, [apiVersion])
 }
 
 function useGlobalShortcuts(browse: () => Promise<void>): void {
