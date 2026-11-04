@@ -2,7 +2,7 @@
  * Thin wrapper over the Electron preload bridge with browser fallbacks,
  * so the renderer can also run in a plain browser (`pnpm dev:web`) for fast UI work.
  */
-import { MEDIA_EXTENSIONS, mediaKindOf } from '@shared/types'
+import { mediaExtensions, mediaKindOf } from '@shared/media'
 import { uid } from './format'
 
 export interface PickedFile {
@@ -34,7 +34,7 @@ export function fileToPicked(file: File): PickedFile | null {
 
 export async function pickMediaFiles(): Promise<PickedFile[]> {
   if (bridge) {
-    const paths = await bridge.openMediaFiles()
+    const paths = await bridge.openMediaFiles({ audio: mediaExtensions('audio'), video: mediaExtensions('video') })
     return paths.flatMap((path) => {
       const kind = mediaKindOf(path)
       const name = path.split(/[\\/]/).pop() ?? path
@@ -45,7 +45,7 @@ export async function pickMediaFiles(): Promise<PickedFile[]> {
     const input = document.createElement('input')
     input.type = 'file'
     input.multiple = true
-    input.accept = [...MEDIA_EXTENSIONS.audio, ...MEDIA_EXTENSIONS.video].map((e) => '.' + e).join(',')
+    input.accept = mediaExtensions().map((e) => '.' + e).join(',')
     input.onchange = () => resolve([...(input.files ?? [])].flatMap((f) => fileToPicked(f) ?? []))
     input.oncancel = () => resolve([])
     input.click()

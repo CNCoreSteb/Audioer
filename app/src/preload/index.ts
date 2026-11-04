@@ -12,7 +12,7 @@ function listen<T>(channel: string, cb: (value: T) => void): () => void {
 
 const bridge: AudioerBridge = {
   platform: process.platform,
-  openMediaFiles: () => ipcRenderer.invoke('dialog:open-media'),
+  openMediaFiles: (formats) => ipcRenderer.invoke('dialog:open-media', formats),
   saveTextFile: (args) => ipcRenderer.invoke('dialog:save-text', args),
   showItemInFolder: (path) => ipcRenderer.invoke('shell:show-item', path),
   setWindowTheme: (theme) => ipcRenderer.invoke('window:set-theme', theme),

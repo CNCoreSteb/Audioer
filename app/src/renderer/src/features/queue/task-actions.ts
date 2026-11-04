@@ -1,6 +1,9 @@
+import { toast } from 'sonner'
+import type { Task } from '@shared/types'
+import i18n from '@/i18n'
 import { api } from '@/lib/api'
 import { useSettings } from '@/store/settings'
-import { discardPendingSave } from '@/store/tasks'
+import { discardPendingSave, useTasks } from '@/store/tasks'
 import { useUi, type TaskDialog } from '@/store/ui'
 
 /** 本地日期（YYYY-MM-DD），用于“今日不再提示” */
@@ -56,3 +59,42 @@ export function requestDeleteTask(taskId: string): void {
 export function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
+
+// ---------------------------------------------------------------- 取消任务
+
+/** 用户已点击取消、尚未结束的任务（id -> 名称），结束时提示结果 */
+const cancelWatch = new Map<string, string>()
+
+/**
+ * 取消任务（排队中或处理中）。点击后立即标记“正在取消…”，不等后端推送；
+ * 处理中的任务要等当前这一段推理结束才停下，结束时弹出提示。
+ */
+export async function cancelTask(task: Task): Promise<void> {
+  if (task.cancelRequested) return
+  useTasks.getState().patch(task.id, { cancelRequested: true })
+  cancelWatch.set(task.id, task.fileName)
+  try {
+    await api.cancelTask(task.id)
+  } catch (err) {
+    cancelWatch.delete(task.id)
+    useTasks.getState().patch(task.id, { cancelRequested: undefined })
+    toast.error(i18n.t('task.cancelFailed', { error: errorMessage(err) }))
+  }
+}
+
+// 被取消的任务状态变化时给出结果：已取消，或在取消生效前已经处理完
+useTasks.subscribe((state, prev) => {
+  for (const [id, name] of cancelWatch) {
+    const task = state.tasks[id]
+    if (task === prev.tasks[id]) continue
+    if (!task) {
+      cancelWatch.delete(id) // 已被删除
+    } else if (task.status === 'cancelled') {
+      cancelWatch.delete(id)
+      toast.success(i18n.t('task.cancelledToast', { name }))
+    } else if (task.status === 'done' || task.status === 'failed') {
+      cancelWatch.delete(id)
+      toast.info(i18n.t('task.finishedBeforeCancel', { name }))
+    }
+  }
+})

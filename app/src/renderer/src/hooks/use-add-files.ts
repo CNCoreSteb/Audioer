@@ -1,6 +1,7 @@
 import { useCallback } from 'react'
 import { toast } from 'sonner'
 import { useTranslation } from 'react-i18next'
+import { canPlayInApp } from '@shared/media'
 import { api } from '@/lib/api'
 import { fileToPicked, mediaUrl, pickMediaFiles, probeDuration, type PickedFile } from '@/lib/platform'
 import { useSettings } from '@/store/settings'
@@ -10,7 +11,8 @@ import { useUi, type PendingFile } from '@/store/ui'
 async function withDurations(files: PickedFile[]): Promise<PendingFile[]> {
   return Promise.all(
     files.map(async (f) => {
-      const url = mediaUrl(f.path)
+      // 内置播放器读不了的格式无法获取时长，留给后端解码时计算
+      const url = canPlayInApp(f.path) ? mediaUrl(f.path) : null
       return { ...f, duration: url ? await probeDuration(url) : undefined }
     })
   )

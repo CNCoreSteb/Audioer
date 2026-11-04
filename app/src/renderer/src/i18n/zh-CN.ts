@@ -90,6 +90,7 @@ const zhCN = {
     lowConfidence: '低置信度',
     waveformUnavailable: '无法生成波形预览',
     noMedia: '无法播放此文件（找不到文件或格式不受支持）',
+    formatNotPlayable: '.{{ext}} 格式不能在应用内播放，转写、编辑与导出不受影响',
     audioOnly: '音频文件',
     empty: '没有识别到语音'
   },
@@ -374,7 +375,12 @@ const zhCN = {
     clearActive: '其中 {{count}} 个正在处理或排队的任务会被取消。',
     clearFailed: '有 {{count}} 个任务删除失败：{{error}}',
     resize: '拖动调整宽度，双击恢复默认',
-    more: '更多操作'
+    more: '更多操作',
+    cancelling: '正在取消…',
+    cancellingHint: '当前这一段处理完后停止',
+    cancelledToast: '已取消“{{name}}”',
+    finishedBeforeCancel: '“{{name}}”在取消生效前已经处理完',
+    cancelFailed: '取消失败：{{error}}'
   },
   launch: {
     starting: '正在启动后端服务…',

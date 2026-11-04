@@ -22,7 +22,7 @@ def env(tmp_path, monkeypatch):
         settings,
         engine_loader=lambda model_id: engine,
         vad_factory=EnergyVad,
-        decoder=lambda path: audio,
+        decoder=lambda path, **kw: audio,
         vad=lambda a: [(0.0, 3.0), (6.0, 8.0)],
     )
     # 伪装 whisper turbo 已安装
@@ -180,3 +180,10 @@ def test_entry_point_refuses_non_loopback_host(monkeypatch, tmp_path):
     monkeypatch.setattr(entry.uvicorn, "run", lambda *a, **k: pytest.fail("不应启动服务"))
     with pytest.raises(SystemExit, match="不是本机回环地址"):
         entry.main()
+
+
+def test_media_formats_endpoint(env):
+    client, *_ = env
+    formats = {f["ext"]: f for f in client.get("/v1/media/formats").json()["formats"]}
+    assert formats["mp3"] == {"ext": "mp3", "kind": "audio", "handler": "pyav"}
+    assert formats["mkv"]["kind"] == "video"

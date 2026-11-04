@@ -9,6 +9,7 @@ REST:
     PATCH  /v1/tasks/{id}                （重命名）
     POST   /v1/tasks/{id}/translate      POST /v1/tasks/{id}/translate/cancel
     PUT    /v1/secrets                   （仅供 Electron 主进程推送 API Key）
+    GET    /v1/media/formats             （已挂载的格式处理器声明的格式，前端据此放行文件）
 WebSocket:
     /v1/events     任务 / 模型状态推送
     /v1/realtime   实时转写会话
@@ -33,6 +34,7 @@ from .config import Settings
 from .engines.manager import EngineManager, NoModelError, engine_unavailable_reason, resolve_device
 from .events import EventHub
 from .live import LiveSession
+from .media import supported_formats
 from .models.store import ModelStore
 from .net import LocalOnlyMiddleware
 from .schemas import (
@@ -144,6 +146,13 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
             e: engine_unavailable_reason(e) or "ok" for e in ("faster-whisper", "qwen3-asr", "hf-transformers")
         }
         return info
+
+    # ------------------------------------------------------------ 媒体格式
+
+    @app.get("/v1/media/formats")
+    def media_formats() -> dict:
+        """可添加的音视频格式（各格式处理器声明的扩展名与类别）。"""
+        return {"formats": supported_formats()}
 
     # ------------------------------------------------------------ 模型
 

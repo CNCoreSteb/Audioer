@@ -1,5 +1,6 @@
 import type { ApiEvent, ModelInfo, Segment, Task, TranscriptionOptions } from '@shared/types'
 import type { LiveConfig, LiveEvent } from '@shared/realtime'
+import type { MediaKind } from '@shared/media'
 import { useSettings } from '@/store/settings'
 import type { AudioerApi, ImportLiveInput, LiveSession, ManualEntry, NewTaskInput, TranslateTaskInput } from './types'
 
@@ -108,6 +109,11 @@ export class HttpApi implements AudioerApi {
     }
     if (res.status === 204 || res.status === 202) return undefined as T
     return (await res.json()) as T
+  }
+
+  async listMediaFormats(): Promise<Array<{ ext: string; kind: MediaKind }>> {
+    const res = await this.request<{ formats: Array<{ ext: string; kind: MediaKind }> }>('GET', '/v1/media/formats')
+    return res.formats
   }
 
   listModels(): Promise<ModelInfo[]> {

@@ -6,8 +6,10 @@ import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { api } from '@/lib/api'
 import { formatDuration } from '@/lib/format'
+import { cn } from '@/lib/utils'
 import { isActive } from '@/store/tasks'
 import { useUi } from '@/store/ui'
+import { cancelTask } from '@/features/queue/task-actions'
 
 /**
  * Progress / waiting / failure strip shown above the transcript while the task isn't done,
@@ -17,27 +19,46 @@ export function StatusBanner({ task }: { task: Task }): React.JSX.Element | null
   const { t } = useTranslation()
   const openDialog = useUi((s) => s.openTaskDialog)
 
+  const cancelling = !!task.cancelRequested
+  // 点击取消后立即变为“正在取消…”（按钮禁用）；处理中的任务要等当前这一段推理结束才停下
+  const cancelButton = (
+    <Button
+      variant="ghost"
+      size="sm"
+      className="h-7 gap-1.5 text-xs"
+      disabled={cancelling}
+      onClick={() => void cancelTask(task)}
+    >
+      {cancelling && <Loader2 className="size-3 animate-spin" />}
+      {cancelling ? t('task.cancelling') : t('editor.cancel')}
+    </Button>
+  )
+
   if (isActive(task)) {
     const duration = task.media.duration
     const eta = duration && task.speed ? ((1 - task.progress) * duration) / task.speed : undefined
     return (
       <div className="bg-primary/[0.04] border-b px-4 py-3">
         <div className="flex items-center gap-3">
-          <Loader2 className="text-primary size-4 animate-spin" />
-          <span className="text-sm font-medium">{t(`status.${task.status}`)}</span>
+          <Loader2 className={cn('size-4 animate-spin', cancelling ? 'text-muted-foreground' : 'text-primary')} />
+          <span className="text-sm font-medium">{cancelling ? t('task.cancelling') : t(`status.${task.status}`)}</span>
           <span className="text-muted-foreground font-mono text-xs tabular-nums">{Math.round(task.progress * 100)}%</span>
-          {task.speed !== undefined && task.status === 'transcribing' && (
-            <span className="text-muted-foreground text-xs">{t('editor.speed', { speed: task.speed.toFixed(0) })}</span>
-          )}
-          {eta !== undefined && eta > 1 && (
-            <span className="text-muted-foreground text-xs">{t('editor.progressEta', { eta: formatDuration(eta) })}</span>
+          {cancelling ? (
+            <span className="text-muted-foreground truncate text-xs">{t('task.cancellingHint')}</span>
+          ) : (
+            <>
+              {task.speed !== undefined && task.status === 'transcribing' && (
+                <span className="text-muted-foreground text-xs">{t('editor.speed', { speed: task.speed.toFixed(0) })}</span>
+              )}
+              {eta !== undefined && eta > 1 && (
+                <span className="text-muted-foreground text-xs">{t('editor.progressEta', { eta: formatDuration(eta) })}</span>
+              )}
+            </>
           )}
           <div className="flex-1" />
-          <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => void api.cancelTask(task.id)}>
-            {t('editor.cancel')}
-          </Button>
+          {cancelButton}
         </div>
-        <Progress value={task.progress * 100} className="mt-2.5 h-1.5" />
+        <Progress value={task.progress * 100} className={cn('mt-2.5 h-1.5', cancelling && 'opacity-40')} />
       </div>
     )
   }
@@ -49,14 +70,13 @@ export function StatusBanner({ task }: { task: Task }): React.JSX.Element | null
           variant="ghost"
           size="sm"
           className="h-7 gap-1.5 text-xs"
+          disabled={cancelling}
           onClick={() => openDialog({ kind: 'retranscribe', taskId: task.id })}
         >
           <SlidersHorizontal className="size-3" />
           {t('task.editSettings')}
         </Button>
-        <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => void api.cancelTask(task.id)}>
-          {t('editor.cancel')}
-        </Button>
+        {cancelButton}
       </Banner>
     )
   }
@@ -98,6 +118,7 @@ function TranslationBanner({ task }: { task: Task }): React.JSX.Element | null {
   const { t } = useTranslation()
   const openDialog = useUi((s) => s.openTaskDialog)
   const [dismissed, setDismissed] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
   const tr = task.translation
   if (!tr || tr.status === 'done' || dismissed) return null
   const lang = t(`lang.${tr.target}`)
@@ -111,8 +132,19 @@ function TranslationBanner({ task }: { task: Task }): React.JSX.Element | null {
           <span className="text-muted-foreground font-mono text-xs tabular-nums">{Math.round(tr.progress * 100)}%</span>
           <span className="text-muted-foreground truncate text-xs">{t('task.editingLocked')}</span>
           <div className="flex-1" />
-          <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => void api.cancelTranslation(task.id)}>
-            {t('task.cancelTranslation')}
+          {/* 请求发出后立即禁用并显示“正在取消…”，直到后端推送翻译已取消 */}
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 gap-1.5 text-xs"
+            disabled={cancelling}
+            onClick={() => {
+              setCancelling(true)
+              api.cancelTranslation(task.id).catch(() => setCancelling(false))
+            }}
+          >
+            {cancelling && <Loader2 className="size-3 animate-spin" />}
+            {cancelling ? t('task.cancelling') : t('task.cancelTranslation')}
           </Button>
         </div>
         <Progress value={tr.progress * 100} className="mt-2.5 h-1.5" />

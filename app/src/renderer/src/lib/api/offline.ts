@@ -20,6 +20,9 @@ export class OfflineApi implements AudioerApi {
     return () => {}
   }
   async syncSecrets(): Promise<void> {}
+  async listMediaFormats(): Promise<[]> {
+    return []
+  }
 
   downloadModel(): Promise<void> {
     return Promise.reject(this.wrap())

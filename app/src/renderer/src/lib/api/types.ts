@@ -1,4 +1,5 @@
 import type { ApiEvent, ModelInfo, Segment, Task, TranscriptionOptions } from '@shared/types'
+import type { MediaKind } from '@shared/media'
 import type { LiveConfig, LiveEvent, LiveSegment, TargetLanguage, TranslatorConfig } from '@shared/realtime'
 
 export interface ManualEntry {
@@ -76,6 +77,9 @@ export interface AudioerApi {
   importLiveSession(input: ImportLiveInput): Promise<Task>
 
   startLive(config: LiveConfig, onEvent: (e: LiveEvent) => void): Promise<LiveSession>
+
+  /** 后端格式处理器声明的可添加格式（合并进 shared/media 的注册表） */
+  listMediaFormats(): Promise<Array<{ ext: string; kind: MediaKind }>>
 
   /** 让后端拿到最新的翻译 API Key（由 Electron 主进程转交）；演示模式下为空操作 */
   syncSecrets(): Promise<void>

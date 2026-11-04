@@ -1,34 +1,15 @@
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { Readable } from 'node:stream'
-import { mediaKindOf } from '../shared/types'
+import { mediaFormatOf } from '../shared/media'
 
 /**
  * `media://local/<encodeURIComponent(absolutePath)>` serves local audio/video files to the renderer
  * with HTTP Range support, so <video>/<audio> can seek without loading the whole file.
- * Only known media extensions are served.
+ * Only formats in the media registry (shared/media.ts) are served, with the MIME type declared there.
  */
 export const MEDIA_SCHEME = 'media'
 
-const MIME: Record<string, string> = {
-  mp3: 'audio/mpeg',
-  wav: 'audio/wav',
-  m4a: 'audio/mp4',
-  aac: 'audio/aac',
-  flac: 'audio/flac',
-  ogg: 'audio/ogg',
-  opus: 'audio/ogg',
-  wma: 'audio/x-ms-wma',
-  mp4: 'video/mp4',
-  m4v: 'video/mp4',
-  mkv: 'video/x-matroska',
-  mov: 'video/quicktime',
-  avi: 'video/x-msvideo',
-  webm: 'video/webm',
-  flv: 'video/x-flv',
-  wmv: 'video/x-ms-wmv',
-  ts: 'video/mp2t'
-}
 
 export function parseRange(header: string | null, size: number): { start: number; end: number } | null {
   if (!header) return null
@@ -58,7 +39,8 @@ export async function handleMediaRequest(request: Request): Promise<Response> {
     return new Response('Bad request', { status: 400 })
   }
 
-  if (!mediaKindOf(filePath)) return new Response('Forbidden', { status: 403 })
+  const format = mediaFormatOf(filePath)
+  if (!format) return new Response('Forbidden', { status: 403 })
 
   let size: number
   try {
@@ -69,9 +51,8 @@ export async function handleMediaRequest(request: Request): Promise<Response> {
     return new Response('Not found', { status: 404 })
   }
 
-  const ext = filePath.split('.').pop()!.toLowerCase()
   const headers = new Headers({
-    'Content-Type': MIME[ext] ?? 'application/octet-stream',
+    'Content-Type': format.mime ?? 'application/octet-stream',
     'Accept-Ranges': 'bytes',
     // Renderer is served from file:// (or the dev server); allow it to fetch() media for waveform decoding
     'Access-Control-Allow-Origin': '*'

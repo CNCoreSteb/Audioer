@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, nativeTheme, protocol, shell } fro
 import { join } from 'node:path'
 import { existsSync, mkdirSync, statSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
-import { MEDIA_EXTENSIONS } from '../shared/types'
+import { mediaExtensions } from '../shared/media'
 import { handleMediaRequest, MEDIA_SCHEME } from './media-protocol'
 import { BackendManager } from './backend'
 import { installMainErrorHandlers, watchWindow } from './errors'
@@ -82,14 +82,21 @@ function createWindow(): void {
 }
 
 function registerIpc(): void {
-  ipcMain.handle('dialog:open-media', async () => {
+  // 渲染进程传入当前可添加的格式（含后端格式处理器声明的格式）；不传或不合法时用内置格式
+  ipcMain.handle('dialog:open-media', async (_e, formats?: { audio?: unknown; video?: unknown }) => {
     if (!mainWindow) return []
+    const exts = (list: unknown, fallback: string[]): string[] => {
+      const valid = Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string' && /^[a-z0-9]{1,16}$/.test(x)) : []
+      return valid.length ? valid : fallback
+    }
+    const audio = exts(formats?.audio, mediaExtensions('audio'))
+    const video = exts(formats?.video, mediaExtensions('video'))
     const result = await dialog.showOpenDialog(mainWindow, {
       properties: ['openFile', 'multiSelections'],
       filters: [
-        { name: 'Media', extensions: [...MEDIA_EXTENSIONS.audio, ...MEDIA_EXTENSIONS.video] },
-        { name: 'Audio', extensions: [...MEDIA_EXTENSIONS.audio] },
-        { name: 'Video', extensions: [...MEDIA_EXTENSIONS.video] },
+        { name: 'Media', extensions: [...audio, ...video] },
+        { name: 'Audio', extensions: audio },
+        { name: 'Video', extensions: video },
         { name: 'All files', extensions: ['*'] }
       ]
     })

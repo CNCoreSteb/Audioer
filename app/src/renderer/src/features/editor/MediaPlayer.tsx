@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle } from 'lucide-react'
+import { canPlayInApp, extensionOf } from '@shared/media'
 import type { Task } from '@shared/types'
 import { findActiveIndex } from '@/lib/segments'
 import { usePlayer } from '@/store/player'
@@ -45,7 +46,7 @@ export function MediaPlayer({ task, url }: { task: Task; url: string | null }): 
       {(error || !url) && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-center text-sm text-white/80">
           <AlertTriangle className="size-6 text-amber-400" />
-          {t('editor.noMedia')}
+          {canPlayInApp(task.filePath) ? t('editor.noMedia') : t('editor.formatNotPlayable', { ext: extensionOf(task.filePath) })}
         </div>
       )}
     </div>

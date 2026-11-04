@@ -3,7 +3,8 @@ import wave
 import numpy as np
 import pytest
 
-from audioer_backend.audio import DecodeError, decode_file, pcm16_to_float
+from audioer_backend.audio import pcm16_to_float
+from audioer_backend.media import DecodeCancelled, DecodeError, decode_file
 
 
 def write_wav(path, samples: np.ndarray, rate: int, channels: int = 1) -> None:
@@ -33,6 +34,13 @@ def test_decode_rejects_non_media(tmp_path):
     path.write_bytes(b"not a wav file at all")
     with pytest.raises(DecodeError):
         decode_file(path)
+
+
+def test_decode_stops_when_cancelled(tmp_path):
+    path = tmp_path / "long.wav"
+    write_wav(path, np.zeros(16000 * 5), 16000)
+    with pytest.raises(DecodeCancelled):
+        decode_file(path, should_stop=lambda: True)
 
 
 def test_pcm16_to_float_handles_odd_length():

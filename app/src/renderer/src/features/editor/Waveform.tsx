@@ -5,6 +5,7 @@ import WaveSurfer from 'wavesurfer.js'
 import RegionsPlugin, { type Region } from 'wavesurfer.js/plugins/regions'
 
 type Regions = ReturnType<typeof RegionsPlugin.create>
+import { canPlayInApp, extensionOf } from '@shared/media'
 import type { Segment, Task } from '@shared/types'
 import { computePeaks, flatPeaks, MAX_DECODE_SECONDS } from '@/lib/peaks'
 import { findActiveIndex, retime } from '@/lib/segments'
@@ -197,7 +198,9 @@ export function Waveform({ task, url, zoom, editable }: Props): React.JSX.Elemen
       )}
       {state === 'placeholder' && ready && (
         <div className="text-muted-foreground bg-sidebar/90 pointer-events-none absolute right-2 bottom-5 rounded px-1.5 text-[11px]">
-          {t('editor.waveformUnavailable')}
+          {canPlayInApp(task.filePath)
+            ? t('editor.waveformUnavailable')
+            : t('editor.formatNotPlayable', { ext: extensionOf(task.filePath) })}
         </div>
       )}
     </div>

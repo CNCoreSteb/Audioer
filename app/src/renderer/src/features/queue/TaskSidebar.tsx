@@ -45,9 +45,13 @@ function StatusIcon({ task }: { task: Task }): React.JSX.Element {
     case 'cancelled':
       return <XCircle className="text-muted-foreground size-3.5" />
     case 'queued':
-      return <Clock className="text-muted-foreground size-3.5" />
+      return task.cancelRequested ? (
+        <Loader2 className="text-muted-foreground size-3.5 animate-spin" />
+      ) : (
+        <Clock className="text-muted-foreground size-3.5" />
+      )
     default:
-      return <Loader2 className="text-primary size-3.5 animate-spin" />
+      return <Loader2 className={cn('size-3.5 animate-spin', task.cancelRequested ? 'text-muted-foreground' : 'text-primary')} />
   }
 }
 
@@ -70,6 +74,9 @@ const TaskItem = memo(function TaskItem({ task, selected }: { task: Task; select
   if (translating && task.translation) {
     detail = `${t('task.translating', { lang: t(`lang.${task.translation.target}`) })} · ${Math.round(task.translation.progress * 100)}%`
   }
+  // 已点击取消、等待处理停下
+  const cancelling = !!task.cancelRequested && (active || task.status === 'queued')
+  if (cancelling) detail = active ? `${t('task.cancelling')} · ${Math.round(task.progress * 100)}%` : t('task.cancelling')
   const progress = translating ? (task.translation?.progress ?? 0) : task.progress
 
   return (
@@ -101,7 +108,7 @@ const TaskItem = memo(function TaskItem({ task, selected }: { task: Task; select
           <span className="truncate">{detail}</span>
         </div>
         {(active || task.status === 'queued' || translating) && (
-          <div className="bg-muted mt-1.5 h-1 overflow-hidden rounded-full">
+          <div className={cn('bg-muted mt-1.5 h-1 overflow-hidden rounded-full', cancelling && 'opacity-40')}>
             <div
               className="bg-primary h-full rounded-full transition-[width] duration-300"
               style={{ width: `${progress * 100}%` }}

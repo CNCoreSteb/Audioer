@@ -17,6 +17,14 @@ from .base import AsrEngine, EngineResult
 log = logging.getLogger(__name__)
 
 
+# 低优先级等待 GPU 时检查取消的间隔（秒）
+LOCK_POLL = 0.2
+
+
+class InferenceCancelled(Exception):
+    """文件任务在等待 GPU 时被取消（实时转写占用 GPU 时文件任务可能要等较久）。"""
+
+
 class PriorityLock:
     """两级优先级互斥锁：有高优先级（实时）等待时，低优先级（文件任务）让行。
 
@@ -28,7 +36,8 @@ class PriorityLock:
         self._locked = False
         self._high_waiting = 0
 
-    def acquire(self, high: bool) -> None:
+    def acquire(self, high: bool, should_stop: Callable[[], bool] | None = None) -> None:
+        """should_stop：低优先级等待期间定期检查，返回 True 时放弃等待并抛出 InferenceCancelled。"""
         with self._cond:
             if high:
                 self._high_waiting += 1
@@ -37,7 +46,10 @@ class PriorityLock:
                 finally:
                     self._high_waiting -= 1
             else:
-                self._cond.wait_for(lambda: not self._locked and self._high_waiting == 0)
+                ready = lambda: not self._locked and self._high_waiting == 0  # noqa: E731
+                while not self._cond.wait_for(ready, timeout=LOCK_POLL):
+                    if should_stop is not None and should_stop():
+                        raise InferenceCancelled
             self._locked = True
 
     def release(self) -> None:
@@ -161,10 +173,24 @@ class EngineManager:
 
     # ------------------------------------------------------------ 推理
 
-    def transcribe(self, model_id: str, audio: np.ndarray, *, high_priority: bool, **kwargs) -> EngineResult:
-        """在 GPU 锁内执行一次识别（阻塞调用，请在线程池中运行）。"""
+    def transcribe(
+        self,
+        model_id: str,
+        audio: np.ndarray,
+        *,
+        high_priority: bool,
+        should_stop: Callable[[], bool] | None = None,
+        **kwargs,
+    ) -> EngineResult:
+        """在 GPU 锁内执行一次识别（阻塞调用，请在线程池中运行）。
+
+        should_stop：文件任务的取消检查。模型加载完成后、等待 GPU 期间都会检查，
+        取消时抛出 InferenceCancelled；一旦开始推理则跑完这一块（≤28 秒音频）。
+        """
         engine = self.get(model_id)
-        self.gpu.acquire(high_priority)
+        if should_stop is not None and should_stop():  # 首次加载模型可能要十几秒，加载完先看是否已取消
+            raise InferenceCancelled
+        self.gpu.acquire(high_priority, should_stop)
         try:
             return engine.transcribe(audio, **kwargs)
         finally:

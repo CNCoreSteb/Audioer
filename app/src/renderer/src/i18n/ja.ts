@@ -93,6 +93,7 @@ const ja: Messages = {
     lowConfidence: '信頼度が低い',
     waveformUnavailable: '波形を表示できません',
     noMedia: 'このファイルを再生できません（見つからないか未対応の形式です）',
+    formatNotPlayable: '.{{ext}} 形式はアプリ内で再生できません。文字起こし・編集・エクスポートには影響しません',
     audioOnly: '音声ファイル',
     empty: '音声が検出されませんでした'
   },
@@ -378,7 +379,12 @@ const ja: Messages = {
     clearActive: '処理中または待機中の {{count}} 件はキャンセルされます。',
     clearFailed: '{{count}} 件のタスクを削除できませんでした：{{error}}',
     resize: 'ドラッグで幅を調整、ダブルクリックで元に戻す',
-    more: 'その他の操作'
+    more: 'その他の操作',
+    cancelling: 'キャンセル中…',
+    cancellingHint: '処理中の区間が終わると停止します',
+    cancelledToast: '「{{name}}」をキャンセルしました',
+    finishedBeforeCancel: '「{{name}}」はキャンセルが反映される前に完了しました',
+    cancelFailed: 'キャンセルできませんでした：{{error}}'
   },
   launch: {
     starting: 'バックエンドを起動しています…',

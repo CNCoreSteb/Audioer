@@ -70,6 +70,21 @@ describe('tasks store', () => {
     expect(useTasks.getState().history.t1).toBeUndefined()
   })
 
+  it('keeps the local cancel flag until the backend reports the task finished', () => {
+    const running: Task = { ...base(), status: 'transcribing', progress: 0.3, segments: [] }
+    useTasks.getState().upsert(running)
+    useTasks.getState().patch('t1', { cancelRequested: true })
+    // 点击取消后先到的一条旧进度推送不应让按钮闪回“取消”
+    useTasks.getState().upsert({ ...running, progress: 0.35 })
+    expect(useTasks.getState().tasks.t1.cancelRequested).toBe(true)
+    expect(useTasks.getState().tasks.t1.progress).toBe(0.35)
+    useTasks.getState().upsert({ ...running, status: 'cancelled' })
+    expect(useTasks.getState().tasks.t1.cancelRequested).toBeUndefined()
+    // 之后重新转写：不会带上旧的标记
+    useTasks.getState().upsert({ ...running, status: 'queued' })
+    expect(useTasks.getState().tasks.t1.cancelRequested).toBeUndefined()
+  })
+
   it('flushSave sends a pending save immediately; discard drops it', async () => {
     useTasks.getState().upsert(base())
     useTasks.getState().editSegments('t1', rename('ONE'))

@@ -93,6 +93,7 @@ const en: Messages = {
     lowConfidence: 'Low confidence',
     waveformUnavailable: 'Waveform preview unavailable',
     noMedia: 'Cannot play this file (missing or unsupported format)',
+    formatNotPlayable: 'The .{{ext}} format cannot be played in the app. Transcription, editing and export still work',
     audioOnly: 'Audio file',
     empty: 'No speech detected'
   },
@@ -378,7 +379,12 @@ const en: Messages = {
     clearActive: '{{count}} running or queued tasks will be cancelled.',
     clearFailed: '{{count}} tasks could not be deleted: {{error}}',
     resize: 'Drag to resize, double-click to reset',
-    more: 'More actions'
+    more: 'More actions',
+    cancelling: 'Cancelling…',
+    cancellingHint: 'Stops after the current segment',
+    cancelledToast: 'Cancelled “{{name}}”',
+    finishedBeforeCancel: '“{{name}}” finished before the cancellation took effect',
+    cancelFailed: 'Could not cancel: {{error}}'
   },
   launch: {
     starting: 'Starting the backend…',

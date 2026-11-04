@@ -4,6 +4,7 @@ import { ErrorDetailsDialog } from '@/components/ErrorDetailsDialog'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { Toaster } from '@/components/ui/sonner'
 import { api } from '@/lib/api'
+import { registerMediaFormats } from '@shared/media'
 import { useApplyTheme } from '@/hooks/use-theme'
 import { useAddFiles } from '@/hooks/use-add-files'
 import { useOverlaySync } from '@/hooks/use-overlay-sync'
@@ -38,6 +39,8 @@ function useBackendSync(): void {
     })
     void api.listModels().then((m) => useModels.getState().setAll(m))
     void api.listTasks().then((tasks) => tasks.forEach((t) => useTasks.getState().upsert(t)))
+    // 后端挂载的格式处理器可能声明了额外的格式：合并后文件选择与拖放随之放行（旧版后端没有该接口时忽略）
+    api.listMediaFormats().then(registerMediaFormats, () => {})
     return unsubscribe
   }, [apiVersion])
 }

@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { formatDuration } from '@/lib/format'
+import { canPlayInApp } from '@shared/media'
 import { mediaUrl } from '@/lib/platform'
 import { findIndexAtOrBefore } from '@/lib/segments'
 import { useAddFiles } from '@/hooks/use-add-files'
@@ -33,7 +34,8 @@ export function EditorView(): React.JSX.Element {
 
 function TaskEditor({ task }: { task: Task }): React.JSX.Element {
   const { t } = useTranslation()
-  const url = useMemo(() => mediaUrl(task.filePath), [task.filePath])
+  // 内置播放器不支持的格式（如 AVI / WMV）不再尝试加载：不影响转写、编辑与导出
+  const url = useMemo(() => (canPlayInApp(task.filePath) ? mediaUrl(task.filePath) : null), [task.filePath])
   const [zoom, setZoom] = useState(40)
   // 翻译进行中不能编辑（译文逐句写入，后端此时拒绝保存）
   const editable = isEditable(task)

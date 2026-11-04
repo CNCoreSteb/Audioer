@@ -114,6 +114,8 @@ class Task(CamelModel):
     progress: float = 0.0
     speed: float | None = None
     error: str | None = None
+    # 处理中的任务已请求取消、正在等推理线程停下（界面显示“正在取消…”）；结束后清除
+    cancel_requested: bool | None = None
     options: TranscriptionOptions
     resolved_model_id: str | None = None
     detected_language: TargetLanguage | None = None

@@ -42,7 +42,7 @@ const errors = []
 const watch = (page) => {
   page.on('pageerror', (e) => errors.push(String(e)))
   // 演示模式下启动时探测后端必然连接失败，Chromium 会把它记为控制台错误，忽略之
-  page.on('console', (m) => m.type() === 'error' && !/ERR_CONNECTION_REFUSED/.test(m.text()) && errors.push(m.text()))
+  page.on('console', (m) => m.type() === 'error' && !/ERR_CONNECTION_REFUSED/.test(m.text()) && errors.push(`${m.text()} @ ${m.location().url}`))
 }
 watch(win)
 await win.waitForLoadState('domcontentloaded')
@@ -212,6 +212,37 @@ await win.getByRole('menuitem', { name: /删除全部任务/ }).click()
 await win.getByRole('dialog').getByRole('button', { name: '删除', exact: true }).click()
 await win.waitForTimeout(300)
 check((await win.locator('aside [role="button"]').count()) === 0, 'all tasks deleted')
+
+// ---------------- 取消：点击后立即反馈，结束时提示；内置播放器不支持的格式给出明确说明 ----------------
+// 再添加两个文件：一个 wav（会先开始处理）和一个应用内无法播放的 .avi（演示模式不读取文件内容）
+const fakeAvi = join(outDir, 'clip-not-playable.avi')
+await app.evaluate(({ dialog }, paths) => {
+  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: paths })
+}, [files.find((f) => f.endsWith('.wav')), fakeAvi])
+await win.keyboard.press('Control+o')
+await win.getByRole('dialog').getByRole('button', { name: /开始转写/ }).click()
+await win.waitForTimeout(500)
+
+await item('clip-not-playable').click()
+check(await appears(win.getByText('.avi 格式不能在应用内播放')), 'unplayable format explained in the player')
+await openItemMenu('clip-not-playable')
+await win.getByRole('menuitem', { name: '取消' }).click()
+check(await appears(win.locator('[data-sonner-toast]').filter({ hasText: '已取消“clip-not-playable.avi”' })), 'queued task cancelled with a toast')
+
+const running = win.locator('aside [role="button"]').filter({ hasNotText: 'clip-not-playable' })
+await running.click()
+// 等它开始处理（编辑器顶部出现取消按钮）
+await win.locator('section').getByRole('button', { name: '取消任务' }).waitFor({ timeout: 10000 })
+const cancelBtn = win.locator('section').getByRole('button', { name: '取消任务' })
+await cancelBtn.click()
+// 立即：按钮变为“正在取消…”且禁用，侧边栏同步显示
+const cancellingBtn = win.locator('section').getByRole('button', { name: '正在取消…' })
+check(await appears(cancellingBtn), 'cancel shows immediate feedback')
+check(await cancellingBtn.isDisabled(), 'cancel button disabled while cancelling')
+check((await running.innerText()).includes('正在取消'), 'sidebar shows cancelling')
+await shot('16-cancelling')
+check(await appears(win.getByText('任务已取消')), 'running task stops after cancellation')
+check(await appears(win.locator('[data-sonner-toast]').filter({ hasText: /已取消“.+\.wav”/ })), 'cancellation result toast')
 
 await win.getByRole('button', { name: '模型' }).first().click()
 await win.waitForTimeout(300)

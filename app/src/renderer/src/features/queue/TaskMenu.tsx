@@ -5,7 +5,7 @@ import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdow
 import { api } from '@/lib/api'
 import { canShowInFolder, showItemInFolder } from '@/lib/platform'
 import { hasTranslations, isActive, isTranslating } from '@/store/tasks'
-import { openDialogFromMenu as open, requestDeleteTask } from './task-actions'
+import { cancelTask, openDialogFromMenu as open, requestDeleteTask } from './task-actions'
 
 /**
  * 单个任务的操作菜单项，任务侧边栏与编辑器标题栏共用：
@@ -22,8 +22,8 @@ export function TaskMenuItems({ task }: { task: Task }): React.JSX.Element {
   return (
     <>
       {(active || queued) && (
-        <DropdownMenuItem onSelect={() => void api.cancelTask(task.id)}>
-          <XCircle /> {t('queue.cancel')}
+        <DropdownMenuItem disabled={!!task.cancelRequested} onSelect={() => void cancelTask(task)}>
+          <XCircle /> {task.cancelRequested ? t('task.cancelling') : t('queue.cancel')}
         </DropdownMenuItem>
       )}
       {(task.status === 'failed' || task.status === 'cancelled') && (

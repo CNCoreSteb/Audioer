@@ -18,9 +18,12 @@ import uuid
 from pathlib import Path
 from typing import Callable
 
-from .audio import SAMPLE_RATE, decode_file, duration_of
+import numpy as np
+
+from .audio import SAMPLE_RATE, duration_of
 from .chunking import TimedSentence, group_regions
-from .engines.manager import EngineManager
+from .engines.manager import EngineManager, InferenceCancelled
+from .media import DecodeCancelled, decode_file
 from .schemas import (
     ImportLiveInput,
     NewTaskInput,
@@ -101,7 +104,8 @@ class TaskManager:
         tasks_file: Path,
         engines: EngineManager,
         publish: Callable[[dict], None],
-        decoder: Callable[[str], object] = decode_file,
+        # decoder(path, should_stop=...) -> 16 kHz 单声道 float32（默认经 media 注册表挑选格式处理器）
+        decoder: Callable[..., np.ndarray] = decode_file,
         vad: Callable = speech_regions,
     ) -> None:
         self._file = tasks_file
@@ -138,6 +142,7 @@ class TaskManager:
                     task.status = "queued"
                     task.progress = 0
                     task.segments = []
+                task.cancel_requested = None
                 # 上次退出时翻译未完成：已翻译的句子保留，状态记为已取消
                 if task.translation is not None and task.translation.status == "running":
                     task.translation.status = "cancelled"
@@ -192,13 +197,27 @@ class TaskManager:
         return created
 
     def cancel(self, task_id: str) -> None:
+        """取消任务。
+
+        排队中的立即取消；处理中的先标记“正在取消”并马上推送（界面立刻有反馈），推理线程在下一个
+        检查点停止：解码过程中、模型加载完成后、等待 GPU 时、每个推理块之间（最多跑完当前这一块）。
+        """
         task = self._tasks[task_id]
-        if task.status == "queued":
-            task.status = "cancelled"
-            self._emit(task)
-            self._save()
-        elif task.status in ACTIVE and task_id in self._cancel:
-            self._cancel[task_id].set()  # 推理线程在块之间检查
+        with self._lock:
+            event = self._cancel.get(task_id)
+            if task.status == "queued":
+                task.status = "cancelled"
+                if event is not None:
+                    event.set()  # 已被队列取出、尚未开始处理：让它不要开始
+                self._save()
+            elif task.status in ACTIVE and event is not None:
+                if task.cancel_requested:
+                    return
+                task.cancel_requested = True
+                event.set()
+            else:
+                return
+        self._emit(task)
 
     def retry(self, task_id: str, options: TranscriptionOptions | None = None) -> None:
         """重新转写（丢弃现有结果与译文）。options 不为空时先更新该任务的转写设置；
@@ -214,6 +233,7 @@ class TaskManager:
             task.progress = 0
             task.speed = None
             task.error = None
+            task.cancel_requested = None
             task.segments = []
             task.translation = None
             task.resolved_model_id = None
@@ -437,9 +457,14 @@ class TaskManager:
                 last_publish = now
                 self._emit(task)
 
+        with self._lock:
+            # 被队列取出后、开始处理前可能已被取消（排队中取消会直接改状态）
+            if task.status != "queued" or cancel.is_set():
+                return
+            task.status = "preparing"
+
         try:
             opts = task.options
-            task.status = "preparing"
             task.progress = 0.01
             task.error = None
             task.segments = []
@@ -448,7 +473,8 @@ class TaskManager:
             path = Path(task.file_path)
             if not path.is_file():
                 raise FileNotFoundError(f"找不到文件：{task.file_path}")
-            audio = self._decode(str(path))
+            # 长视频解码可能要十几秒，解码过程中也响应取消
+            audio = self._decode(str(path), should_stop=cancel.is_set)
             duration = duration_of(audio)
             task.media.duration = duration
             check()
@@ -475,6 +501,7 @@ class TaskManager:
                     model_id,
                     piece,
                     high_priority=False,
+                    should_stop=cancel.is_set,
                     language=language,
                     prompt=opts.prompt,
                     word_timestamps=opts.word_timestamps,
@@ -492,12 +519,13 @@ class TaskManager:
                 task.speed = (end / elapsed) if elapsed > 0 else None
                 publish()
 
+            check()  # 最后一块推理期间点了取消：按取消处理
             task.status = "done"
             task.progress = 1.0
             task.finished_at = _now_ms()
             elapsed = time.perf_counter() - started
             task.speed = duration / elapsed if elapsed > 0 else None
-        except TaskCancelled:
+        except (TaskCancelled, DecodeCancelled, InferenceCancelled):
             task.status = "cancelled"
             task.segments = []
         except Exception as exc:  # noqa: BLE001 - 失败原因显示给用户
@@ -505,5 +533,6 @@ class TaskManager:
             task.status = "failed"
             task.error = str(exc) or exc.__class__.__name__
             task.segments = []
+        task.cancel_requested = None
         if task.id in self._tasks:
             publish(force=True)

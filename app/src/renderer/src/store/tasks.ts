@@ -16,6 +16,8 @@ interface TasksState {
   selectedId: string | null
   history: Record<string, History>
   upsert: (task: Task) => void
+  /** 本地临时修改（如点击取消后立即显示“正在取消…”），随后由后端推送的任务覆盖 */
+  patch: (id: string, partial: Partial<Task>) => void
   remove: (id: string) => void
   /** 切换后端时清空 */
   reset: () => void
@@ -65,9 +67,15 @@ export const useTasks = create<TasksState>()((set, get) => ({
   selectedId: null,
   history: {},
 
-  upsert: (task) =>
+  upsert: (incoming) =>
     set((s) => {
-      const exists = !!s.tasks[task.id]
+      const exists = !!s.tasks[incoming.id]
+      let task = incoming
+      // 点击取消后、后端推送“正在取消”之前，可能先到一条旧的进度推送：保留本地的取消标记，避免按钮闪回
+      const prev = s.tasks[incoming.id]
+      if (prev?.cancelRequested && !incoming.cancelRequested && (isActive(incoming) || incoming.status === 'queued')) {
+        task = { ...incoming, cancelRequested: true }
+      }
       // 重新转写、开始翻译都会整体替换字幕，旧的撤销记录不再适用（撤销会把译文 / 新结果冲掉）
       let history = s.history
       if (history[task.id] && !isEditable(task)) {
@@ -81,6 +89,9 @@ export const useTasks = create<TasksState>()((set, get) => ({
         history
       }
     }),
+
+  patch: (id, partial) =>
+    set((s) => (s.tasks[id] ? { tasks: { ...s.tasks, [id]: { ...s.tasks[id], ...partial } } } : s)),
 
   remove: (id) =>
     set((s) => {

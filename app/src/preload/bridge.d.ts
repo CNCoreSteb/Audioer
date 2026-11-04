@@ -7,7 +7,8 @@ export type { BackendState }
 /** API exposed by the preload script as `window.audioer`. Absent when running in a plain browser. */
 export interface AudioerBridge {
   platform: string
-  openMediaFiles(): Promise<string[]>
+  /** formats：文件对话框中按音频 / 视频过滤的扩展名（含后端声明的格式） */
+  openMediaFiles(formats?: { audio: string[]; video: string[] }): Promise<string[]>
   saveTextFile(args: {
     defaultPath: string
     content: string

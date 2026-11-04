@@ -3,6 +3,8 @@
  * Keep field names snake-free and JSON-serialisable; the FastAPI side mirrors these models.
  */
 
+import type { MediaKind } from './media'
+
 export type LanguageCode = 'auto' | 'zh' | 'en' | 'ja'
 export type EngineId = 'faster-whisper' | 'qwen3-asr' | 'hf-transformers'
 
@@ -66,7 +68,7 @@ export interface TranscriptionOptions {
 }
 
 export interface MediaInfo {
-  kind: 'audio' | 'video'
+  kind: MediaKind
   /** Seconds; unknown until probed */
   duration?: number
 }
@@ -91,6 +93,8 @@ export interface Task {
   /** Seconds of audio processed per wall-clock second */
   speed?: number
   error?: string
+  /** 处理中的任务已请求取消、正在等后端停下（界面显示“正在取消…”） */
+  cancelRequested?: boolean
   options: TranscriptionOptions
   /** The model actually used (resolved from 'auto') */
   resolvedModelId?: string
@@ -106,15 +110,3 @@ export type ApiEvent =
   | { type: 'task'; task: Task }
   | { type: 'task-removed'; id: string }
   | { type: 'model'; model: ModelInfo }
-
-export const MEDIA_EXTENSIONS = {
-  audio: ['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg', 'opus', 'wma'],
-  video: ['mp4', 'mkv', 'mov', 'avi', 'webm', 'flv', 'wmv', 'm4v', 'ts']
-} as const
-
-export function mediaKindOf(path: string): MediaInfo['kind'] | null {
-  const ext = path.split('.').pop()?.toLowerCase() ?? ''
-  if ((MEDIA_EXTENSIONS.audio as readonly string[]).includes(ext)) return 'audio'
-  if ((MEDIA_EXTENSIONS.video as readonly string[]).includes(ext)) return 'video'
-  return null
-}

@@ -58,6 +58,7 @@ node scripts/smoke-package.mjs <zip> <工作目录> <语音目录> [--measure-on
 | `src/preload/` | `window.audioer` 桥接（沙箱 + contextIsolation） |
 | `src/shared/realtime.ts` | 实时协议：WebSocket `/v1/realtime`，客户端发 `start` 配置 + PCM16 16kHz 单声道二进制帧，服务端回 `partial` / `final` / `translation` 事件 |
 | `src/shared/types.ts` | 前后端共享数据结构（Task / Segment / ModelInfo …），后端 Pydantic 模型照此定义 |
+| `src/shared/media.ts` | 音视频格式注册表：可添加的扩展名、音频 / 视频、内置播放器能否播放；连上后端时合并后端格式处理器声明的格式 |
 | `src/renderer/src/lib/api/` | `AudioerApi` 接口；`http.ts` 连接真实后端，`mock.ts` 为演示实现（后端不在线时自动使用） |
 | `src/renderer/src/lib/audio/` | 采集：麦克风 + 系统声音混音，AudioWorklet 输出 100ms PCM16 块，MediaRecorder 同时录音 |
 | `src/renderer/src/lib/segments.ts` | 片段拆分 / 合并 / 调时 / 查找替换（纯函数，有测试） |

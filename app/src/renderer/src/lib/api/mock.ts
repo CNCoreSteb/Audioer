@@ -248,7 +248,10 @@ export class MockApi implements AudioerApi {
       if (p >= 1) {
         clearInterval(timer)
         this.timers.delete(task.id)
-        if (task.fileName.toLowerCase().includes('fail')) {
+        if (task.cancelRequested) {
+          // 最后一块处理期间点了取消：与后端一致，按取消处理
+          Object.assign(task, { status: 'cancelled', segments: [], cancelRequested: undefined })
+        } else if (task.fileName.toLowerCase().includes('fail')) {
           Object.assign(task, { status: 'failed', error: 'CUDA out of memory (simulated)', segments: [] })
         } else {
           Object.assign(task, { status: 'done', progress: 1, segments: all, finishedAt: Date.now() })
@@ -264,10 +267,21 @@ export class MockApi implements AudioerApi {
 
   async cancelTask(id: string): Promise<void> {
     const task = this.tasks.get(id)
-    if (!task || task.status === 'done' || task.status === 'failed') return
-    clearInterval(this.timers.get(id))
-    this.timers.delete(id)
-    Object.assign(task, { status: 'cancelled', segments: [] })
+    if (!task || !['queued', 'preparing', 'transcribing', 'aligning'].includes(task.status)) return
+    if (task.status === 'queued') return this.stopNow(task)
+    // 处理中：先标记“正在取消”，约 1 秒后停下（模拟后端等当前推理块跑完）
+    if (task.cancelRequested) return
+    task.cancelRequested = true
+    this.emitTask(task)
+    setTimeout(() => {
+      if (['preparing', 'transcribing', 'aligning'].includes(task.status)) this.stopNow(task)
+    }, 1000)
+  }
+
+  private stopNow(task: Task): void {
+    clearInterval(this.timers.get(task.id))
+    this.timers.delete(task.id)
+    Object.assign(task, { status: 'cancelled', segments: [], cancelRequested: undefined } satisfies Partial<Task>)
     this.emitTask(task)
     this.pump()
   }
@@ -282,6 +296,7 @@ export class MockApi implements AudioerApi {
       status: 'queued',
       progress: 0,
       error: undefined,
+      cancelRequested: undefined,
       segments: [],
       translation: undefined,
       detectedLanguage: undefined,
@@ -343,7 +358,8 @@ export class MockApi implements AudioerApi {
   }
 
   async removeTask(id: string): Promise<void> {
-    await this.cancelTask(id)
+    const task = this.tasks.get(id)
+    if (task && ['queued', 'preparing', 'transcribing', 'aligning'].includes(task.status)) this.stopNow(task)
     this.stopTranslation(id)
     this.tasks.delete(id)
     this.emit({ type: 'task-removed', id })
@@ -390,6 +406,11 @@ export class MockApi implements AudioerApi {
   }
 
   async syncSecrets(): Promise<void> {}
+
+  /** 演示模式只用前端内置的格式 */
+  async listMediaFormats(): Promise<[]> {
+    return []
+  }
 
   // 演示：手动下载只模拟“校验通过 / 导入成功”
   async manualInfo(modelId: string): Promise<ManualEntry[]> {

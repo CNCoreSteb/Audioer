@@ -25,12 +25,13 @@ uv run python scripts/e2e_real.py <语音目录> [--translator-url URL --transla
 | `schemas.py` | 与前端 `app/src/shared/*.ts` 一一对应的 Pydantic 模型（JSON 为 camelCase） |
 | `app.py` | REST + WebSocket 路由（`/v1/health`、`/v1/models`、`/v1/tasks`、`/v1/events`、`/v1/realtime`、`/v1/secrets`） |
 | `live.py` | 实时会话：流式 VAD 断句 → 每 0.5 s 中间结果 → 停顿后定稿 → 异步翻译 |
-| `tasks.py` | 文件任务队列：解码 → VAD 切块（≤28 s）→ 逐块识别 → 合并，持久化到 tasks.json；每个任务可单独改设置重新转写、重命名、整份翻译（事件循环中 3 路并发逐句翻译，附前 3 句原文作上下文，单句失败重试 2 次） |
+| `tasks.py` | 文件任务队列：解码 → VAD 切块（≤28 s）→ 逐块识别 → 合并，持久化到 tasks.json；取消处理中的任务时先置 `cancelRequested` 并立即推送，解码中 / 模型加载后 / 等待 GPU / 块之间都会检查并停止；每个任务可单独改设置重新转写、重命名、整份翻译（事件循环中 3 路并发逐句翻译，附前 3 句原文作上下文，单句失败重试 2 次） |
 | `engines/` | `faster_whisper_engine.py`（Whisper / kotoba）、`qwen_engine.py`（Qwen3-ASR + 对齐器）、`manager.py`（加载 / LRU 卸载 / GPU 优先级锁：实时优先于文件任务） |
 | `models/` | `catalog.py` 模型目录与必需文件规则；`store.py` 安装 / 下载 / 手动校验与导入；`downloader.py` 多线程分段下载（每段独立文件、断点续传、签名地址过期自动刷新、小文件免探测并行下载） |
 | `translate/` | OpenAI 兼容接口（Ollama / LM Studio / vLLM / 云端）与 DeepL |
 | `chunking.py` | 推理块合并、断句、时间戳对齐（保证逐字 `words` 拼接后与原句完全一致） |
-| `audio.py` / `vad.py` | PyAV 解码为 16 kHz 单声道；Silero VAD（离线 + 流式） |
+| `media/` | 音视频格式兼容层：`MediaHandler`（声明 name / priority / formats，实现 decode）+ 注册表（按优先级挑选，失败自动换下一个，支持取消）；默认 `PyAVHandler`（FFmpeg，兜底处理任意文件）。挂载新格式：实现 handler 后 `register_handler(...)`，其声明的格式经 `GET /v1/media/formats` 告知前端 |
+| `audio.py` / `vad.py` | 内部音频格式（16 kHz 单声道 float32）与 PCM 工具；Silero VAD（离线 + 流式） |
 
 ## 注意
 
