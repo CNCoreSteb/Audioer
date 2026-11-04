@@ -44,6 +44,8 @@ function createWindow(): void {
     show: false,
     backgroundColor: dark ? '#09090b' : '#ffffff',
     title: 'Audioer',
+    // 打包版的窗口 / 任务栏图标默认取自 exe（electron-builder 已写入）；开发时 exe 是 electron.exe，需单独指定
+    ...(app.isPackaged ? {} : { icon: join(__dirname, '../../resources/icon.ico') }),
     titleBarStyle: 'hidden',
     titleBarOverlay: {
       ...(dark ? titleBarColors.dark : titleBarColors.light),

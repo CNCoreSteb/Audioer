@@ -14,6 +14,7 @@
     "test": "vitest run",
     "dist": "node scripts/package.mjs",
     "dist:offline": "node scripts/package.mjs --offline",
+    "icons": "electron scripts/build-icons.mjs",
     "test:e2e": "electron-vite build && node scripts/smoke.mjs"
   },
   "devDependencies": {

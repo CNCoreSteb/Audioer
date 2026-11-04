@@ -1,0 +1,26 @@
+<!--
+  Audioer 应用图标的小尺寸版本（32 px 及以下使用）。
+  与 icon.svg 图形相同，但按 32 像素网格对齐且坐标均为偶数：32 px 与 16 px 下每条线都正好落在整像素上，不发虚。
+  修改后在 app/ 下运行 pnpm icons 重新生成 icon.ico。
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <defs>
+    <linearGradient id="bg" gradientUnits="userSpaceOnUse" x1="2" y1="2" x2="30" y2="30">
+      <stop offset="0" stop-color="#5B8DF8"/>
+      <stop offset="0.55" stop-color="#3A5BD9"/>
+      <stop offset="1" stop-color="#4A2FC0"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="28" height="28" rx="7" fill="url(#bg)"/>
+  <g fill="#fff">
+    <!-- 声波 -->
+    <rect x="6" y="12" width="2" height="8" rx="1"/>
+    <rect x="10" y="8" width="2" height="16" rx="1"/>
+    <rect x="14" y="10" width="2" height="12" rx="1"/>
+    <!-- 原文 -->
+    <rect x="18" y="10" width="8" height="2" rx="1"/>
+    <rect x="18" y="14" width="6" height="2" rx="1"/>
+  </g>
+  <!-- 译文 -->
+  <rect x="18" y="18" width="7" height="2" rx="1" fill="#FFC94D"/>
+</svg>

@@ -7,6 +7,8 @@ import { cn } from '@/lib/utils'
 import { useBackend } from '@/store/backend'
 import { useLive } from '@/store/live'
 import { useUi, type View } from '@/store/ui'
+// 与应用图标同一份源文件（体积小，构建时内联为 data URL）
+import appIcon from '../../../../../resources/icon.svg'
 
 const NAV: { view: View; icon: typeof Mic; key: string }[] = [
   { view: 'live', icon: Radio, key: 'nav.live' },
@@ -32,9 +34,7 @@ export function TitleBar(): React.JSX.Element {
       )}
     >
       <div className="flex items-center gap-2 font-semibold tracking-tight">
-        <div className="bg-primary text-primary-foreground grid size-6 place-items-center rounded-md">
-          <AudioLines className="size-3.5" strokeWidth={2.5} />
-        </div>
+        <img src={appIcon} alt="" draggable={false} className="size-6" />
         <span>Audioer</span>
       </div>
 

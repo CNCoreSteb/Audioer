@@ -1,0 +1,33 @@
+<!--
+  Audioer 应用图标（40 px 及以上尺寸使用；32 px 及以下见 icon-small.svg）。
+  含义：左侧声波 -> 右侧文字行，黄色一行代表译文（实时转写 + 翻译）。
+  修改后在 app/ 下运行 pnpm icons 重新生成 icon.ico。
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <!-- 底色：以界面主色 #3A5BD9 为中心的蓝紫渐变 -->
+    <linearGradient id="bg" gradientUnits="userSpaceOnUse" x1="16" y1="16" x2="240" y2="240">
+      <stop offset="0" stop-color="#5B8DF8"/>
+      <stop offset="0.55" stop-color="#3A5BD9"/>
+      <stop offset="1" stop-color="#4A2FC0"/>
+    </linearGradient>
+    <!-- 上半部分的柔和高光 -->
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.16"/>
+      <stop offset="0.5" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="224" height="224" rx="56" fill="url(#bg)"/>
+  <rect x="16" y="16" width="224" height="224" rx="56" fill="url(#gloss)"/>
+  <g fill="#fff">
+    <!-- 声波 -->
+    <rect x="44" y="100" width="20" height="56" rx="10"/>
+    <rect x="74" y="72" width="20" height="112" rx="10"/>
+    <rect x="104" y="88" width="20" height="80" rx="10"/>
+    <!-- 原文 -->
+    <rect x="140" y="91" width="72" height="18" rx="9"/>
+    <rect x="140" y="119" width="56" height="18" rx="9"/>
+  </g>
+  <!-- 译文 -->
+  <rect x="140" y="147" width="64" height="18" rx="9" fill="#FFC94D"/>
+</svg>

@@ -20,6 +20,8 @@ extraResources:
     to: uv
 
 win:
+  # 应用图标（exe、安装 / 卸载程序共用），由 resources/icon.svg 经 pnpm icons 生成
+  icon: resources/icon.ico
   # dir：便携版目录（脚本再打成 zip，并据此制作离线完整包）；nsis：安装程序
   target:
     - dir
