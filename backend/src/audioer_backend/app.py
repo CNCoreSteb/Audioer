@@ -6,6 +6,8 @@ REST:
     POST   /v1/models/{id}/cancel
     GET    /v1/tasks                     POST /v1/tasks   POST /v1/tasks/import
     POST   /v1/tasks/{id}/cancel|retry   DELETE /v1/tasks/{id}   PUT /v1/tasks/{id}/segments
+    PATCH  /v1/tasks/{id}                （重命名）
+    POST   /v1/tasks/{id}/translate      POST /v1/tasks/{id}/translate/cancel
     PUT    /v1/secrets                   （仅供 Electron 主进程推送 API Key）
 WebSocket:
     /v1/events     任务 / 模型状态推送
@@ -40,10 +42,13 @@ from .schemas import (
     LiveClientMessage,
     LiveStart,
     ModelEvent,
+    RetryTaskRequest,
     Segment,
     SecretsPayload,
+    TranslateTaskRequest,
+    UpdateTaskRequest,
 )
-from .tasks import TaskManager
+from .tasks import TRANSLATE_TIMEOUT, TaskBusyError, TaskManager
 from .translate import TranslationError, create_translator
 
 log = logging.getLogger(__name__)
@@ -61,6 +66,8 @@ class AppState:
     secrets: dict[str, str] = field(default_factory=dict)
     # 实时会话使用的 VAD 工厂（测试时替换为假实现）
     vad_factory: Callable = None  # type: ignore[assignment]
+    # 文件任务翻译使用的翻译器工厂（测试时替换为假实现）
+    translator_factory: Callable = create_translator
 
 
 def build_state(settings: Settings, hub: EventHub | None = None, engine_loader=None, vad_factory=None, **task_kwargs) -> AppState:
@@ -218,9 +225,21 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
         state.tasks.cancel(task_id)
 
     @app.post("/v1/tasks/{task_id}/retry", status_code=204)
-    def retry_task(task_id: str) -> None:
+    def retry_task(task_id: str, body: RetryTaskRequest | None = None) -> None:
+        """重新转写；请求体可带新的转写设置（只作用于该任务）。"""
         _task_or_404(task_id)
-        state.tasks.retry(task_id)
+        try:
+            state.tasks.retry(task_id, body.options if body else None)
+        except TaskBusyError as exc:
+            raise HTTPException(409, str(exc))
+
+    @app.patch("/v1/tasks/{task_id}")
+    def update_task(task_id: str, body: UpdateTaskRequest) -> dict:
+        _task_or_404(task_id)
+        try:
+            return state.tasks.rename(task_id, body.file_name).dump()
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
 
     @app.delete("/v1/tasks/{task_id}", status_code=204)
     def remove_task(task_id: str) -> None:
@@ -229,7 +248,29 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
     @app.put("/v1/tasks/{task_id}/segments", status_code=204)
     def save_segments(task_id: str, segments: list[Segment]) -> None:
         _task_or_404(task_id)
-        state.tasks.save_segments(task_id, segments)
+        try:
+            state.tasks.save_segments(task_id, segments)
+        except TaskBusyError as exc:
+            raise HTTPException(409, str(exc))
+
+    @app.post("/v1/tasks/{task_id}/translate", status_code=202)
+    async def translate_task(task_id: str, body: TranslateTaskRequest) -> None:
+        """翻译整个任务（覆盖已有译文），进度经 /v1/events 推送。异步接口：翻译协程运行在事件循环中。"""
+        _task_or_404(task_id)
+        try:
+            translator = state.translator_factory(body.translator, state.secrets, timeout=TRANSLATE_TIMEOUT)
+        except TranslationError as exc:
+            raise HTTPException(400, str(exc))
+        try:
+            state.tasks.start_translation(task_id, body.target, translator)
+        except TaskBusyError as exc:
+            await translator.aclose()
+            raise HTTPException(409, str(exc))
+
+    @app.post("/v1/tasks/{task_id}/translate/cancel", status_code=204)
+    def cancel_translation(task_id: str) -> None:
+        _task_or_404(task_id)
+        state.tasks.cancel_translation(task_id)
 
     # ------------------------------------------------------------ 密钥
 

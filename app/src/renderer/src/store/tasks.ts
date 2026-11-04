@@ -27,12 +27,36 @@ interface TasksState {
 }
 
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>()
+/** 防抖期间尚未发出的保存 */
+const pendingSaves = new Map<string, Segment[]>()
+
 function scheduleSave(taskId: string, segments: Segment[]): void {
   clearTimeout(saveTimers.get(taskId))
+  pendingSaves.set(taskId, segments)
   saveTimers.set(
     taskId,
-    setTimeout(() => void api.saveSegments(taskId, segments), 600)
+    setTimeout(() => void flushSave(taskId), 600)
   )
+}
+
+/**
+ * 立即发出等待中的保存。翻译、重命名会让后端推送整个任务（含字幕），
+ * 先保存可避免刚做的修改被推送回来的旧内容覆盖，也避免翻译开始后保存被拒绝。
+ */
+export async function flushSave(taskId: string): Promise<void> {
+  clearTimeout(saveTimers.get(taskId))
+  saveTimers.delete(taskId)
+  const segments = pendingSaves.get(taskId)
+  if (!segments) return
+  pendingSaves.delete(taskId)
+  await api.saveSegments(taskId, segments)
+}
+
+/** 丢弃等待中的保存（任务即将删除时） */
+export function discardPendingSave(taskId: string): void {
+  clearTimeout(saveTimers.get(taskId))
+  saveTimers.delete(taskId)
+  pendingSaves.delete(taskId)
 }
 
 export const useTasks = create<TasksState>()((set, get) => ({
@@ -44,10 +68,17 @@ export const useTasks = create<TasksState>()((set, get) => ({
   upsert: (task) =>
     set((s) => {
       const exists = !!s.tasks[task.id]
+      // 重新转写、开始翻译都会整体替换字幕，旧的撤销记录不再适用（撤销会把译文 / 新结果冲掉）
+      let history = s.history
+      if (history[task.id] && !isEditable(task)) {
+        const { [task.id]: _dropped, ...rest } = history
+        history = rest
+      }
       return {
         tasks: { ...s.tasks, [task.id]: task },
         order: exists ? s.order : [task.id, ...s.order],
-        selectedId: s.selectedId ?? task.id
+        selectedId: s.selectedId ?? task.id,
+        history
       }
     }),
 
@@ -67,7 +98,7 @@ export const useTasks = create<TasksState>()((set, get) => ({
 
   editSegments: (taskId, updater) => {
     const task = get().tasks[taskId]
-    if (!task || task.status !== 'done') return
+    if (!task || !isEditable(task)) return
     const next = updater(task.segments)
     if (next === task.segments) return
     const h = get().history[taskId] ?? { past: [], future: [] }
@@ -81,7 +112,7 @@ export const useTasks = create<TasksState>()((set, get) => ({
   undo: (taskId) => {
     const task = get().tasks[taskId]
     const h = get().history[taskId]
-    if (!task || !h?.past.length) return
+    if (!task || !isEditable(task) || !h?.past.length) return
     const prev = h.past[h.past.length - 1]
     set((s) => ({
       tasks: { ...s.tasks, [taskId]: { ...task, segments: prev } },
@@ -93,7 +124,7 @@ export const useTasks = create<TasksState>()((set, get) => ({
   redo: (taskId) => {
     const task = get().tasks[taskId]
     const h = get().history[taskId]
-    if (!task || !h?.future.length) return
+    if (!task || !isEditable(task) || !h?.future.length) return
     const [next, ...future] = h.future
     set((s) => ({
       tasks: { ...s.tasks, [taskId]: { ...task, segments: next } },
@@ -104,3 +135,11 @@ export const useTasks = create<TasksState>()((set, get) => ({
 }))
 
 export const isActive = (t: Task): boolean => ['preparing', 'transcribing', 'aligning'].includes(t.status)
+
+export const isTranslating = (t: Task): boolean => t.translation?.status === 'running'
+
+/** 字幕可编辑：转写完成且不在翻译中（翻译会逐句写入译文，期间后端拒绝保存） */
+export const isEditable = (t: Task): boolean => t.status === 'done' && !isTranslating(t)
+
+/** 任务里有译文（整份翻译或实时会话导入时带来的） */
+export const hasTranslations = (t: Task): boolean => !!t.translation || t.segments.some((s) => s.translation)

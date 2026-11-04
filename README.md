@@ -21,7 +21,7 @@ pnpm test:e2e <媒体目录> <截图目录>   # 构建后以演示模式驱动 E
 node scripts/smoke-backend.mjs <语音目录> <工作目录> [翻译地址] [翻译模型]   # 托管真实后端的端到端检查
 ```
 
-桌面应用启动时会自动用 uv 拉起后端（需已安装 [uv](https://docs.astral.sh/uv/)，首次启动会同步依赖），退出时一并结束；若 8765 端口上已有手动启动的后端则直接复用。数据（模型、任务、录音）默认存放在运行目录下的 `data/`，可在“设置 → 后端”中更改。
+桌面应用启动时会自动用 uv 拉起后端（需已安装 [uv](https://docs.astral.sh/uv/)，首次启动会同步依赖），启动页等后端就绪后再进入主界面，退出时一并结束；若 8765 端口上已有手动启动的后端则直接复用。数据（模型、任务、录音）默认存放在运行目录下的 `data/`，可在“设置 → 后端”中更改。
 
 ## 打包（Windows）
 
@@ -45,6 +45,9 @@ node scripts/smoke-package.mjs <zip> <工作目录> <语音目录> [--measure-on
 把 PyTorch 等依赖（约 3 GB 下载、5 GB 磁盘）安装到 `<数据目录>/runtime/`，之后可离线使用，应用升级也无需重装。
 未配置代码签名证书，Windows 首次运行会出现 SmartScreen 提示。
 
+应用图标的源文件是 `app/resources/icon.svg`（大尺寸）与 `icon-small.svg`（32 px 及以下，按像素网格对齐），
+修改后在 `app/` 下运行 `pnpm icons` 重新生成 `icon.ico`（16–256 px 多尺寸）。
+
 以 `AUDIOER_DEMO=1` 启动则不运行后端，使用 `MockApi` 演示数据（标题栏显示“演示模式”）：识别与翻译的文字为模拟数据，但音频采集（含系统声音）、音量检测断句、悬浮字幕、录音、播放、波形、编辑、撤销、查找替换、导出都是真实功能。实时模拟引擎会根据真实音量判断“有人在说话”。
 
 ### 结构
@@ -59,7 +62,7 @@ node scripts/smoke-package.mjs <zip> <工作目录> <语音目录> [--measure-on
 | `src/renderer/src/lib/audio/` | 采集：麦克风 + 系统声音混音，AudioWorklet 输出 100ms PCM16 块，MediaRecorder 同时录音 |
 | `src/renderer/src/lib/segments.ts` | 片段拆分 / 合并 / 调时 / 查找替换（纯函数，有测试） |
 | `src/renderer/src/lib/subtitle.ts` | SRT / VTT / TXT / JSON 导出，中日文按字宽折行 |
-| `src/renderer/src/features/` | 界面：实时（`live/`）、悬浮字幕（`overlay/`，同一 bundle 的 `#/overlay`）、任务队列、编辑器、模型、设置 |
+| `src/renderer/src/features/` | 界面：启动页（`launch/`）、实时（`live/`）、悬浮字幕（`overlay/`，同一 bundle 的 `#/overlay`）、任务队列（每个任务可单独重命名、改设置重新转写、翻译）、编辑器（原文与译文都可逐句编辑）、模型、设置 |
 
 ### 快捷键
 

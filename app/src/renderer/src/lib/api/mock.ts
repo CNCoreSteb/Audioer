@@ -2,7 +2,7 @@ import type { ApiEvent, LanguageCode, ModelInfo, Segment, Task, TranscriptionOpt
 import { MODEL_CATALOG, recommendedModel } from '../models'
 import { uid } from '../format'
 import type { LiveConfig, LiveEvent } from '@shared/realtime'
-import type { AudioerApi, ImportLiveInput, LiveSession, ManualEntry, NewTaskInput } from './types'
+import type { AudioerApi, ImportLiveInput, LiveSession, ManualEntry, NewTaskInput, TranslateTaskInput } from './types'
 import { MockLiveSession } from './mock-live'
 
 type Lang = Exclude<LanguageCode, 'auto'>
@@ -96,6 +96,13 @@ function fakeSegments(duration: number, lang: Lang): Segment[] {
   return segments
 }
 
+/** 演示用“翻译”：三种语言的示例句大致一一对应，找不到（如编辑过）时加上目标语言标记 */
+function fakeTranslate(text: string, source: Lang, target: Lang): string {
+  if (source === target) return text
+  const i = SAMPLES[source].indexOf(text)
+  return i >= 0 ? SAMPLES[target][i % SAMPLES[target].length] : `[${target.toUpperCase()}] ${text}`
+}
+
 const clone = <T>(v: T): T => structuredClone(v)
 
 export class MockApi implements AudioerApi {
@@ -103,6 +110,8 @@ export class MockApi implements AudioerApi {
   private listeners = new Set<(e: ApiEvent) => void>()
   private tasks = new Map<string, Task>()
   private timers = new Map<string, ReturnType<typeof setInterval>>()
+  /** 进行中的模拟翻译 */
+  private translationTimers = new Map<string, ReturnType<typeof setInterval>>()
   private models: ModelInfo[] = MODEL_CATALOG.map((m) => ({
     ...m,
     status: m.id === 'qwen3-asr-1.7b' || m.id === 'whisper-large-v3-turbo' ? 'installed' : 'available'
@@ -263,16 +272,79 @@ export class MockApi implements AudioerApi {
     this.pump()
   }
 
-  async retryTask(id: string): Promise<void> {
+  async retryTask(id: string, options?: TranscriptionOptions): Promise<void> {
     const task = this.tasks.get(id)
     if (!task) return
-    Object.assign(task, { status: 'queued', progress: 0, error: undefined, segments: [] })
+    if (['preparing', 'transcribing', 'aligning'].includes(task.status)) throw new Error('任务正在处理，请先取消再重新转写')
+    this.stopTranslation(id)
+    if (options) task.options = clone(options)
+    Object.assign(task, {
+      status: 'queued',
+      progress: 0,
+      error: undefined,
+      segments: [],
+      translation: undefined,
+      detectedLanguage: undefined,
+      finishedAt: undefined
+    } satisfies Partial<Task>)
     this.emitTask(task)
     this.pump()
   }
 
+  async renameTask(id: string, fileName: string): Promise<void> {
+    const task = this.tasks.get(id)
+    const name = fileName.trim()
+    if (!task) return
+    if (!name) throw new Error('名称不能为空')
+    task.fileName = name
+    this.emitTask(task)
+  }
+
+  async translateTask(id: string, { target }: TranslateTaskInput): Promise<void> {
+    const task = this.tasks.get(id)
+    if (!task || task.status !== 'done' || !task.segments.length) throw new Error('只有转写完成的任务可以翻译')
+    if (task.translation?.status === 'running') throw new Error('该任务正在翻译')
+    const source = task.detectedLanguage ?? 'zh'
+    task.segments = task.segments.map((s) => ({ ...s, translation: undefined }))
+    task.translation = { status: 'running', target, progress: 0 }
+    this.emitTask(task)
+    // 约 6 秒翻译完；文件名含 fail-translate 时在一半处模拟失败
+    const total = task.segments.length
+    const perTick = Math.max(1, Math.ceil(total / 24))
+    const failAt = task.fileName.toLowerCase().includes('fail-translate') ? Math.floor(total / 2) : -1
+    let i = 0
+    const timer = setInterval(() => {
+      for (let k = 0; k < perTick && i < total && i !== failAt; k++, i++) {
+        const s = task.segments[i]
+        task.segments[i] = { ...s, translation: fakeTranslate(s.text, source, target) }
+      }
+      if (i === failAt) {
+        task.translation = { status: 'failed', target, progress: i / total, error: '无法连接翻译服务（模拟）' }
+      } else {
+        task.translation = { status: i >= total ? 'done' : 'running', target, progress: i / total }
+      }
+      if (task.translation.status !== 'running') this.stopTranslation(id)
+      this.emitTask(task)
+    }, 250)
+    this.translationTimers.set(id, timer)
+  }
+
+  async cancelTranslation(id: string): Promise<void> {
+    const task = this.tasks.get(id)
+    if (!task?.translation || task.translation.status !== 'running') return
+    this.stopTranslation(id)
+    task.translation = { ...task.translation, status: 'cancelled' }
+    this.emitTask(task)
+  }
+
+  private stopTranslation(id: string): void {
+    clearInterval(this.translationTimers.get(id))
+    this.translationTimers.delete(id)
+  }
+
   async removeTask(id: string): Promise<void> {
     await this.cancelTask(id)
+    this.stopTranslation(id)
     this.tasks.delete(id)
     this.emit({ type: 'task-removed', id })
     this.pump()
@@ -280,6 +352,7 @@ export class MockApi implements AudioerApi {
 
   async saveSegments(id: string, segments: Segment[]): Promise<void> {
     const task = this.tasks.get(id)
+    if (task?.translation?.status === 'running') throw new Error('正在翻译，请等翻译完成或取消翻译后再编辑')
     if (task) task.segments = clone(segments)
   }
 

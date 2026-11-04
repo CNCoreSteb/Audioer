@@ -96,6 +96,15 @@ class MediaInfo(CamelModel):
     duration: float | None = None
 
 
+class TaskTranslation(CamelModel):
+    """文件任务的整份翻译进度（逐句翻译，译文写入各 Segment.translation）。"""
+
+    status: Literal["running", "done", "failed", "cancelled"]
+    target: TargetLanguage
+    progress: float = 0.0
+    error: str | None = None
+
+
 class Task(CamelModel):
     id: str
     file_path: str
@@ -111,6 +120,8 @@ class Task(CamelModel):
     segments: list[Segment] = []
     created_at: int
     finished_at: int | None = None
+    # 未翻译过时为空；实时会话导入的任务译文直接带在片段里，这里也为空
+    translation: TaskTranslation | None = None
 
 
 class NewTaskInput(CamelModel):
@@ -123,6 +134,18 @@ class NewTaskInput(CamelModel):
 class CreateTasksRequest(CamelModel):
     inputs: list[NewTaskInput]
     options: TranscriptionOptions
+
+
+class RetryTaskRequest(CamelModel):
+    """重新转写。带 options 时先更新该任务自己的转写设置（排队中的任务只更新设置）。"""
+
+    options: TranscriptionOptions | None = None
+
+
+class UpdateTaskRequest(CamelModel):
+    """修改任务属性：目前只有显示名称（不改动原始文件）。"""
+
+    file_name: str = Field(min_length=1, max_length=255)
 
 
 class LiveSegment(CamelModel):
@@ -174,6 +197,13 @@ class TranslatorConfig(CamelModel):
     provider: Literal["openai-compatible", "deepl"] = "openai-compatible"
     base_url: str = "http://127.0.0.1:11434/v1"
     model: str = "qwen3:8b"
+
+
+class TranslateTaskRequest(CamelModel):
+    """翻译整个文件任务（覆盖已有译文）。"""
+
+    target: TargetLanguage
+    translator: TranslatorConfig
 
 
 class LiveTranslation(CamelModel):

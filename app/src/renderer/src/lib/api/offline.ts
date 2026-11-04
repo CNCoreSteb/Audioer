@@ -39,6 +39,15 @@ export class OfflineApi implements AudioerApi {
   retryTask(): Promise<void> {
     return Promise.reject(this.wrap())
   }
+  renameTask(): Promise<void> {
+    return Promise.reject(this.wrap())
+  }
+  translateTask(): Promise<void> {
+    return Promise.reject(this.wrap())
+  }
+  cancelTranslation(): Promise<void> {
+    return Promise.reject(this.wrap())
+  }
   removeTask(): Promise<void> {
     return Promise.reject(this.wrap())
   }

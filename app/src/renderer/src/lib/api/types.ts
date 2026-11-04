@@ -1,5 +1,5 @@
 import type { ApiEvent, ModelInfo, Segment, Task, TranscriptionOptions } from '@shared/types'
-import type { LiveConfig, LiveEvent, LiveSegment } from '@shared/realtime'
+import type { LiveConfig, LiveEvent, LiveSegment, TargetLanguage, TranslatorConfig } from '@shared/realtime'
 
 export interface ManualEntry {
   id: string
@@ -30,6 +30,12 @@ export interface LiveSession {
   stop(): Promise<void>
 }
 
+export interface TranslateTaskInput {
+  target: TargetLanguage
+  /** 非敏感的翻译服务配置；API Key 由主进程单独同步给后端 */
+  translator: TranslatorConfig
+}
+
 export interface ImportLiveInput {
   /** Recording of the session, if one was made */
   filePath?: string
@@ -55,9 +61,17 @@ export interface AudioerApi {
   listTasks(): Promise<Task[]>
   createTasks(inputs: NewTaskInput[], options: TranscriptionOptions): Promise<Task[]>
   cancelTask(id: string): Promise<void>
-  retryTask(id: string): Promise<void>
+  /** 重新转写（丢弃现有结果与译文）；传入 options 时先更新该任务自己的设置，排队中的任务只更新设置 */
+  retryTask(id: string, options?: TranscriptionOptions): Promise<void>
+  /** 修改任务显示名称（不改动原始文件） */
+  renameTask(id: string, fileName: string): Promise<void>
   removeTask(id: string): Promise<void>
+  /** 翻译中保存会被拒绝（后端返回 409） */
   saveSegments(id: string, segments: Segment[]): Promise<void>
+  /** 翻译整份字幕（覆盖已有译文）；进度经 subscribe 的任务事件推送 */
+  translateTask(id: string, input: TranslateTaskInput): Promise<void>
+  /** 取消翻译，已翻译的句子保留 */
+  cancelTranslation(id: string): Promise<void>
   /** Turns a finished live session into a regular (done) task so it can be edited and exported. */
   importLiveSession(input: ImportLiveInput): Promise<Task>
 

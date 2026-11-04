@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { FileAudio, FileVideo, Redo2, Search, Undo2, Upload } from 'lucide-react'
+import { FileAudio, FileVideo, Languages, MoreHorizontal, Redo2, Search, Undo2, Upload } from 'lucide-react'
 import type { Task } from '@shared/types'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { formatDuration } from '@/lib/format'
 import { mediaUrl } from '@/lib/platform'
@@ -12,8 +13,10 @@ import { findIndexAtOrBefore } from '@/lib/segments'
 import { useAddFiles } from '@/hooks/use-add-files'
 import { useModels } from '@/store/models'
 import { usePlayer } from '@/store/player'
-import { useTasks } from '@/store/tasks'
+import { isEditable, isTranslating, useTasks } from '@/store/tasks'
 import { useUi } from '@/store/ui'
+import { TaskMenuItems } from '@/features/queue/TaskMenu'
+import { handleMenuCloseAutoFocus } from '@/features/queue/task-actions'
 import { ExportMenu } from './ExportMenu'
 import { FindBar } from './FindBar'
 import { MediaPlayer } from './MediaPlayer'
@@ -32,8 +35,9 @@ function TaskEditor({ task }: { task: Task }): React.JSX.Element {
   const { t } = useTranslation()
   const url = useMemo(() => mediaUrl(task.filePath), [task.filePath])
   const [zoom, setZoom] = useState(40)
-  const editable = task.status === 'done'
-  useEditorShortcuts(task)
+  // 翻译进行中不能编辑（译文逐句写入，后端此时拒绝保存）
+  const editable = isEditable(task)
+  useEditorShortcuts(task, editable)
 
   return (
     <section className="flex min-w-0 flex-1 flex-col">
@@ -71,14 +75,22 @@ function EditorHeader({ task }: { task: Task }): React.JSX.Element {
   const history = useTasks((s) => s.history[task.id])
   const { undo, redo } = useTasks.getState()
   const setFind = useUi((s) => s.setFind)
+  const openDialog = useUi((s) => s.openTaskDialog)
   const model = models.find((m) => m.id === task.resolvedModelId)
   const Icon = task.media.kind === 'video' ? FileVideo : FileAudio
+  const editable = isEditable(task)
+  const translation = task.translation
 
   return (
     <header className="flex h-14 shrink-0 items-center gap-3 border-b px-4">
       <Icon className="text-muted-foreground size-5 shrink-0" />
       <div className="min-w-0 flex-1">
-        <h1 className="truncate text-[15px] font-semibold" title={task.filePath}>
+        {/* 双击标题重命名 */}
+        <h1
+          className="truncate text-[15px] font-semibold"
+          title={task.filePath}
+          onDoubleClick={() => openDialog({ kind: 'rename', taskId: task.id })}
+        >
           {task.fileName}
         </h1>
         <div className="text-muted-foreground flex items-center gap-2 text-xs">
@@ -90,14 +102,29 @@ function EditorHeader({ task }: { task: Task }): React.JSX.Element {
           )}
           {model && <span>{model.name}</span>}
           {task.segments.length > 0 && <span>· {t('editor.segments', { count: task.segments.length })}</span>}
+          {translation?.status === 'done' && (
+            <Badge variant="outline" className="h-[18px] px-1.5 text-[11px] font-normal">
+              {t('task.translatedTo', { lang: t(`lang.${translation.target}`) })}
+            </Badge>
+          )}
         </div>
       </div>
 
       <div className="flex items-center gap-1">
-        <HeaderButton label={t('editor.undo')} shortcut="Ctrl+Z" disabled={!history?.past.length} onClick={() => undo(task.id)}>
+        <HeaderButton
+          label={t('editor.undo')}
+          shortcut="Ctrl+Z"
+          disabled={!editable || !history?.past.length}
+          onClick={() => undo(task.id)}
+        >
           <Undo2 className="size-4" />
         </HeaderButton>
-        <HeaderButton label={t('editor.redo')} shortcut="Ctrl+Y" disabled={!history?.future.length} onClick={() => redo(task.id)}>
+        <HeaderButton
+          label={t('editor.redo')}
+          shortcut="Ctrl+Y"
+          disabled={!editable || !history?.future.length}
+          onClick={() => redo(task.id)}
+        >
           <Redo2 className="size-4" />
         </HeaderButton>
         <HeaderButton
@@ -109,7 +136,29 @@ function EditorHeader({ task }: { task: Task }): React.JSX.Element {
           <Search className="size-4" />
         </HeaderButton>
         <div className="bg-border mx-1 h-5 w-px" />
+        {task.status === 'done' && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8 gap-1.5"
+            disabled={isTranslating(task) || task.segments.length === 0}
+            onClick={() => openDialog({ kind: 'translate', taskId: task.id })}
+          >
+            <Languages className="size-3.5" />
+            {t('task.translate')}
+          </Button>
+        )}
         <ExportMenu task={task} />
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="icon" className="size-8" aria-label={t('task.more')}>
+              <MoreHorizontal className="size-4" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" onCloseAutoFocus={handleMenuCloseAutoFocus}>
+            <TaskMenuItems task={task} />
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </header>
   )
@@ -145,7 +194,7 @@ function isTyping(e: KeyboardEvent): boolean {
   return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)
 }
 
-function useEditorShortcuts(task: Task): void {
+function useEditorShortcuts(task: Task, editable: boolean): void {
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       // Ignore while a dialog / menu is open
@@ -191,7 +240,7 @@ function useEditorShortcuts(task: Task): void {
               : Math.max(0, i - 1)
         player.seek(segs[target].start)
         useUi.getState().setFollowSuspended(false)
-      } else if (e.key === 'Enter' && !mod && task.status === 'done') {
+      } else if (e.key === 'Enter' && !mod && editable) {
         // Edit the segment under the playhead
         const segs = tasks.tasks[task.id]?.segments ?? []
         const i = findIndexAtOrBefore(segs, player.currentTime)
@@ -203,7 +252,7 @@ function useEditorShortcuts(task: Task): void {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [task.id, task.status])
+  }, [task.id, editable])
 }
 
 function EmptyState(): React.JSX.Element {

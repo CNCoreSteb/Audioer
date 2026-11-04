@@ -1,6 +1,9 @@
 """文件转写任务：排队、逐个执行、进度推送、持久化到 tasks.json。
 
 执行流程：解码 -> VAD 切块（≤28 秒）-> 逐块识别（低优先级占用 GPU，实时请求可插队）-> 合并结果。
+
+每个任务可以单独：修改设置后重新转写、重命名、整份翻译（在事件循环中并发请求翻译服务，
+不占用 GPU 推理锁，与其它任务的转写互不阻塞）。
 """
 
 from __future__ import annotations
@@ -25,15 +28,24 @@ from .schemas import (
     Task,
     TaskEvent,
     TaskRemovedEvent,
+    TaskTranslation,
     TranscriptionOptions,
     Word,
 )
+from .translate import TranslationError, Translator
 from .vad import speech_regions
 
 log = logging.getLogger(__name__)
 
 ACTIVE = ("preparing", "transcribing", "aligning")
 PUBLISH_INTERVAL = 0.25  # 进度推送的最小间隔（秒）
+
+# 整份翻译
+TRANSLATE_TIMEOUT = 60.0  # 单次请求超时：本地模型首次加载可能需要较长时间
+TRANSLATE_WORKERS = 3  # 同时进行的翻译请求数（只用原文作上下文，句子之间互不依赖）
+TRANSLATE_CONTEXT = 3  # 附带的前文句数，保持术语与指代一致
+TRANSLATE_ATTEMPTS = 3  # 单句失败时的尝试次数（含首次），仍失败则整体停止
+TRANSLATE_RETRY_DELAY = 1.0  # 重试等待（秒），逐次递增
 
 
 def _now_ms() -> int:
@@ -42,6 +54,10 @@ def _now_ms() -> int:
 
 class TaskCancelled(Exception):
     pass
+
+
+class TaskBusyError(Exception):
+    """任务当前状态不允许该操作（如处理中重新转写、翻译中编辑），接口返回 409。"""
 
 
 def _replace_with_retry(src: Path, dst: Path, attempts: int = 10) -> None:
@@ -97,6 +113,9 @@ class TaskManager:
         self._wake = asyncio.Event()
         self._cancel: dict[str, threading.Event] = {}
         self._worker: asyncio.Task | None = None
+        # 进行中的翻译（任务 id -> 事件循环中的协程任务）
+        self._translations: dict[str, asyncio.Task] = {}
+        self._loop: asyncio.AbstractEventLoop | None = None
         # 保护任务字典与 tasks.json 写入：FastAPI 线程池（多个请求并发，如“清除已完成”）和推理线程
         # 会同时修改 / 保存。可重入，便于在持锁时调用 _save
         self._lock = threading.RLock()
@@ -119,6 +138,9 @@ class TaskManager:
                     task.status = "queued"
                     task.progress = 0
                     task.segments = []
+                # 上次退出时翻译未完成：已翻译的句子保留，状态记为已取消
+                if task.translation is not None and task.translation.status == "running":
+                    task.translation.status = "cancelled"
                 self._tasks[task.id] = task
         except Exception:  # noqa: BLE001 - 文件损坏不应阻止启动
             log.exception("读取 %s 失败，忽略历史任务", self._file)
@@ -178,22 +200,45 @@ class TaskManager:
         elif task.status in ACTIVE and task_id in self._cancel:
             self._cancel[task_id].set()  # 推理线程在块之间检查
 
-    def retry(self, task_id: str) -> None:
+    def retry(self, task_id: str, options: TranscriptionOptions | None = None) -> None:
+        """重新转写（丢弃现有结果与译文）。options 不为空时先更新该任务的转写设置；
+        排队中的任务只更新设置，仍在原位置排队。"""
         task = self._tasks[task_id]
         if task.status in ACTIVE:
-            return
-        task.status = "queued"
-        task.progress = 0
-        task.error = None
-        task.segments = []
-        task.finished_at = None
+            raise TaskBusyError("任务正在处理，请先取消再重新转写")
+        self._stop_translation(task_id)
+        with self._lock:
+            if options is not None:
+                task.options = options.model_copy()
+            task.status = "queued"
+            task.progress = 0
+            task.speed = None
+            task.error = None
+            task.segments = []
+            task.translation = None
+            task.resolved_model_id = None
+            task.detected_language = None
+            task.finished_at = None
+            self._save()
         self._emit(task)
-        self._save()
         self._wake.set()
+
+    def rename(self, task_id: str, file_name: str) -> Task:
+        """修改显示名称（导出时的默认文件名随之变化），不改动原始文件。"""
+        name = file_name.strip()
+        if not name:
+            raise ValueError("名称不能为空")
+        task = self._tasks[task_id]
+        with self._lock:
+            task.file_name = name
+            self._save()
+        self._emit(task)
+        return task
 
     def remove(self, task_id: str) -> None:
         if task_id in self._cancel:
             self._cancel[task_id].set()
+        self._stop_translation(task_id)
         with self._lock:
             self._tasks.pop(task_id, None)
             self._save()  # 先落盘再通知界面：保存失败时界面不会显示“已删除”
@@ -201,8 +246,119 @@ class TaskManager:
 
     def save_segments(self, task_id: str, segments: list[Segment]) -> None:
         with self._lock:
+            # 翻译过程中按片段写入译文，此时整体替换片段会丢失译文
+            if self._translating(task_id):
+                raise TaskBusyError("正在翻译，请等翻译完成或取消翻译后再编辑")
             self._tasks[task_id].segments = segments
             self._save()
+
+    # ------------------------------------------------------------ 翻译
+
+    def _translating(self, task_id: str) -> bool:
+        task = self._tasks.get(task_id)
+        return task is not None and task.translation is not None and task.translation.status == "running"
+
+    def start_translation(self, task_id: str, target: str, translator: Translator) -> Task:
+        """开始翻译整个任务（覆盖已有译文），须在事件循环线程中调用。进度经事件推送。
+
+        状态不允许时抛出 TaskBusyError，translator 由调用方关闭；开始后由翻译协程负责关闭。
+        """
+        task = self._tasks[task_id]
+        if task.status != "done":
+            raise TaskBusyError("只有转写完成的任务可以翻译")
+        if not task.segments:
+            raise TaskBusyError("没有可翻译的内容")
+        if self._translating(task_id):
+            raise TaskBusyError("该任务正在翻译")
+        with self._lock:
+            for seg in task.segments:
+                seg.translation = None
+            task.translation = TaskTranslation(status="running", target=target)  # type: ignore[arg-type]
+        self._emit(task)
+        self._translations[task_id] = asyncio.create_task(self._run_translation(task, translator))
+        return task
+
+    def cancel_translation(self, task_id: str) -> None:
+        """取消翻译：已翻译的句子保留。"""
+        if self._translating(task_id):
+            self._stop_translation(task_id)
+
+    def _stop_translation(self, task_id: str) -> None:
+        """取消翻译协程（可在任意线程调用：FastAPI 线程池中的同步接口也会用到）。"""
+        job = self._translations.get(task_id)
+        loop = self._loop
+        if job is None or job.done() or loop is None or loop.is_closed():
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            job.cancel()
+        else:
+            loop.call_soon_threadsafe(job.cancel)
+
+    async def _run_translation(self, task: Task, translator: Translator) -> None:
+        """并发逐句翻译。重新转写 / 删除会让 task 上的状态被替换，这里只写入开始时取到的对象。"""
+        state = task.translation
+        assert state is not None
+        segments = list(task.segments)
+        source = task.detected_language or (None if task.options.language == "auto" else task.options.language)
+        total = len(segments)
+        next_index = 0
+        finished = 0
+        last_publish = 0.0
+
+        async def translate_one(i: int) -> None:
+            seg = segments[i]
+            if not seg.text.strip():
+                return
+            context = [s.text for s in segments[max(0, i - TRANSLATE_CONTEXT) : i]]
+            for attempt in range(TRANSLATE_ATTEMPTS):
+                try:
+                    text = await translator.translate(seg.text, source=source, target=state.target, context=context)
+                    seg.translation = text or None
+                    return
+                except TranslationError:
+                    if attempt == TRANSLATE_ATTEMPTS - 1:
+                        raise
+                    await asyncio.sleep(TRANSLATE_RETRY_DELAY * (attempt + 1))
+
+        async def worker() -> None:
+            nonlocal next_index, finished, last_publish
+            # 单线程事件循环：取下标与计数之间没有 await，无需加锁
+            while next_index < total:
+                i = next_index
+                next_index += 1
+                await translate_one(i)
+                finished += 1
+                state.progress = finished / total
+                now = time.perf_counter()
+                if now - last_publish >= PUBLISH_INTERVAL:
+                    last_publish = now
+                    self._emit(task)
+
+        try:
+            async with asyncio.TaskGroup() as group:
+                for _ in range(min(TRANSLATE_WORKERS, total)):
+                    group.create_task(worker())
+            state.status = "done"
+            state.progress = 1.0
+        except asyncio.CancelledError:
+            state.status = "cancelled"
+        except ExceptionGroup as eg:
+            exc = eg.exceptions[0]
+            if not isinstance(exc, TranslationError):
+                log.error("任务 %s 翻译出错", task.id, exc_info=exc)
+            state.status = "failed"
+            state.error = str(exc) if isinstance(exc, TranslationError) else f"{type(exc).__name__}: {exc}"
+        finally:
+            await translator.aclose()
+            if self._translations.get(task.id) is asyncio.current_task():
+                del self._translations[task.id]
+            if task.id in self._tasks:
+                self._emit(task)
+                await asyncio.to_thread(self._save)
 
     def import_live(self, inp: ImportLiveInput) -> Task:
         languages = [s.language for s in inp.segments if s.language]
@@ -231,19 +387,25 @@ class TaskManager:
     # ------------------------------------------------------------ 执行
 
     def start(self) -> None:
-        self._worker = asyncio.create_task(self._loop())
+        self._loop = asyncio.get_running_loop()
+        self._worker = asyncio.create_task(self._run_queue())
         if any(t.status == "queued" for t in self._tasks.values()):
             self._wake.set()
 
     async def stop(self) -> None:
         for ev in self._cancel.values():
             ev.set()
+        jobs = list(self._translations.values())
+        for job in jobs:
+            job.cancel()
+        if jobs:
+            await asyncio.gather(*jobs, return_exceptions=True)
         if self._worker is not None:
             self._worker.cancel()
             await asyncio.gather(self._worker, return_exceptions=True)
         self._save()
 
-    async def _loop(self) -> None:
+    async def _run_queue(self) -> None:
         while True:
             await self._wake.wait()
             self._wake.clear()

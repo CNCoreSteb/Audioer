@@ -42,8 +42,19 @@ export function updateText(segments: Segment[], id: string, text: string): Segme
   })
 }
 
+/** 修改译文；空白视为删除译文。没有变化时返回原数组。 */
+export function updateTranslation(segments: Segment[], id: string, translation: string): Segment[] {
+  const value = translation.replace(/\n/g, ' ').trim() || undefined
+  const idx = segments.findIndex((s) => s.id === id)
+  if (idx < 0 || segments[idx].translation === value) return segments
+  const next = segments.slice()
+  next[idx] = { ...segments[idx], translation: value }
+  return next
+}
+
 /**
  * Split segment `id` at character offset `at` (UTF-16 index into text).
+ * 译文无法按位置拆分，保留在前半段，后半段需要时再补。
  * Uses word timings when available, otherwise interpolates by character count.
  */
 export function splitSegment(segments: Segment[], id: string, at: number): Segment[] {
@@ -85,12 +96,14 @@ export function splitSegment(segments: Segment[], id: string, at: number): Segme
     id: uid('s'),
     start: splitTime,
     text: right,
-    words: rightWords?.length ? rightWords : undefined
+    words: rightWords?.length ? rightWords : undefined,
+    translation: undefined
   }
   return [...segments.slice(0, idx), a, b, ...segments.slice(idx + 1)]
 }
 
-export function mergeWithNext(segments: Segment[], id: string, joiner = ''): Segment[] {
+/** 与下一段合并。joiner / translationJoiner 分别用于连接原文与译文（中日文不加空格）。 */
+export function mergeWithNext(segments: Segment[], id: string, joiner = '', translationJoiner = ' '): Segment[] {
   const idx = segments.findIndex((s) => s.id === id)
   if (idx < 0 || idx >= segments.length - 1) return segments
   const a = segments[idx]
@@ -101,6 +114,7 @@ export function mergeWithNext(segments: Segment[], id: string, joiner = ''): Seg
     end: b.end,
     text: a.text + joiner + b.text,
     words,
+    translation: [a.translation, b.translation].filter(Boolean).join(translationJoiner) || undefined,
     confidence:
       a.confidence !== undefined && b.confidence !== undefined ? (a.confidence + b.confidence) / 2 : undefined
   }

@@ -16,6 +16,13 @@ interface FindState {
   current: number
 }
 
+/** 由任务菜单 / 编辑器打开的对话框；统一在 TaskDialogs 中渲染，避免与下拉菜单的焦点处理冲突 */
+export type TaskDialog =
+  | { kind: 'rename' | 'retranscribe' | 'translate' | 'delete'; taskId: string }
+  | { kind: 'clear'; scope: 'finished' | 'all' }
+
+export type EditingField = 'text' | 'translation'
+
 interface UiState {
   view: View
   /** Files waiting in the "new transcription" dialog */
@@ -23,12 +30,17 @@ interface UiState {
   find: FindState
   /** Segment currently being edited in the transcript */
   editingId: string | null
+  /** 正在编辑原文还是译文 */
+  editingField: EditingField
+  taskDialog: TaskDialog | null
   /** User scrolled the transcript away during playback; auto-follow is paused until they jump back */
   followSuspended: boolean
   setView: (view: View) => void
   setPending: (files: PendingFile[]) => void
   setFind: (patch: Partial<FindState>) => void
-  setEditingId: (id: string | null) => void
+  setEditingId: (id: string | null, field?: EditingField) => void
+  openTaskDialog: (dialog: TaskDialog) => void
+  closeTaskDialog: () => void
   setFollowSuspended: (v: boolean) => void
 }
 
@@ -37,10 +49,14 @@ export const useUi = create<UiState>()((set) => ({
   pending: [],
   find: { open: false, query: '', replacement: '', caseSensitive: false, current: 0 },
   editingId: null,
+  editingField: 'text',
+  taskDialog: null,
   followSuspended: false,
   setView: (view) => set({ view }),
   setPending: (pending) => set({ pending }),
   setFind: (patch) => set((s) => ({ find: { ...s.find, ...patch } })),
-  setEditingId: (editingId) => set({ editingId }),
+  setEditingId: (editingId, editingField = 'text') => set({ editingId, editingField }),
+  openTaskDialog: (taskDialog) => set({ taskDialog }),
+  closeTaskDialog: () => set({ taskDialog: null }),
   setFollowSuspended: (followSuspended) => set({ followSuspended })
 }))

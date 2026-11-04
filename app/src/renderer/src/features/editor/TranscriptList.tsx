@@ -12,24 +12,33 @@ import {
   mergeWithNext,
   splitSegment,
   updateText,
+  updateTranslation,
   type Match
 } from '@/lib/segments'
 import { usePlayer } from '@/store/player'
 import { useSettings } from '@/store/settings'
-import { useTasks } from '@/store/tasks'
+import { hasTranslations, isEditable, useTasks } from '@/store/tasks'
 import { useUi } from '@/store/ui'
 import { SegmentRow, type RowActions } from './SegmentRow'
 
 const EMPTY: Match[] = []
 
+/** 合并两段文字时的连接符：两侧都不是中日文时加空格 */
+function joinerFor(a: string | undefined, b: string | undefined): string {
+  return a && b && !isCjk(a.slice(-1)) && !isCjk(b.slice(0, 1)) ? ' ' : ''
+}
+
 export function TranscriptList({ task }: { task: Task }): React.JSX.Element {
   const { t } = useTranslation()
   const segments = task.segments
-  const editable = task.status === 'done'
-  const running = !editable
+  // 翻译进行中只读（译文逐句写入）；转写进行中自动滚到最新一段
+  const editable = isEditable(task)
+  const running = task.status !== 'done'
+  const showTranslationSlot = hasTranslations(task)
   const scrollRef = useRef<HTMLDivElement>(null)
 
   const editingId = useUi((s) => s.editingId)
+  const editingField = useUi((s) => s.editingField)
   const setEditingId = useUi((s) => s.setEditingId)
   const find = useUi((s) => s.find)
   const followSuspended = useUi((s) => s.followSuspended)
@@ -99,15 +108,21 @@ export function TranscriptList({ task }: { task: Task }): React.JSX.Element {
         setFollowSuspended(false)
       },
       onPlay: (s) => usePlayer.getState().playRange(s.start, s.end),
-      onStartEdit: (s) => {
-        setEditingId(s.id)
+      onStartEdit: (s, field) => {
+        setEditingId(s.id, field)
         const player = usePlayer.getState()
         if (!player.playing) player.seek(s.start)
       },
-      onCommit: (s, text, next) => {
-        if (text && text !== s.text) editSegments(task.id, (segs) => updateText(segs, s.id, text))
+      onCommit: (s, text, next, field) => {
+        if (field === 'translation') {
+          // 译文可以清空（删除译文）
+          if (text !== (s.translation ?? '')) editSegments(task.id, (segs) => updateTranslation(segs, s.id, text))
+        } else if (text && text !== s.text) {
+          editSegments(task.id, (segs) => updateText(segs, s.id, text))
+        }
+        // Tab 跳到上 / 下一句的同一字段
         const target = next === 'next' ? neighbour(s, 1) : next === 'prev' ? neighbour(s, -1) : undefined
-        setEditingId(target?.id ?? null)
+        setEditingId(target?.id ?? null, field)
       },
       onCancelEdit: () => setEditingId(null),
       onSplit: (s, text, caret) => {
@@ -116,8 +131,9 @@ export function TranscriptList({ task }: { task: Task }): React.JSX.Element {
       },
       onMerge: (s) => {
         const next = neighbour(s, 1)
-        const joiner = next && !isCjk(s.text.slice(-1)) && !isCjk(next.text.slice(0, 1)) ? ' ' : ''
-        editSegments(task.id, (segs) => mergeWithNext(segs, s.id, joiner))
+        const joiner = joinerFor(s.text, next?.text)
+        const translationJoiner = joinerFor(s.translation, next?.translation)
+        editSegments(task.id, (segs) => mergeWithNext(segs, s.id, joiner, translationJoiner))
       },
       onDelete: (s) => editSegments(task.id, (segs) => deleteSegment(segs, s.id))
     }
@@ -154,9 +170,12 @@ export function TranscriptList({ task }: { task: Task }): React.JSX.Element {
                   index={item.index}
                   active={item.index === activeIndex}
                   editing={editingId === s.id}
+                  editingField={editingField}
                   editable={editable}
                   isLast={item.index === segments.length - 1}
                   lang={task.detectedLanguage}
+                  translationLang={task.translation?.target}
+                  showTranslationSlot={showTranslationSlot}
                   matches={matchesBySegment.get(s.id) ?? EMPTY}
                   currentMatch={currentMatch?.segmentId === s.id ? currentMatch : null}
                   actions={actions}

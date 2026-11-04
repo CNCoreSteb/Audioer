@@ -140,12 +140,14 @@ def secret_key_for(provider: str) -> str:
     return f"translation.{provider}.apiKey"
 
 
-def create_translator(cfg: TranslatorConfig, secrets: dict[str, str]) -> Translator:
+def create_translator(cfg: TranslatorConfig, secrets: dict[str, str], timeout: float | None = None) -> Translator:
+    """timeout：单次请求超时（秒），不传则用各实现的默认值（实时翻译要求快速失败）。"""
+    kw = {} if timeout is None else {"timeout": timeout}
     if cfg.engine == "local":
-        return OpenAICompatibleTranslator(cfg.base_url, cfg.model)
+        return OpenAICompatibleTranslator(cfg.base_url, cfg.model, **kw)
     api_key = secrets.get(secret_key_for(cfg.provider))
     if cfg.provider == "deepl":
-        return DeepLTranslator(api_key or "")
+        return DeepLTranslator(api_key or "", **kw)
     if not api_key:
         raise TranslationError("未设置云端翻译 API Key")
-    return OpenAICompatibleTranslator(cfg.base_url, cfg.model, api_key)
+    return OpenAICompatibleTranslator(cfg.base_url, cfg.model, api_key, **kw)

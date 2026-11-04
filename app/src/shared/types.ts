@@ -71,6 +71,15 @@ export interface MediaInfo {
   duration?: number
 }
 
+/** 文件任务的整份翻译进度（逐句翻译，译文写入各 Segment.translation） */
+export interface TaskTranslation {
+  status: 'running' | 'done' | 'failed' | 'cancelled'
+  target: Exclude<LanguageCode, 'auto'>
+  /** 0–1 */
+  progress: number
+  error?: string
+}
+
 export interface Task {
   id: string
   filePath: string
@@ -89,6 +98,8 @@ export interface Task {
   segments: Segment[]
   createdAt: number
   finishedAt?: number
+  /** 未翻译过时为空（实时会话导入的任务译文直接带在片段里，这里也为空） */
+  translation?: TaskTranslation
 }
 
 export type ApiEvent =

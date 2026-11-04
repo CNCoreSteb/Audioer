@@ -8,7 +8,8 @@ import {
   replaceAll,
   retime,
   splitSegment,
-  updateText
+  updateText,
+  updateTranslation
 } from '../segments'
 
 const segs = (): Segment[] => [
@@ -79,6 +80,30 @@ describe('edits', () => {
     expect(out[1].end).toBe(6)
     expect(out[1].words![0].start).toBe(2)
     expect(out[1].words![2].end).toBe(6)
+  })
+})
+
+describe('translations', () => {
+  const translated = (): Segment[] =>
+    segs().map((s, i) => (i < 2 ? { ...s, translation: ['你好世界', 'Hi all'][i] } : s))
+
+  it('updateTranslation sets, trims and clears; unchanged returns the same array', () => {
+    const base = translated()
+    expect(updateTranslation(base, 'a', '  你好，世界\n ')[0].translation).toBe('你好，世界')
+    expect(updateTranslation(base, 'a', '   ')[0].translation).toBeUndefined()
+    expect(updateTranslation(base, 'c', '再见')[2].translation).toBe('再见')
+    expect(updateTranslation(base, 'a', '你好世界')).toBe(base)
+    expect(updateTranslation(base, 'missing', 'x')).toBe(base)
+  })
+  it('splitSegment keeps the translation on the first half only', () => {
+    const out = splitSegment(translated(), 'b', 2)
+    expect(out[1].translation).toBe('Hi all')
+    expect(out[2].translation).toBeUndefined()
+  })
+  it('mergeWithNext joins both translations', () => {
+    expect(mergeWithNext(translated(), 'a', ' ', '')[0].translation).toBe('你好世界Hi all')
+    expect(mergeWithNext(translated(), 'b', '', ' ')[1].translation).toBe('Hi all')
+    expect(mergeWithNext(segs(), 'a', ' ')[0].translation).toBeUndefined()
   })
 })
 

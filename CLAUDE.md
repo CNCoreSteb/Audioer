@@ -90,7 +90,8 @@ node scripts/smoke.mjs <媒体目录> <截图目录>   # 先 pnpm build；驱动
 - 端到端脚本会把 `<媒体目录>` 里第一个 `.wav` 作为虚拟麦克风输入（Chromium `--use-file-for-fake-audio-capture`），所有检查项打印 ✓/✗，失败时退出码非 0
 - 改动 UI 或实时链路后，应跑 `pnpm typecheck && pnpm test`，涉及交互的改动再跑一次 smoke 并查看截图
 - **测试绝不能读写用户真实数据**：Electron 测试脚本一律通过 `scripts/test-profile.mjs` 使用临时 `--user-data-dir` 并指定测试数据目录（默认数据目录即用户真实的 `data/`，测试中不能切换过去或在其中下载 / 删除模型）
-- `scripts/smoke.mjs` 以 `AUDIOER_DEMO=1` 运行（不启动后端）
+- `scripts/smoke.mjs` 以 `AUDIOER_DEMO=1` 运行（不启动后端），覆盖实时、文件转写、编辑，以及任务操作（重命名、翻译与编辑译文、改设置重新转写、侧边栏拖动调宽、删除确认 / 今日不再提示 / 批量删除确认）
+- 启动真实后端的测试用 `makeTestProfile({ port })` 换一个端口：用户自己的后端可能正在 8765 上运行，应用会直接复用它而读到用户的任务
 - `scripts/smoke-backend.mjs <语音目录> <工作目录> [翻译地址] [翻译模型]`：由应用托管真实后端的端到端检查，覆盖自动启动、多线程下载、转写、实时翻译、手动导入、数据目录切换、退出结束后端（需 8765 端口空闲；会下载 Whisper turbo，结束时删除）
 - pnpm 12 默认拦截依赖的构建脚本，允许列表在 `app/pnpm-workspace.yaml` 的 `allowBuilds`（electron 需要下载二进制）
 
@@ -100,8 +101,10 @@ node scripts/smoke.mjs <媒体目录> <截图目录>   # 先 pnpm build；驱动
 pnpm dist                # 便携 zip + 安装程序（release/）
 pnpm dist:offline        # 另加离线完整包（预装运行环境，会下载约 3 GB）
 node scripts/smoke-package.mjs <zip> <工作目录> <语音目录> [--measure-only]   # 解压并验证打包产物
+pnpm icons               # 由 resources/icon.svg 与 icon-small.svg 重新生成 resources/icon.ico
 ```
 
+- 应用图标：`resources/icon.svg`（40 px 及以上）与 `resources/icon-small.svg`（32 px 及以下，按 32 像素网格对齐、坐标取偶数，16 px 下也落在整像素上）是源文件，改图形时两份同步修改；`icon.ico` 为生成产物（提交到仓库），供 exe / 安装程序（`electron-builder.yml` 的 `win.icon`）与开发时的窗口图标使用；标题栏直接引用 `icon.svg`
 - 打包版用附带的 Python（`resources/python`）以 `python -m audioer_backend` 启动后端，依赖目录经 PYTHONPATH 指定（`src/main/runtime.ts`）；运行环境缺失时进入 setup 状态显示安装向导
 - 运行环境安装逻辑只有一份（`RuntimeInstaller`）：首次运行与离线包构建（`Audioer.exe --install-runtime=<目录>`）共用
 - 依赖变更后需重新 `uv lock`；打包时由 `uv export` 生成带哈希的 requirements，清单哈希变化会让已安装的运行环境失效并提示重装
@@ -126,6 +129,8 @@ uv run python scripts/e2e_real.py <语音目录> [--translator-url ...]   # 真�
 - **后端结构**：见 `backend/README.md`。实时会话 `live.py`（VAD 断句 + 中间结果 + 定稿 + 异步翻译）；GPU 推理经 `EngineManager` 的优先级锁串行化，实时请求优先，文件任务按 ≤28 s 的块逐块让行
 - **仅限本机访问**：后端暂无鉴权，监听地址强制为回环地址（非回环的 AUDIOER_HOST 拒绝启动），`net.LocalOnlyMiddleware` 再按连接来源拒绝非本机请求；修改网络相关代码时不得放开这两层限制
 - **后端托管**：`src/main/backend.ts`（`BackendManager`）用 `uv run --project backend --extra qwen audioer-backend` 启动，经环境变量传入数据目录、端口与实例标识；端口上已有他人启动的后端则复用（external），是本应用遗留的（health.instance 相同）则先结束；退出时 `taskkill /T /F` 结束进程树。主进程配置（数据目录、端口、实例标识）存于 userData/audioer-config.json（`src/main/config.ts`）
+- **启动页**：桌面版（非演示模式）启动时显示 `features/launch/LaunchScreen.tsx`，直到首次连上后端（`useBackend.launched`）；启动失败可重试、查看日志或先进入应用。之后后端重启 / 出错只在标题栏提示，不再回到启动页
+- **任务操作**：每个任务可单独取消 / 重试 / 改设置重新转写 / 翻译（及取消）/ 重命名 / 删除，菜单项在 `features/queue/TaskMenu.tsx`（侧边栏与编辑器标题栏共用），对话框统一由 `TaskDialogs.tsx` 按 `useUi.taskDialog` 渲染。从下拉菜单打开对话框必须用 `task-actions.ts` 的 `openDialogFromMenu` + `handleMenuCloseAutoFocus`（等菜单退出动画结束再打开，否则焦点被抢）。翻译进行中字幕只读（`isEditable`）；重新转写 / 开始翻译时丢弃该任务的撤销记录；会让后端推送整个任务的操作前先 `flushSave`
 - **API 抽象**：`app/src/renderer/src/lib/api/types.ts` 的 `AudioerApi`。`lib/api/index.ts` 导出的 `api` 是可切换实现的代理：桌面版先用 `OfflineApi`，`store/backend.ts` 收到主进程“后端就绪”后切换为 `HttpApi`（`http.ts`），并通过 `apiVersion` 触发重新订阅与刷新；演示模式与无后端的浏览器调试用 `MockApi`；UI 层不感知差异
 - **Electron 进程划分**：
   - `src/main/`：窗口、IPC、`media://` 协议（支持 HTTP Range，只放行媒体扩展名）、悬浮窗（`overlay.ts`）、系统声音捕获 / 录音落盘 / API Key（`system-services.ts`）

@@ -6,6 +6,7 @@ import { meterLevel } from '@/lib/audio/pcm'
 import { fileToPicked, isElectron } from '@/lib/platform'
 import { useSettings } from './settings'
 import { useTasks } from './tasks'
+import { currentTranslator } from '@/lib/translator'
 
 export type LiveStatus = 'idle' | 'starting' | 'running' | 'stopping'
 
@@ -49,10 +50,7 @@ function buildConfig(): LiveConfig {
     prompt: live.prompt,
     translation: { enabled: live.translate, target: live.target, engine: translation.engine },
     // 非敏感的翻译服务配置；API Key 由主进程单独同步给后端
-    translator:
-      translation.engine === 'local'
-        ? { engine: 'local', provider: 'openai-compatible', ...translation.local }
-        : { engine: 'cloud', ...translation.cloud }
+    translator: currentTranslator()
   }
 }
 

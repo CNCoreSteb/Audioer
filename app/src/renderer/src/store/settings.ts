@@ -42,6 +42,10 @@ export interface SettingsState {
   /** 仅浏览器调试模式使用；桌面版由主进程托管后端 */
   backendUrl: string
   followPlayback: boolean
+  /** 转写页任务侧边栏宽度（px），拖动边缘调整 */
+  taskSidebarWidth: number
+  /** 勾选“今日不再提示”的日期（本地 YYYY-MM-DD）：当天删除单个任务不再确认 */
+  skipDeleteConfirmDate: string | null
   live: LiveSettings
   translation: TranslationSettings
   overlay: OverlayPrefs
@@ -60,6 +64,11 @@ function detectUiLanguage(): UiLanguage {
 }
 
 const uiLang = detectUiLanguage()
+
+/** 任务侧边栏宽度：默认 / 最小 / 最大（px） */
+export const TASK_SIDEBAR_DEFAULT = 288
+export const TASK_SIDEBAR_MIN = 220
+export const TASK_SIDEBAR_MAX = 520
 
 export const useSettings = create<SettingsState>()(
   persist(
@@ -80,6 +89,8 @@ export const useSettings = create<SettingsState>()(
       downloadThreads: 8,
       backendUrl: 'http://127.0.0.1:8765',
       followPlayback: true,
+      taskSidebarWidth: TASK_SIDEBAR_DEFAULT,
+      skipDeleteConfirmDate: null,
       live: {
         source: 'system',
         micDeviceId: '',

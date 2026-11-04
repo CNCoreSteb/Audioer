@@ -7,14 +7,16 @@ import { formatTime } from '@/lib/format'
 import type { Match } from '@/lib/segments'
 import { cn } from '@/lib/utils'
 import { usePlayer } from '@/store/player'
+import type { EditingField } from '@/store/ui'
 
 const LOW_CONFIDENCE = 0.6
 
 export interface RowActions {
   onSeek: (s: Segment) => void
   onPlay: (s: Segment) => void
-  onStartEdit: (s: Segment) => void
-  onCommit: (s: Segment, text: string, next: 'none' | 'next' | 'prev') => void
+  /** field：编辑原文还是译文 */
+  onStartEdit: (s: Segment, field: EditingField) => void
+  onCommit: (s: Segment, text: string, next: 'none' | 'next' | 'prev', field: EditingField) => void
   onCancelEdit: () => void
   onSplit: (s: Segment, text: string, caret: number) => void
   onMerge: (s: Segment) => void
@@ -26,9 +28,15 @@ interface Props {
   index: number
   active: boolean
   editing: boolean
+  /** 正在编辑时编辑的是原文还是译文 */
+  editingField: EditingField
   editable: boolean
   isLast: boolean
   lang?: string
+  /** 译文语言（选择中日文字形用） */
+  translationLang?: string
+  /** 任务有译文时，为缺少译文的句子提供“添加译文”入口 */
+  showTranslationSlot: boolean
   matches: Match[]
   currentMatch: Match | null
   actions: RowActions
@@ -36,7 +44,10 @@ interface Props {
 
 export const SegmentRow = memo(function SegmentRow(props: Props) {
   const { segment: s, active, editing, editable, isLast, lang, matches, currentMatch, actions } = props
+  const { editingField, translationLang, showTranslationSlot } = props
   const { t } = useTranslation()
+  const editingText = editing && editingField === 'text'
+  const editingTranslation = editing && editingField === 'translation'
 
   return (
     <div
@@ -60,13 +71,16 @@ export const SegmentRow = memo(function SegmentRow(props: Props) {
         {formatTime(s.start)}
       </button>
 
-      <div className="min-w-0 flex-1" lang={lang}>
-        {editing ? (
-          <SegmentEditor segment={s} actions={actions} />
+      <div className="min-w-0 flex-1">
+        {editingText ? (
+          <div lang={lang}>
+            <SegmentEditor segment={s} actions={actions} field="text" />
+          </div>
         ) : (
           <p
+            lang={lang}
             className={cn('text-[15px] leading-relaxed break-words whitespace-pre-wrap', editable && 'cursor-text')}
-            onClick={() => editable && actions.onStartEdit(s)}
+            onClick={() => editable && !editing && actions.onStartEdit(s, 'text')}
           >
             {matches.length > 0 ? (
               <HighlightedText text={s.text} matches={matches} current={currentMatch} />
@@ -79,7 +93,31 @@ export const SegmentRow = memo(function SegmentRow(props: Props) {
             )}
           </p>
         )}
-        {!editing && s.translation && <p className="text-primary/90 mt-0.5 text-sm leading-relaxed">{s.translation}</p>}
+        {editingTranslation ? (
+          <div lang={translationLang} className="mt-0.5">
+            <SegmentEditor segment={s} actions={actions} field="translation" />
+          </div>
+        ) : s.translation ? (
+          <p
+            lang={translationLang}
+            className={cn('text-primary/90 mt-0.5 text-sm leading-relaxed break-words', editable && !editing && 'cursor-text')}
+            onClick={() => editable && !editing && actions.onStartEdit(s, 'translation')}
+          >
+            {s.translation}
+          </p>
+        ) : (
+          showTranslationSlot &&
+          editable &&
+          !editing && (
+            // 悬停时才显示，但始终占位，避免行高跳动
+            <button
+              className="text-muted-foreground hover:text-primary invisible mt-0.5 text-xs group-hover:visible"
+              onClick={() => actions.onStartEdit(s, 'translation')}
+            >
+              + {t('task.addTranslation')}
+            </button>
+          )
+        )}
       </div>
 
       {editable && !editing && (
@@ -196,10 +234,12 @@ function HighlightedText(props: { text: string; matches: Match[]; current: Match
   return <>{parts}</>
 }
 
-function SegmentEditor({ segment, actions }: { segment: Segment; actions: RowActions }): React.JSX.Element {
+function SegmentEditor(props: { segment: Segment; actions: RowActions; field: EditingField }): React.JSX.Element {
+  const { segment, actions, field } = props
   const { t } = useTranslation()
   const ref = useRef<HTMLTextAreaElement>(null)
-  const [text, setText] = useState(segment.text)
+  const isText = field === 'text'
+  const [text, setText] = useState(isText ? segment.text : (segment.translation ?? ''))
   const done = useRef(false)
 
   useLayoutEffect(() => {
@@ -219,7 +259,7 @@ function SegmentEditor({ segment, actions }: { segment: Segment; actions: RowAct
   const commit = (next: 'none' | 'next' | 'prev'): void => {
     if (done.current) return
     done.current = true
-    actions.onCommit(segment, text.replace(/\n/g, ' ').trim(), next)
+    actions.onCommit(segment, text.replace(/\n/g, ' ').trim(), next, field)
   }
 
   return (
@@ -234,6 +274,8 @@ function SegmentEditor({ segment, actions }: { segment: Segment; actions: RowAct
           e.stopPropagation()
           if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
             e.preventDefault()
+            // 译文不能按位置拆分（拆分只针对原文和时间轴）
+            if (!isText) return
             done.current = true
             actions.onSplit(segment, text, ref.current?.selectionStart ?? text.length)
           } else if (e.key === 'Enter' && !e.shiftKey) {
@@ -248,22 +290,28 @@ function SegmentEditor({ segment, actions }: { segment: Segment; actions: RowAct
             actions.onCancelEdit()
           }
         }}
-        className="w-full resize-none overflow-hidden bg-transparent text-[15px] leading-relaxed outline-none"
+        placeholder={isText ? undefined : t('task.translationPlaceholder')}
+        className={cn(
+          'w-full resize-none overflow-hidden bg-transparent leading-relaxed outline-none',
+          isText ? 'text-[15px]' : 'text-primary/90 text-sm'
+        )}
       />
       <div className="text-muted-foreground mt-1 flex items-center gap-3 text-[11px]">
         <span>{t('editor.editHint')}</span>
-        <button
-          className="hover:text-foreground flex items-center gap-1"
-          onMouseDown={(e) => {
-            // mousedown so the textarea keeps its caret position (blur would commit first)
-            e.preventDefault()
-            done.current = true
-            actions.onSplit(segment, text, ref.current?.selectionStart ?? text.length)
-          }}
-        >
-          <Scissors className="size-3" />
-          {t('editor.split')} <kbd className="font-mono">Ctrl+Enter</kbd>
-        </button>
+        {isText && (
+          <button
+            className="hover:text-foreground flex items-center gap-1"
+            onMouseDown={(e) => {
+              // mousedown so the textarea keeps its caret position (blur would commit first)
+              e.preventDefault()
+              done.current = true
+              actions.onSplit(segment, text, ref.current?.selectionStart ?? text.length)
+            }}
+          >
+            <Scissors className="size-3" />
+            {t('editor.split')} <kbd className="font-mono">Ctrl+Enter</kbd>
+          </button>
+        )}
       </div>
     </div>
   )

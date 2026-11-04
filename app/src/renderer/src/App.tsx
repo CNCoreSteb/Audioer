@@ -16,6 +16,8 @@ import { TitleBar } from '@/features/layout/TitleBar'
 import { DropOverlay } from '@/features/layout/DropOverlay'
 import { TaskSidebar } from '@/features/queue/TaskSidebar'
 import { NewTaskDialog } from '@/features/queue/NewTaskDialog'
+import { TaskDialogs } from '@/features/queue/TaskDialogs'
+import { LaunchScreen } from '@/features/launch/LaunchScreen'
 import { EditorView } from '@/features/editor/EditorView'
 import { LiveView } from '@/features/live/LiveView'
 import { ModelsView } from '@/features/models/ModelsView'
@@ -73,6 +75,20 @@ function MainApp(): React.JSX.Element {
   // 打包版首次运行（或运行环境需要重装）时显示安装向导，代替其它页面
   const backendState = useBackend((s) => s.state)
   const needsSetup = backendState?.status === 'setup' || backendState?.status === 'installing'
+  // 桌面版（非演示模式）启动时先显示启动页，等后端就绪再进入主界面；浏览器调试与演示模式不需要
+  const launched = useBackend((s) => s.launched)
+  const managedDesktop = !!window.audioer && !window.audioer.demo
+  const showLaunch = managedDesktop && !launched && !needsSetup
+
+  if (showLaunch) {
+    return (
+      <TooltipProvider delayDuration={400}>
+        <LaunchScreen state={backendState} />
+        <ErrorDetailsDialog />
+        <Toaster position="bottom-right" />
+      </TooltipProvider>
+    )
+  }
 
   return (
     <TooltipProvider delayDuration={400}>
@@ -96,6 +112,7 @@ function MainApp(): React.JSX.Element {
       </div>
       <DropOverlay />
       <NewTaskDialog />
+      <TaskDialogs />
       <ErrorDetailsDialog />
       <Toaster position="bottom-right" />
     </TooltipProvider>

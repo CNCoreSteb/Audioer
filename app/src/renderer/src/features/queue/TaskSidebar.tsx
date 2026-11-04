@@ -1,40 +1,45 @@
-import { memo } from 'react'
+import { memo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
   Clock,
   FileAudio,
   FileVideo,
-  FolderOpen,
   Loader2,
   MoreHorizontal,
   Plus,
-  RotateCcw,
   Trash2,
   XCircle
 } from 'lucide-react'
 import type { Task } from '@shared/types'
+import { ResizeHandle } from '@/components/ResizeHandle'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { api } from '@/lib/api'
 import { formatDuration } from '@/lib/format'
-import { canShowInFolder, showItemInFolder } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { useAddFiles } from '@/hooks/use-add-files'
-import { isActive, useTasks } from '@/store/tasks'
+import { TASK_SIDEBAR_DEFAULT, TASK_SIDEBAR_MAX, TASK_SIDEBAR_MIN, useSettings } from '@/store/settings'
+import { isActive, isTranslating, useTasks } from '@/store/tasks'
+import { useUi } from '@/store/ui'
+import { TaskMenuItems } from './TaskMenu'
+import { handleMenuCloseAutoFocus, openDialogFromMenu } from './task-actions'
 
 function StatusIcon({ task }: { task: Task }): React.JSX.Element {
   switch (task.status) {
     case 'done':
-      return <CheckCircle2 className="text-success size-3.5" />
+      return isTranslating(task) ? (
+        <Loader2 className="text-primary size-3.5 animate-spin" />
+      ) : (
+        <CheckCircle2 className="text-success size-3.5" />
+      )
     case 'failed':
       return <AlertCircle className="text-destructive size-3.5" />
     case 'cancelled':
@@ -49,7 +54,9 @@ function StatusIcon({ task }: { task: Task }): React.JSX.Element {
 const TaskItem = memo(function TaskItem({ task, selected }: { task: Task; selected: boolean }) {
   const { t } = useTranslation()
   const select = useTasks((s) => s.select)
+  const openDialog = useUi((s) => s.openTaskDialog)
   const active = isActive(task)
+  const translating = isTranslating(task)
   const Icon = task.media.kind === 'video' ? FileVideo : FileAudio
 
   let detail: string = t(`status.${task.status}`)
@@ -57,14 +64,20 @@ const TaskItem = memo(function TaskItem({ task, selected }: { task: Task; select
   if (task.status === 'done') {
     const parts = [task.media.duration ? formatDuration(task.media.duration) : null]
     if (task.detectedLanguage) parts.push(t(`lang.${task.detectedLanguage}`))
+    if (task.translation?.status === 'done') parts.push(`→ ${t(`lang.${task.translation.target}`)}`)
     detail = parts.filter(Boolean).join(' · ') || detail
   }
+  if (translating && task.translation) {
+    detail = `${t('task.translating', { lang: t(`lang.${task.translation.target}`) })} · ${Math.round(task.translation.progress * 100)}%`
+  }
+  const progress = translating ? (task.translation?.progress ?? 0) : task.progress
 
   return (
     <div
       role="button"
       tabIndex={0}
       onClick={() => select(task.id)}
+      onDoubleClick={() => openDialog({ kind: 'rename', taskId: task.id })}
       onKeyDown={(e) => e.key === 'Enter' && select(task.id)}
       className={cn(
         'group relative flex cursor-default items-start gap-2.5 rounded-lg px-2.5 py-2 outline-none transition-colors',
@@ -87,11 +100,11 @@ const TaskItem = memo(function TaskItem({ task, selected }: { task: Task; select
           <StatusIcon task={task} />
           <span className="truncate">{detail}</span>
         </div>
-        {(active || task.status === 'queued') && (
+        {(active || task.status === 'queued' || translating) && (
           <div className="bg-muted mt-1.5 h-1 overflow-hidden rounded-full">
             <div
               className="bg-primary h-full rounded-full transition-[width] duration-300"
-              style={{ width: `${task.progress * 100}%` }}
+              style={{ width: `${progress * 100}%` }}
             />
           </div>
         )}
@@ -104,30 +117,18 @@ const TaskItem = memo(function TaskItem({ task, selected }: { task: Task; select
             size="icon"
             className="size-6 opacity-0 group-hover:opacity-100 data-[state=open]:opacity-100"
             onClick={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
           >
             <MoreHorizontal className="size-4" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
-          {(active || task.status === 'queued') && (
-            <DropdownMenuItem onSelect={() => void api.cancelTask(task.id)}>
-              <XCircle /> {t('queue.cancel')}
-            </DropdownMenuItem>
-          )}
-          {(task.status === 'failed' || task.status === 'cancelled' || task.status === 'done') && (
-            <DropdownMenuItem onSelect={() => void api.retryTask(task.id)}>
-              <RotateCcw /> {t('queue.retry')}
-            </DropdownMenuItem>
-          )}
-          {canShowInFolder(task.filePath) && (
-            <DropdownMenuItem onSelect={() => showItemInFolder(task.filePath)}>
-              <FolderOpen /> {t('queue.showInFolder')}
-            </DropdownMenuItem>
-          )}
-          <DropdownMenuSeparator />
-          <DropdownMenuItem variant="destructive" onSelect={() => void api.removeTask(task.id)}>
-            <Trash2 /> {t('queue.remove')}
-          </DropdownMenuItem>
+        <DropdownMenuContent
+          align="end"
+          onClick={(e) => e.stopPropagation()}
+          // 菜单项会打开对话框：菜单关闭后再打开
+          onCloseAutoFocus={handleMenuCloseAutoFocus}
+        >
+          <TaskMenuItems task={task} />
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
@@ -139,12 +140,16 @@ export function TaskSidebar(): React.JSX.Element {
   const order = useTasks((s) => s.order)
   const tasks = useTasks((s) => s.tasks)
   const selectedId = useTasks((s) => s.selectedId)
+  const savedWidth = useSettings((s) => s.taskSidebarWidth)
+  // 拖动过程中只更新本地宽度，松开后再保存（避免频繁写入设置）
+  const [dragWidth, setDragWidth] = useState<number | null>(null)
+  const width = dragWidth ?? savedWidth
   const { browse } = useAddFiles()
   const done = order.filter((id) => tasks[id]?.status === 'done').length
   const finished = order.filter((id) => ['done', 'failed', 'cancelled'].includes(tasks[id]?.status))
 
   return (
-    <aside className="bg-sidebar flex w-72 shrink-0 flex-col border-r">
+    <aside className="bg-sidebar relative flex shrink-0 flex-col border-r" style={{ width }}>
       <div className="flex items-center justify-between px-3 pt-3 pb-2">
         <h2 className="text-muted-foreground text-xs font-semibold tracking-wide uppercase">{t('queue.title')}</h2>
         <Button size="sm" className="h-7 gap-1 px-2.5 text-xs" onClick={() => void browse()}>
@@ -171,18 +176,43 @@ export function TaskSidebar(): React.JSX.Element {
       </ScrollArea>
 
       {order.length > 0 && (
-        <div className="text-muted-foreground flex items-center justify-between border-t px-3 py-2 text-xs">
-          <span>{t('queue.summary', { done, total: order.length })}</span>
-          {finished.length > 0 && (
-            <button
-              className="hover:text-foreground transition-colors"
-              onClick={() => finished.forEach((id) => void api.removeTask(id))}
-            >
-              {t('queue.clearFinished')}
-            </button>
-          )}
+        <div className="text-muted-foreground flex items-center justify-between border-t py-1.5 pr-1.5 pl-3 text-xs">
+          <span className="truncate">{t('queue.summary', { done, total: order.length })}</span>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="sm" className="text-muted-foreground h-6 gap-1 px-1.5 text-xs">
+                <Trash2 className="size-3" />
+                {t('task.clear')}
+                <ChevronDown className="size-3" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" onCloseAutoFocus={handleMenuCloseAutoFocus}>
+              <DropdownMenuItem
+                disabled={finished.length === 0}
+                onSelect={() => openDialogFromMenu({ kind: 'clear', scope: 'finished' })}
+              >
+                {t('task.clearFinished', { count: finished.length })}
+              </DropdownMenuItem>
+              <DropdownMenuItem variant="destructive" onSelect={() => openDialogFromMenu({ kind: 'clear', scope: 'all' })}>
+                {t('task.clearAll', { count: order.length })}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       )}
+
+      <ResizeHandle
+        width={width}
+        min={TASK_SIDEBAR_MIN}
+        max={TASK_SIDEBAR_MAX}
+        defaultWidth={TASK_SIDEBAR_DEFAULT}
+        label={t('task.resize')}
+        onPreview={setDragWidth}
+        onCommit={(w) => {
+          setDragWidth(null)
+          useSettings.getState().set({ taskSidebarWidth: w })
+        }}
+      />
     </aside>
   )
 }

@@ -1,7 +1,7 @@
 import type { ApiEvent, ModelInfo, Segment, Task, TranscriptionOptions } from '@shared/types'
 import type { LiveConfig, LiveEvent } from '@shared/realtime'
 import { useSettings } from '@/store/settings'
-import type { AudioerApi, ImportLiveInput, LiveSession, ManualEntry, NewTaskInput } from './types'
+import type { AudioerApi, ImportLiveInput, LiveSession, ManualEntry, NewTaskInput, TranslateTaskInput } from './types'
 
 /** /v1/health 的返回内容（设置页展示用） */
 export interface BackendHealth {
@@ -142,8 +142,12 @@ export class HttpApi implements AudioerApi {
     await this.request('POST', `/v1/tasks/${id}/cancel`)
   }
 
-  async retryTask(id: string): Promise<void> {
-    await this.request('POST', `/v1/tasks/${id}/retry`)
+  async retryTask(id: string, options?: TranscriptionOptions): Promise<void> {
+    await this.request('POST', `/v1/tasks/${id}/retry`, options ? { options } : undefined)
+  }
+
+  async renameTask(id: string, fileName: string): Promise<void> {
+    await this.request('PATCH', `/v1/tasks/${id}`, { fileName })
   }
 
   async removeTask(id: string): Promise<void> {
@@ -152,6 +156,14 @@ export class HttpApi implements AudioerApi {
 
   async saveSegments(id: string, segments: Segment[]): Promise<void> {
     await this.request('PUT', `/v1/tasks/${id}/segments`, segments)
+  }
+
+  async translateTask(id: string, input: TranslateTaskInput): Promise<void> {
+    await this.request('POST', `/v1/tasks/${id}/translate`, input)
+  }
+
+  async cancelTranslation(id: string): Promise<void> {
+    await this.request('POST', `/v1/tasks/${id}/translate/cancel`)
   }
 
   importLiveSession(input: ImportLiveInput): Promise<Task> {
