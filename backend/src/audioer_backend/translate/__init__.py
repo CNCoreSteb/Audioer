@@ -43,17 +43,15 @@ def build_messages(
         "intended meaning naturally and concisely. Output only the translation, without quotes, notes or "
         "explanations."
     )
-    messages = [{"role": "system", "content": system}]
+    # 前文必须并入同一条 system 消息：Qwen3.5 系等模型的聊天模板只允许 system 出现在开头，
+    # 出现第二条 system 时 llama.cpp / LM Studio 会直接报错（实时翻译从第二句起都会带前文）
     if context:
         joined = "\n".join(context)
-        messages.append(
-            {"role": "system", "content": f"Previous sentences for context (do not translate them):\n{joined}"}
-        )
+        system += f"\n\nPrevious sentences for context (do not translate them):\n{joined}"
     # /no_think 是 Qwen3 系列关闭思考模式的软开关，可降低延迟；
     # 其它模型（如 Gemma）会把它当作待翻译文本的一部分，所以只对 Qwen3 添加
     suffix = " /no_think" if "qwen3" in model.lower() else ""
-    messages.append({"role": "user", "content": text + suffix})
-    return messages
+    return [{"role": "system", "content": system}, {"role": "user", "content": text + suffix}]
 
 
 def clean_output(text: str) -> str:

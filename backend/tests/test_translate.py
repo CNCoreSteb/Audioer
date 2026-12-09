@@ -17,8 +17,14 @@ from audioer_backend.translate import (
 def test_build_messages_includes_context_and_languages():
     msgs = build_messages("こんにちは", source="ja", target="zh", context=["前の文"])
     assert "Japanese" in msgs[0]["content"] and "Simplified Chinese" in msgs[0]["content"]
-    assert "前の文" in msgs[1]["content"]
+    assert "前の文" in msgs[0]["content"]
     assert msgs[-1]["content"] == "こんにちは"
+
+
+def test_build_messages_uses_single_leading_system_message():
+    # Qwen3.5 系聊天模板要求 system 只能出现在开头，带前文时也只能有一条
+    msgs = build_messages("hi", source="en", target="zh", context=["a", "b"])
+    assert [m["role"] for m in msgs] == ["system", "user"]
 
 
 def test_no_think_switch_only_for_qwen3():
