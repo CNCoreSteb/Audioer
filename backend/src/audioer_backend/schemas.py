@@ -14,8 +14,10 @@ from pydantic.alias_generators import to_camel
 
 LanguageCode = Literal["auto", "zh", "en", "ja"]
 TargetLanguage = Literal["zh", "en", "ja"]
-EngineId = Literal["faster-whisper", "qwen3-asr", "hf-transformers"]
+EngineId = Literal["faster-whisper", "qwen3-asr", "hf-transformers", "llama.cpp"]
 ModelStatus = Literal["available", "downloading", "installed"]
+ModelKind = Literal["asr", "llm"]
+ProfileId = Literal["generic", "index-translate"]
 TaskStatus = Literal["queued", "preparing", "transcribing", "aligning", "done", "failed", "cancelled"]
 
 
@@ -49,12 +51,27 @@ class ModelInfo(CamelModel):
     download_error: str | None = None
     # 引擎依赖缺失等原因导致不可用时的说明（前端可显示）
     unavailable_reason: str | None = None
+    # asr：语音识别；llm：翻译大模型（内置 llama-server 运行）
+    kind: ModelKind = "asr"
+    # 翻译档案（kind="llm"）：选用该模型时自动套用的提示词格式与参数
+    profile: ProfileId | None = None
+    # 量化方式（GGUF），如 Q4_K_M
+    quant: str | None = None
+    # 用户导入的本地 GGUF（不在精选目录中）；file_path 为其文件路径
+    imported: bool | None = None
+    file_path: str | None = None
 
 
 class ImportModelRequest(CamelModel):
     """手动导入：把用户目录登记为某个模型（或其辅助模型）。"""
 
     entry_id: str
+    path: str
+
+
+class ImportGgufRequest(CamelModel):
+    """导入本地 GGUF 文件作为翻译模型（原地引用，不复制）。"""
+
     path: str
 
 
@@ -186,19 +203,101 @@ class ModelEvent(CamelModel):
     model: ModelInfo
 
 
-ApiEvent = Union[TaskEvent, TaskRemovedEvent, ModelEvent]
+class ModelRemovedEvent(CamelModel):
+    """导入的模型被移除（精选模型删除后仍在列表中，走 ModelEvent）。"""
+
+    type: Literal["model-removed"] = "model-removed"
+    id: str
+
+
+# ---------------------------------------------------------------- 内置推理服务（/v1/llm）
+
+
+class LlmRuntimeInfo(CamelModel):
+    """llama.cpp 推理程序的安装状态。"""
+
+    status: Literal["unsupported", "missing", "installing", "installed", "error"]
+    version: str
+    # 安装包大小（下载量）
+    size_mb: float = Field(alias="sizeMB")
+    progress: float | None = None
+    error: str | None = None
+    # 不支持当前平台等原因
+    unavailable_reason: str | None = None
+    # 随应用预装（离线包），不可卸载
+    bundled: bool | None = None
+
+
+class LlmServerConfig(CamelModel):
+    """内置服务设置（持久化于数据目录 llm.json）。"""
+
+    # 空闲多久后休眠（释放显存，下次请求自动重新加载）；0 表示不休眠
+    idle_seconds: int = Field(default=600, ge=0, le=86400)
+    # 允许其他程序使用：固定端口 + 固定 API Key（仍只监听本机回环地址）
+    expose: bool = False
+    port: int = Field(default=8766, ge=1024, le=65535)
+
+
+class LlmServerInfo(CamelModel):
+    status: Literal["stopped", "starting", "running", "error"]
+    model_id: str | None = None
+    error: str | None = None
+    config: LlmServerConfig
+    # 仅在允许其他程序使用时返回（供界面显示与复制）
+    base_url: str | None = None
+    api_key: str | None = None
+
+
+class LlmState(CamelModel):
+    runtime: LlmRuntimeInfo
+    server: LlmServerInfo
+
+
+class LlmEvent(CamelModel):
+    type: Literal["llm"] = "llm"
+    state: LlmState
+
+
+class StartLlmServerRequest(CamelModel):
+    model_id: str
+
+
+class UpdateLlmConfigRequest(CamelModel):
+    idle_seconds: int | None = Field(default=None, ge=0, le=86400)
+    expose: bool | None = None
+    port: int | None = Field(default=None, ge=1024, le=65535)
+
+
+ApiEvent = Union[TaskEvent, TaskRemovedEvent, ModelEvent, ModelRemovedEvent, LlmEvent]
 
 
 # ---------------------------------------------------------------- 实时（/v1/realtime）
 
 
-class TranslatorConfig(CamelModel):
-    """翻译服务的非敏感配置；API Key 由 Electron 主进程经 /v1/secrets 单独下发。"""
+TranslationEngine = Literal["builtin", "local", "cloud"]
 
-    engine: Literal["local", "cloud"] = "local"
+
+class GlossaryEntry(CamelModel):
+    """术语：原文中出现 source 时固定译为 target。"""
+
+    source: str
+    target: str
+
+
+class TranslatorConfig(CamelModel):
+    """翻译服务的非敏感配置；API Key 由 Electron 主进程经 /v1/secrets 单独下发。
+
+    engine：builtin = 内置 llama-server（model_id 为翻译模型 id）；local = 外部 OpenAI 兼容服务；cloud = 云端。
+    profile：翻译档案；auto 时内置模型用其绑定的档案，外部服务按模型名识别。
+    """
+
+    engine: TranslationEngine = "local"
     provider: Literal["openai-compatible", "deepl"] = "openai-compatible"
     base_url: str = "http://127.0.0.1:11434/v1"
     model: str = "qwen3:8b"
+    model_id: str = ""
+    profile: Literal["auto", "generic", "index-translate"] = "auto"
+    glossary: list[GlossaryEntry] = []
 
 
 class TranslateTaskRequest(CamelModel):
@@ -211,7 +310,7 @@ class TranslateTaskRequest(CamelModel):
 class LiveTranslation(CamelModel):
     enabled: bool = False
     target: TargetLanguage = "zh"
-    engine: Literal["local", "cloud"] = "local"
+    engine: TranslationEngine = "local"
 
 
 class LiveConfig(CamelModel):

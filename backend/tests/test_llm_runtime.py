@@ -1,0 +1,119 @@
+"""llama.cpp 推理程序安装：从本地 HTTP 服务下载假安装包，验证校验、解压、状态与预装目录。"""
+
+from __future__ import annotations
+
+import contextlib
+import functools
+import hashlib
+import io
+import threading
+import zipfile
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from audioer_backend.llm.runtime import COMPLETE_MARKER, LLAMA_CPP_BUILD, SERVER_EXE, LlamaRuntime
+
+
+class _Quiet(SimpleHTTPRequestHandler):
+    def log_message(self, format, *args) -> None:  # noqa: A002 - 与基类签名一致
+        pass
+
+
+@contextlib.contextmanager
+def serve_zip(tmp_path, members: dict[str, bytes]):
+    """在 127.0.0.1 上提供一个由 members 组成的假安装包，产出 (url, sha256, size)。"""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, content in members.items():
+            zf.writestr(name, content)
+    data = buf.getvalue()
+    web = tmp_path / "web"
+    web.mkdir(exist_ok=True)
+    (web / "llama.zip").write_bytes(data)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_Quiet, directory=str(web)))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{httpd.server_address[1]}/llama.zip", hashlib.sha256(data).hexdigest(), len(data)
+    finally:
+        httpd.shutdown()
+
+
+@pytest.fixture(autouse=True)
+def _no_proxy(monkeypatch):
+    for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+
+
+@pytest.fixture
+def served_zip(tmp_path):
+    """含 llama-server.exe 的正常安装包。"""
+    with serve_zip(tmp_path, {SERVER_EXE: b"fake exe", "ggml.dll": b"fake dll"}) as served:
+        yield served
+
+
+def make_runtime(tmp_path, url, sha, size, **kw) -> tuple[LlamaRuntime, list[str]]:
+    seen: list[str] = []
+    rt = LlamaRuntime(
+        tmp_path / "runtimes",
+        lambda: seen.append(rt.info().status),
+        url=url,
+        sha256=sha,
+        size=size,
+        unavailable_reason=kw.pop("unavailable_reason", lambda: None),
+        **kw,
+    )
+    return rt, seen
+
+
+async def test_install_downloads_verifies_and_extracts(tmp_path, served_zip):
+    url, sha, size = served_zip
+    rt, seen = make_runtime(tmp_path, url, sha, size)
+    assert rt.info().status == "missing" and rt.executable() is None
+    await rt.install()
+    assert rt.info().status == "installing"
+    await rt._task  # type: ignore[misc]
+    assert rt.info().status == "installed"
+    exe = rt.executable()
+    assert exe is not None and exe.read_bytes() == b"fake exe"
+    assert (rt.install_dir / COMPLETE_MARKER).is_file()
+    assert not (rt.runtimes_dir / ".download").exists()  # 安装包已清理
+    assert seen[0] == "installing" and seen[-1] == "installed"
+    rt.remove()
+    assert rt.info().status == "missing"
+
+
+async def test_install_rejects_checksum_mismatch(tmp_path, served_zip):
+    url, _sha, size = served_zip
+    rt, _ = make_runtime(tmp_path, url, "0" * 64, size)
+    await rt.install()
+    await rt._task  # type: ignore[misc]
+    info = rt.info()
+    assert info.status == "error" and "校验失败" in (info.error or "")
+    assert rt.executable() is None
+
+
+async def test_unsupported_platform_and_bundled_dir(tmp_path):
+    rt, _ = make_runtime(tmp_path, "http://x", "0" * 64, 1, unavailable_reason=lambda: "仅支持 Windows")
+    assert rt.info().status == "unsupported"
+    with pytest.raises(RuntimeError, match="仅支持"):
+        await rt.install()
+
+    bundled = tmp_path / "bundled"
+    bundled.mkdir()
+    (bundled / SERVER_EXE).write_bytes(b"exe")
+    rt2, _ = make_runtime(tmp_path, "http://x", "0" * 64, 1, bundled_dir=bundled)
+    assert rt2.info().status == "installed" and rt2.info().bundled
+    assert rt2.executable() == bundled / SERVER_EXE
+
+
+async def test_install_rejects_path_traversal(tmp_path):
+    """与解压临时目录同名前缀的兄弟目录（字符串前缀判断会放过）也必须拒绝。"""
+    evil = f"../.extract-{LLAMA_CPP_BUILD}-evil/x.dll"
+    with serve_zip(tmp_path, {SERVER_EXE: b"exe", evil: b"bad"}) as (url, sha, size):
+        rt, _ = make_runtime(tmp_path, url, sha, size)
+        await rt.install()
+        await rt._task  # type: ignore[misc]
+    info = rt.info()
+    assert info.status == "error" and "非法路径" in (info.error or "")
+    assert not (rt.runtimes_dir / f".extract-{LLAMA_CPP_BUILD}-evil").exists()

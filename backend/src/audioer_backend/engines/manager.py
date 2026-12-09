@@ -66,6 +66,11 @@ def engine_unavailable_reason(engine: str) -> str | None:
         return None if importlib.util.find_spec("qwen_asr") else "未安装 Qwen3-ASR 依赖（uv sync --extra qwen）"
     if engine == "hf-transformers":
         return "暂未支持（kotoba-whisper v2.2 的说话人分离流程尚未接入）"
+    if engine == "llama.cpp":
+        # 翻译大模型由内置 llama-server 运行；推理程序是否已安装单独显示（/v1/llm），不影响模型下载
+        from ..llm.runtime import platform_unavailable_reason
+
+        return platform_unavailable_reason()
     return f"未知引擎：{engine}"
 
 
@@ -107,6 +112,7 @@ class EngineManager:
         entry = ALL_ENTRIES.get(model_id)
         return (
             entry is not None
+            and entry.kind == "asr"  # 翻译大模型不参与语音识别
             and engine_unavailable_reason(entry.engine) is None
             and self.store.is_installed(model_id)
         )

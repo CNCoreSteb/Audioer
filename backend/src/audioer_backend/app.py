@@ -3,7 +3,10 @@
 REST:
     GET    /v1/health
     GET    /v1/models                    POST /v1/models/{id}/download?source=   DELETE /v1/models/{id}
-    POST   /v1/models/{id}/cancel
+    POST   /v1/models/{id}/cancel        POST /v1/models/import-gguf（导入本地 GGUF 翻译模型）
+    GET    /v1/llm                       （内置推理服务：推理程序与服务进程状态）
+    POST   /v1/llm/runtime/install|cancel   DELETE /v1/llm/runtime
+    POST   /v1/llm/server/start|stop     PUT /v1/llm/server/config
     GET    /v1/tasks                     POST /v1/tasks   POST /v1/tasks/import
     POST   /v1/tasks/{id}/cancel|retry   DELETE /v1/tasks/{id}   PUT /v1/tasks/{id}/segments
     PATCH  /v1/tasks/{id}                （重命名）
@@ -18,6 +21,7 @@ WebSocket:
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -34,24 +38,30 @@ from .config import Settings
 from .engines.manager import EngineManager, NoModelError, engine_unavailable_reason, resolve_device
 from .events import EventHub
 from .live import LiveSession
+from .llm.server import LlmServerError
+from .llm.service import LlmService
 from .media import supported_formats
 from .models.store import ModelStore
 from .net import LocalOnlyMiddleware
 from .schemas import (
     CreateTasksRequest,
+    ImportGgufRequest,
     ImportLiveInput,
     ImportModelRequest,
     LiveClientMessage,
     LiveStart,
     ModelEvent,
+    ModelRemovedEvent,
     RetryTaskRequest,
     Segment,
     SecretsPayload,
+    StartLlmServerRequest,
     TranslateTaskRequest,
+    UpdateLlmConfigRequest,
     UpdateTaskRequest,
 )
 from .tasks import TRANSLATE_TIMEOUT, TaskBusyError, TaskManager
-from .translate import TranslationError, create_translator
+from .translate import BuiltinTranslator, TranslationError, create_translator
 
 log = logging.getLogger(__name__)
 
@@ -65,6 +75,7 @@ class AppState:
     store: ModelStore
     engines: EngineManager
     tasks: TaskManager
+    llm: LlmService
     secrets: dict[str, str] = field(default_factory=dict)
     # 实时会话使用的 VAD 工厂（测试时替换为假实现）
     vad_factory: Callable = None  # type: ignore[assignment]
@@ -72,37 +83,66 @@ class AppState:
     translator_factory: Callable = create_translator
 
 
-def build_state(settings: Settings, hub: EventHub | None = None, engine_loader=None, vad_factory=None, **task_kwargs) -> AppState:
+def build_state(
+    settings: Settings,
+    hub: EventHub | None = None,
+    engine_loader=None,
+    vad_factory=None,
+    llm_kwargs: dict | None = None,  # 测试注入：替代推理程序 / llama-server 命令
+    **task_kwargs,
+) -> AppState:
     hub = hub or EventHub()
     device = resolve_device(settings.device)
     engines_ref: dict[str, EngineManager] = {}
+
+    def before_delete(model_id: str) -> None:
+        # 翻译模型由删除接口经 LlamaServer.remove_model 先停止服务（需在事件循环中持锁），这里只管语音识别引擎
+        if "e" in engines_ref:
+            engines_ref["e"].unload(model_id)
 
     store = ModelStore(
         settings.models_dir,
         publish=lambda info: hub.publish(ModelEvent(model=info).dump()),
         engine_unavailable_reason=engine_unavailable_reason,
-        before_delete=lambda mid: engines_ref["e"].unload(mid) if "e" in engines_ref else None,
+        before_delete=before_delete,
+        publish_removed=lambda mid: hub.publish(ModelRemovedEvent(id=mid).dump()),
     )
     engines = EngineManager(store, device, settings.max_loaded_models, loader=engine_loader)
     engines_ref["e"] = engines
+    llm = LlmService(settings.data_dir, store.llm_model, hub.publish, **(llm_kwargs or {}))
     tasks = TaskManager(settings.tasks_file, engines, hub.publish, **task_kwargs)
     if vad_factory is None:
         from .vad import StreamingVad
 
         vad_factory = StreamingVad
-    return AppState(settings=settings, hub=hub, store=store, engines=engines, tasks=tasks, vad_factory=vad_factory)
+    return AppState(
+        settings=settings,
+        hub=hub,
+        store=store,
+        engines=engines,
+        tasks=tasks,
+        llm=llm,
+        vad_factory=vad_factory,
+        translator_factory=functools.partial(create_translator, llm=llm),
+    )
 
 
 def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozenset()) -> FastAPI:
     """extra_allowed_clients：除本机外额外放行的连接来源，仅测试使用。"""
+    background: set[asyncio.Task] = set()  # 接口发起的后台任务（保存强引用，防止被回收）
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         state.hub.bind(asyncio.get_running_loop())
         state.tasks.start()
+        # 开放给其他程序使用时，自动加载上次的翻译模型（后台进行，不阻塞启动）
+        autostart = asyncio.create_task(state.llm.server.autostart())
         log.info("Audioer 后端已启动：设备 %s，数据目录 %s", state.engines.device, state.settings.data_dir)
         yield
+        autostart.cancel()
         await state.tasks.stop()
         await state.store.shutdown()
+        await state.llm.shutdown()
         state.engines.unload_all()
 
     app = FastAPI(title="Audioer Backend", version=__version__, lifespan=lifespan)
@@ -143,7 +183,8 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
             pass
         info["loadedModels"] = state.engines.loaded_ids()
         info["engines"] = {
-            e: engine_unavailable_reason(e) or "ok" for e in ("faster-whisper", "qwen3-asr", "hf-transformers")
+            e: engine_unavailable_reason(e) or "ok"
+            for e in ("faster-whisper", "qwen3-asr", "hf-transformers", "llama.cpp")
         }
         return info
 
@@ -167,6 +208,18 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
         except KeyError:
             raise HTTPException(404, "未知模型")
         except (RuntimeError, ValueError) as exc:
+            raise HTTPException(400, str(exc))
+        # 下载翻译模型时一并安装推理程序（一条龙：下载完即可使用）
+        entry = state.store.entry(model_id)
+        if entry is not None and entry.kind == "llm" and state.llm.runtime.info().status in ("missing", "error"):
+            await state.llm.runtime.install()
+
+    @app.post("/v1/models/import-gguf")
+    def import_gguf(body: ImportGgufRequest) -> dict:
+        """导入本地 GGUF 文件作为翻译模型（原地引用，不复制），按文件名与元数据识别翻译档案。"""
+        try:
+            return state.store.import_gguf(body.path).dump()
+        except ValueError as exc:
             raise HTTPException(400, str(exc))
 
     @app.get("/v1/models/{model_id}/manual")
@@ -202,11 +255,66 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
         await state.store.cancel(model_id)
 
     @app.delete("/v1/models/{model_id}", status_code=204)
-    def delete_model(model_id: str) -> None:
+    async def delete_model(model_id: str) -> None:
+        entry = state.store.entry(model_id)
+        if entry is None:
+            raise HTTPException(404, "未知模型")
         try:
-            state.store.delete(model_id)
+            if entry.kind == "llm":
+                # 翻译模型：持服务锁停止正在运行的该模型后再删除，防止删除期间被翻译请求重新加载
+                await state.llm.server.remove_model(model_id, lambda: state.store.delete(model_id))
+            else:
+                await asyncio.to_thread(state.store.delete, model_id)
         except KeyError:
             raise HTTPException(404, "未知模型")
+
+    # ------------------------------------------------------------ 内置推理服务
+
+    @app.get("/v1/llm")
+    def llm_state() -> dict:
+        return state.llm.state().dump()
+
+    @app.post("/v1/llm/runtime/install", status_code=202)
+    async def install_runtime() -> None:
+        """下载并安装 llama.cpp 推理程序（后台进行，进度经 /v1/events 的 llm 事件推送）。"""
+        try:
+            await state.llm.runtime.install()
+        except RuntimeError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.post("/v1/llm/runtime/cancel", status_code=204)
+    async def cancel_runtime_install() -> None:
+        await state.llm.runtime.cancel()
+
+    @app.delete("/v1/llm/runtime", status_code=204)
+    async def remove_runtime() -> None:
+        try:
+            await state.llm.remove_runtime()
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc))
+
+    @app.post("/v1/llm/server/start", status_code=202)
+    async def start_llm_server(body: StartLlmServerRequest) -> None:
+        """以指定模型启动内置服务（加载在后台进行，状态经 llm 事件推送）。"""
+        try:
+            state.llm.server.check(body.model_id)
+        except LlmServerError as exc:
+            raise HTTPException(400, str(exc))
+        task = asyncio.create_task(state.llm.server.start(body.model_id))
+        # 事件循环只弱引用任务：保存引用直到完成。启动失败的原因已体现在服务状态中，这里只取走异常避免警告
+        background.add(task)
+        task.add_done_callback(background.discard)
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+
+    @app.post("/v1/llm/server/stop", status_code=204)
+    async def stop_llm_server() -> None:
+        await state.llm.server.stop()
+
+    @app.put("/v1/llm/server/config")
+    async def update_llm_config(body: UpdateLlmConfigRequest) -> dict:
+        """修改内置服务设置；运行中会用新设置重启。"""
+        await state.llm.server.update_config(body.idle_seconds, body.expose, body.port)
+        return state.llm.state().dump()
 
     # ------------------------------------------------------------ 文件任务
 
@@ -311,6 +419,7 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
                 await ws.send_json(msg)
 
         session: LiveSession | None = None
+        warmup: asyncio.Task | None = None  # 内置翻译模型的预加载
         try:
             try:
                 first = _live_message.validate_python(await ws.receive_json())
@@ -326,10 +435,15 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
             translator = None
             if cfg.translation.enabled:
                 try:
-                    translator = create_translator(cfg.translator or _default_translator(cfg), state.secrets)
+                    translator = create_translator(
+                        cfg.translator or _default_translator(cfg), state.secrets, llm=state.llm
+                    )
                 except TranslationError as exc:
                     # 翻译配置有误不阻止转写，只提示
                     await send({"type": "error", "message": f"翻译未启用：{exc}"})
+                if isinstance(translator, BuiltinTranslator):
+                    # 会话一开始就加载翻译模型，第一句话说完时模型已就绪
+                    warmup = asyncio.create_task(translator.warmup())
 
             session = LiveSession(cfg, state.engines, send, vad=state.vad_factory(), translator=translator)
             if not await session.start():
@@ -356,6 +470,8 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
         finally:
             if session is not None:
                 await session.abort()
+            if warmup is not None and not warmup.done():
+                warmup.cancel()
 
     return app
 
