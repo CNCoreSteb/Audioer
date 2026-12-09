@@ -65,7 +65,7 @@ Audioer：本地语音转文字桌面工具，主打中 / 英 / 日三语。
 - **核心功能**：实时转写 + 实时翻译（系统声音 WASAPI loopback / 麦克风，主窗口实时面板 + 置顶悬浮字幕）
 - **次要功能**：文件转写与字幕编辑（类似 Buzz）、导出 SRT / 双语 SRT / VTT / TXT / JSON
 - **目标引擎**：Qwen3-ASR（1.7B / 0.6B，配 Qwen3-ForcedAligner 出时间戳）、Whisper（faster-whisper）、kotoba-whisper
-- **翻译**：本地 LLM（任意 OpenAI 兼容服务，默认 Ollama）或云端 API（OpenAI 兼容 / DeepL），设置中可切换
+- **翻译**：内置模型（后端托管 llama.cpp 的 llama-server，精选 Index-Translate 9B / 2B，可导入本地 GGUF；新安装默认）、本地服务（任意 OpenAI 兼容服务，如 Ollama）或云端 API（OpenAI 兼容 / DeepL），设置中可切换
 - **开发机**：Windows 10 + RTX 4090 24GB；全局 Python 为 3.14，后端需用 uv 固定 3.12（多数 ASR 依赖尚无 3.14 wheel）
 
 ```
@@ -93,6 +93,7 @@ node scripts/smoke.mjs <媒体目录> <截图目录>   # 先 pnpm build；驱动
 - `scripts/smoke.mjs` 以 `AUDIOER_DEMO=1` 运行（不启动后端），覆盖实时、文件转写、编辑，以及任务操作（重命名、翻译与编辑译文、改设置重新转写、侧边栏拖动调宽、删除确认 / 今日不再提示 / 批量删除确认）
 - 启动真实后端的测试用 `makeTestProfile({ port })` 换一个端口：用户自己的后端可能正在 8765 上运行，应用会直接复用它而读到用户的任务
 - `scripts/smoke-backend.mjs <语音目录> <工作目录> [翻译地址] [翻译模型]`：由应用托管真实后端的端到端检查，覆盖自动启动、多线程下载、转写、实时翻译、手动导入、数据目录切换、退出结束后端（需 8765 端口空闲；会下载 Whisper turbo，结束时删除）
+- `scripts/smoke-llm.mjs <gguf 文件> <工作目录> [--llama-zip <zip> | --llama-dir <目录>]`：内置翻译模型的端到端检查（真实后端，端口 8771，数据目录结束时删除）：安装推理程序（`--llama-zip` 在本机提供官方安装包，免从 GitHub 下载；`--llama-dir` 模拟离线包预装）、导入 GGUF、加载、翻译任务与术语表、开放接口与 Key、移除模型、退出后无残留 llama-server
 - pnpm 12 默认拦截依赖的构建脚本，允许列表在 `app/pnpm-workspace.yaml` 的 `allowBuilds`（electron 需要下载二进制）
 
 打包（在 `app/` 下，详见根目录 README“打包”一节）：
@@ -107,6 +108,7 @@ pnpm icons               # 由 resources/icon.svg 与 icon-small.svg 重新生�
 - 应用图标：`resources/icon.svg`（40 px 及以上）与 `resources/icon-small.svg`（32 px 及以下，按 32 像素网格对齐、坐标取偶数，16 px 下也落在整像素上）是源文件，改图形时两份同步修改；`icon.ico` 为生成产物（提交到仓库），供 exe / 安装程序（`electron-builder.yml` 的 `win.icon`）与开发时的窗口图标使用；标题栏直接引用 `icon.svg`
 - 打包版用附带的 Python（`resources/python`）以 `python -m audioer_backend` 启动后端，依赖目录经 PYTHONPATH 指定（`src/main/runtime.ts`）；运行环境缺失时进入 setup 状态显示安装向导
 - 运行环境安装逻辑只有一份（`RuntimeInstaller`）：首次运行与离线包构建（`Audioer.exe --install-runtime=<目录>`）共用
+- llama.cpp 推理程序的安装逻辑也只有一份（后端 `llm/runtime.py`）：应用内安装与离线包预装（打包好的 Python 执行 `-m audioer_backend.llm install <exe 旁的 llama.cpp/>`）共用；主进程发现 `llama.cpp/llama-server.exe` 时经 `AUDIOER_LLAMA_CPP_DIR` 告知后端（显示为预装、不可卸载）
 - 依赖变更后需重新 `uv lock`；打包时由 `uv export` 生成带哈希的 requirements，清单哈希变化会让已安装的运行环境失效并提示重装
 
 后端（在 `backend/` 下，一律经 uv）：
@@ -139,6 +141,7 @@ uv run python scripts/e2e_real.py <语音目录> [--translator-url ...]   # 真�
   - `src/preload/`：唯一的桥 `window.audioer`，类型在 `bridge.d.ts`；渲染进程保持 `sandbox + contextIsolation`，不开 `nodeIntegration`
   - `src/renderer/`：React 19 + Tailwind 4 + shadcn/ui（`components/ui/` 由 shadcn CLI 生成）+ zustand（`store/`）
 - **悬浮字幕窗**与主窗口是同一个 bundle，路由 `#/overlay`；状态由主窗口经主进程中转推送（`use-overlay-sync.ts`），两窗口共享 localStorage，设置变更靠 `storage` 事件同步
+- **内置翻译模型**：后端 `llm/`（`runtime.py` 固定版本的 llama.cpp 下载校验，升级时同时改版本号、SHA-256 与大小；`server.py` 托管 llama-server，同一时间只运行一个模型，启停 / 切换 / 删除都在一把 asyncio 锁内，结束进程放到线程池；`process.py` 作业对象保证后端崩溃时子进程随之结束）。llama-server 只监听 127.0.0.1 并强制 API Key，“允许其他程序使用”也只是固定端口与 Key，不得改为监听非回环地址。翻译档案在 `translate/profiles.py`（新增精选模型时在 `models/catalog.py` 的 `LLM_CATALOG` 绑定档案，前端 `lib/models.ts` 的目录同步加上）。前端状态在 `store/llm.ts`，由 `/v1/events` 的 `llm` 事件更新；导入的模型被移除时推送 `model-removed`。转写相关的模型选择要用 `useAsrModels()` / `isAsr` 排除翻译模型
 - **API Key** 用 `safeStorage`（Windows DPAPI）加密存于 userData，渲染进程只能写入 / 删除 / 查询是否存在，不能读回明文；主进程经 `secrets:push-to-backend` 把明文直接 PUT 到本机后端 `/v1/secrets`（只允许回环地址），后端只存内存
 
 ## 约定

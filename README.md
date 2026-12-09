@@ -1,6 +1,7 @@
 # Audioer
 
 本地语音转文字桌面工具，主打中 / 英 / 日三语：**实时转写 + 实时翻译**（系统声音 / 麦克风，悬浮字幕），以及文件转写与字幕编辑。计划支持 Qwen3-ASR、Whisper（faster-whisper）、kotoba-whisper。
+翻译可用内置模型（应用自带 llama.cpp 运行环境，模型下载与管理一站完成，精选 Index-Translate 9B / 2B，也可导入本地 GGUF），或接入 Ollama / LM Studio 等本地服务、云端 API。
 
 ```
 app/       Electron + React 桌面前端
@@ -19,16 +20,24 @@ pnpm typecheck
 pnpm build
 pnpm test:e2e <媒体目录> <截图目录>   # 构建后以演示模式驱动 Electron 走一遍界面流程并截图
 node scripts/smoke-backend.mjs <语音目录> <工作目录> [翻译地址] [翻译模型]   # 托管真实后端的端到端检查
+node scripts/smoke-llm.mjs <gguf 文件> <工作目录> [--llama-zip <zip> | --llama-dir <目录>]   # 内置翻译模型的端到端检查（真实后端）
 ```
 
 桌面应用启动时会自动用 uv 拉起后端（需已安装 [uv](https://docs.astral.sh/uv/)，首次启动会同步依赖），启动页等后端就绪后再进入主界面，退出时一并结束；若 8765 端口上已有手动启动的后端则直接复用。数据（模型、任务、录音）默认存放在运行目录下的 `data/`，可在“设置 → 后端”中更改。
+
+### 内置翻译模型
+
+- “模型 → 翻译模型”中下载精选模型（显存 ≥ 12 GB 推荐 9B，约 5.5 GB 显存；否则推荐 2B，约 1.7 GB），首次下载时自动安装 llama.cpp 推理程序（官方 Windows CUDA 构建，约 360 MB，校验 SHA-256）；也可导入本地 GGUF（只登记路径，移除不删文件）
+- 推理服务由后端托管、按需加载：只监听本机并使用随机 API Key，空闲一段时间后释放显存（设置中可调），后端退出或崩溃时一并结束
+- 精选模型自动套用专用的“翻译档案”（Index-Translate 官方提示词格式、温度 0）；外部服务按模型名识别，也可在设置中手动指定
+- 设置中可维护术语表（每行“原文 = 译文”，只发送当前句子中出现的术语），并可“允许其他程序使用”：以固定端口与 Key 提供 OpenAI 兼容接口
 
 ## 打包（Windows）
 
 ```bash
 cd app
 pnpm dist            # 便携 zip + 安装程序（首次运行时在线安装运行环境）
-pnpm dist:offline    # 另外生成离线完整包（预装运行环境，约 5 GB；--mirror=auto|official|china，默认测速选择）
+pnpm dist:offline    # 另外生成离线完整包（预装运行环境与 llama.cpp 推理程序，约 5.4 GB；--mirror=auto|official|china，默认测速选择）
 node scripts/smoke-package.mjs <zip> <工作目录> <语音目录> [--measure-only]   # 解压并验证打包产物
 ```
 
@@ -38,7 +47,7 @@ node scripts/smoke-package.mjs <zip> <工作目录> <语音目录> [--measure-on
 |---|---|
 | `Audioer-<版本>-win-x64-portable.zip`（约 190 MB） | 便携版，解压即用；数据默认在解压目录的 `data/` |
 | `Audioer-<版本>-win-x64-setup.exe`（约 140 MB） | 安装版（按用户安装，无需管理员）；数据默认在 `%LOCALAPPDATA%\Audioer\data`，卸载 / 升级不会删除 |
-| `Audioer-<版本>-win-x64-offline.zip`（约 5 GB） | 离线完整包，运行环境已预装在 `runtime/`，无需联网 |
+| `Audioer-<版本>-win-x64-offline.zip`（约 5.4 GB） | 离线完整包，运行环境与 llama.cpp 推理程序已预装在 `runtime/`、`llama.cpp/`，无需联网（翻译模型仍需下载或导入） |
 
 安装包附带独立 Python 3.12、uv 与后端源码，依赖清单由 `backend/uv.lock` 导出（带哈希校验）。
 在线版首次运行时显示安装向导：自动测速官方源（PyPI + PyTorch）与国内镜像（清华 + 阿里云）并推荐更快的一个，
@@ -63,7 +72,7 @@ node scripts/smoke-package.mjs <zip> <工作目录> <语音目录> [--measure-on
 | `src/renderer/src/lib/audio/` | 采集：麦克风 + 系统声音混音，AudioWorklet 输出 100ms PCM16 块，MediaRecorder 同时录音 |
 | `src/renderer/src/lib/segments.ts` | 片段拆分 / 合并 / 调时 / 查找替换（纯函数，有测试） |
 | `src/renderer/src/lib/subtitle.ts` | SRT / VTT / TXT / JSON 导出，中日文按字宽折行 |
-| `src/renderer/src/features/` | 界面：启动页（`launch/`）、实时（`live/`）、悬浮字幕（`overlay/`，同一 bundle 的 `#/overlay`）、任务队列（每个任务可单独重命名、改设置重新转写、翻译）、编辑器（原文与译文都可逐句编辑）、模型、设置 |
+| `src/renderer/src/features/` | 界面：启动页（`launch/`）、实时（`live/`）、悬浮字幕（`overlay/`，同一 bundle 的 `#/overlay`）、任务队列（每个任务可单独重命名、改设置重新转写、翻译）、编辑器（原文与译文都可逐句编辑）、模型（语音识别 / 翻译模型分组，推理程序卡片与导入 GGUF 在 `models/llm-parts.tsx`）、设置（翻译引擎 / 档案 / 术语表，内置推理服务在 `settings/LlmSettings.tsx`） |
 
 ### 快捷键
 

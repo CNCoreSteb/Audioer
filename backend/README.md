@@ -30,7 +30,7 @@ uv run python scripts/e2e_real.py <语音目录> [--translator-url URL --transla
 | `engines/` | `faster_whisper_engine.py`（Whisper / kotoba）、`qwen_engine.py`（Qwen3-ASR + 对齐器）、`manager.py`（加载 / LRU 卸载 / GPU 优先级锁：实时优先于文件任务） |
 | `models/` | `catalog.py` 模型目录（语音识别 `CATALOG` + 精选翻译大模型 `LLM_CATALOG`，后者只下载指定的 GGUF 文件并绑定翻译档案）与必需文件规则；`store.py` 安装 / 下载 / 手动校验与导入，以及导入本地 GGUF（`gguf-` 开头的 id，原地引用，按文件名与元数据识别名称、量化方式、翻译档案）；`downloader.py` 多线程分段下载（每段独立文件、断点续传、签名地址过期自动刷新、小文件免探测并行下载） |
 | `translate/` | `__init__.py` 翻译器：内置 llama-server（`BuiltinTranslator`，按需启动 / 切换模型）、外部 OpenAI 兼容接口（Ollama / LM Studio / vLLM / 云端）与 DeepL；`profiles.py` 翻译档案（`generic` 同声传译风格 system 提示词；`index-translate` 按官方模板的中文 user 指令、温度 0、关闭思考），外部服务按模型名自动识别，术语只带原文中出现的 |
-| `llm/` | 内置推理服务：`runtime.py` 下载并校验固定版本的 llama.cpp Windows CUDA 构建（复用 torch 自带的 CUDA 运行库，不另下 cudart 包）；`server.py` 托管 llama-server 进程（只监听 127.0.0.1 + API Key，空闲休眠释放显存，可开放给其他程序：固定端口与 Key）；`process.py` 作业对象保证后端崩溃时子进程随之结束；`gguf.py` GGUF 元数据读取；`service.py` 组合并推送 `llm` 事件 |
+| `llm/` | 内置推理服务：`runtime.py` 下载并校验固定版本的 llama.cpp Windows CUDA 构建（复用 torch 自带的 CUDA 运行库，不另下 cudart 包）；`server.py` 托管 llama-server 进程（只监听 127.0.0.1 + API Key，空闲休眠释放显存，可开放给其他程序：固定端口与 Key）；`process.py` 作业对象保证后端崩溃时子进程随之结束；`gguf.py` GGUF 元数据读取；`service.py` 组合并推送 `llm` 事件；`python -m audioer_backend.llm install <目录>` 把推理程序装到指定目录（离线完整包预装用，与应用内安装同一套逻辑） |
 | `chunking.py` | 推理块合并、断句、时间戳对齐（保证逐字 `words` 拼接后与原句完全一致） |
 | `media/` | 音视频格式兼容层：`MediaHandler`（声明 name / priority / formats，实现 decode）+ 注册表（按优先级挑选，失败自动换下一个，支持取消）；默认 `PyAVHandler`（FFmpeg，兜底处理任意文件）。挂载新格式：实现 handler 后 `register_handler(...)`，其声明的格式经 `GET /v1/media/formats` 告知前端 |
 | `audio.py` / `vad.py` | 内部音频格式（16 kHz 单声道 float32）与 PCM 工具；Silero VAD（离线 + 流式） |
