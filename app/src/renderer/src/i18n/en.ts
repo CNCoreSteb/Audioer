@@ -94,6 +94,7 @@ const en: Messages = {
     waveformUnavailable: 'Waveform preview unavailable',
     noMedia: 'Cannot play this file (missing or unsupported format)',
     formatNotPlayable: 'The .{{ext}} format cannot be played in the app. Transcription, editing and export still work',
+    noMediaFile: 'No media file (the live session was not recorded). Editing and export still work',
     audioOnly: 'Audio file',
     empty: 'No speech detected'
   },

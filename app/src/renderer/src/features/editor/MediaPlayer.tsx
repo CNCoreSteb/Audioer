@@ -46,7 +46,12 @@ export function MediaPlayer({ task, url }: { task: Task; url: string | null }): 
       {(error || !url) && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-center text-sm text-white/80">
           <AlertTriangle className="size-6 text-amber-400" />
-          {canPlayInApp(task.filePath) ? t('editor.noMedia') : t('editor.formatNotPlayable', { ext: extensionOf(task.filePath) })}
+          {/* 没有媒体文件（实时会话未录音）时不是“格式不支持”，单独说明 */}
+          {!task.filePath
+            ? t('editor.noMediaFile')
+            : canPlayInApp(task.filePath)
+              ? t('editor.noMedia')
+              : t('editor.formatNotPlayable', { ext: extensionOf(task.filePath) })}
         </div>
       )}
     </div>

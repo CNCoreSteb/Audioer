@@ -198,9 +198,11 @@ export function Waveform({ task, url, zoom, editable }: Props): React.JSX.Elemen
       )}
       {state === 'placeholder' && ready && (
         <div className="text-muted-foreground bg-sidebar/90 pointer-events-none absolute right-2 bottom-5 rounded px-1.5 text-[11px]">
-          {canPlayInApp(task.filePath)
-            ? t('editor.waveformUnavailable')
-            : t('editor.formatNotPlayable', { ext: extensionOf(task.filePath) })}
+          {!task.filePath
+            ? t('editor.noMediaFile')
+            : canPlayInApp(task.filePath)
+              ? t('editor.waveformUnavailable')
+              : t('editor.formatNotPlayable', { ext: extensionOf(task.filePath) })}
         </div>
       )}
     </div>

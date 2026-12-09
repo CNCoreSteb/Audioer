@@ -91,6 +91,7 @@ const zhCN = {
     waveformUnavailable: '无法生成波形预览',
     noMedia: '无法播放此文件（找不到文件或格式不受支持）',
     formatNotPlayable: '.{{ext}} 格式不能在应用内播放，转写、编辑与导出不受影响',
+    noMediaFile: '没有媒体文件（实时转写时未录音），编辑与导出不受影响',
     audioOnly: '音频文件',
     empty: '没有识别到语音'
   },
