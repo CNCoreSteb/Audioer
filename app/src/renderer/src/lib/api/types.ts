@@ -1,4 +1,4 @@
-import type { ApiEvent, ModelInfo, Segment, Task, TranscriptionOptions } from '@shared/types'
+import type { ApiEvent, LlmServerConfig, LlmState, ModelInfo, Segment, Task, TranscriptionOptions } from '@shared/types'
 import type { MediaKind } from '@shared/media'
 import type { LiveConfig, LiveEvent, LiveSegment, TargetLanguage, TranslatorConfig } from '@shared/realtime'
 
@@ -90,6 +90,21 @@ export interface AudioerApi {
   verifyModel(modelId: string): Promise<ModelInfo>
   /** 登记用户自己的模型目录（不复制文件）；entryId 可以是模型或其辅助模型 */
   importModel(modelId: string, entryId: string, path: string): Promise<ModelInfo>
+
+  // ---------- 内置推理服务（翻译大模型） ----------
+
+  /** 导入本地 GGUF 翻译模型（原地引用，不复制）；不是 GGUF 或无法读取时抛出原因 */
+  importGguf(path: string): Promise<ModelInfo>
+  getLlmState(): Promise<LlmState>
+  /** 安装 llama.cpp 推理程序（后台进行，进度经 subscribe 的 llm 事件推送） */
+  installLlmRuntime(): Promise<void>
+  cancelLlmRuntime(): Promise<void>
+  removeLlmRuntime(): Promise<void>
+  /** 以指定模型启动内置服务（加载在后台进行）；模型或推理程序不可用时立即抛出原因 */
+  startLlmServer(modelId: string): Promise<void>
+  stopLlmServer(): Promise<void>
+  /** 修改服务设置；运行中会用新设置重启 */
+  updateLlmConfig(patch: Partial<LlmServerConfig>): Promise<LlmState>
 
   /** 释放资源（切换后端时调用） */
   dispose?(): void

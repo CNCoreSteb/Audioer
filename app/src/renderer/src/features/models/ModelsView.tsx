@@ -1,32 +1,52 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertCircle, Check, Download, FolderInput, HardDrive, MemoryStick, Trash2, X } from 'lucide-react'
+import { AlertCircle, Check, Download, FileInput, FolderInput, HardDrive, MemoryStick, Sparkles, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import type { LanguageCode, ModelInfo } from '@shared/types'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
-import { api } from '@/lib/api'
+import { api, currentApi, HttpApi } from '@/lib/api'
 import { formatSize } from '@/lib/format'
+import { isAsr, isLlm, recommendedTranslationModelId, resolveBuiltinModel } from '@/lib/models'
+import { isElectron } from '@/lib/platform'
 import { cn } from '@/lib/utils'
+import { useBackend } from '@/store/backend'
 import { useModels } from '@/store/models'
+import { useSettings } from '@/store/settings'
+import { useUi, type ModelsTab } from '@/store/ui'
 import { ManualDownloadDialog } from './ManualDownloadDialog'
+import { RuntimeCard, runAction as run } from './llm-parts'
 
 type Filter = 'all' | Exclude<LanguageCode, 'auto'>
 
 const ENGINE_LABEL: Record<ModelInfo['engine'], string> = {
   'faster-whisper': 'faster-whisper',
   'qwen3-asr': 'Qwen3-ASR',
-  'hf-transformers': 'Transformers'
+  'hf-transformers': 'Transformers',
+  'llama.cpp': 'llama.cpp'
+}
+
+/** 显卡总显存（MB），用于推荐翻译模型；未连接真实后端或没有 GPU 信息时为 undefined */
+function useGpuVram(): number | undefined {
+  const apiVersion = useBackend((s) => s.apiVersion)
+  return useMemo(() => {
+    void apiVersion // 后端切换后重新读取
+    const impl = currentApi()
+    return impl instanceof HttpApi ? impl.health.gpu?.vramTotalMB : undefined
+  }, [apiVersion])
 }
 
 export function ModelsView(): React.JSX.Element {
   const { t } = useTranslation()
   const models = useModels((s) => s.models)
+  const tab = useUi((s) => s.modelsTab)
+  const setTab = useUi((s) => s.setModelsTab)
   const [filter, setFilter] = useState<Filter>('all')
   const [manual, setManual] = useState<ModelInfo | null>(null)
   const installed = models.filter((m) => m.status === 'installed')
-  const shown = filter === 'all' ? models : models.filter((m) => m.languages.includes(filter))
+  const asr = models.filter(isAsr)
+  const shown = filter === 'all' ? asr : asr.filter((m) => m.languages.includes(filter))
 
   return (
     <div className="min-w-0 flex-1 overflow-y-auto">
@@ -45,26 +65,48 @@ export function ModelsView(): React.JSX.Element {
           </div>
         </div>
 
-        <div className="bg-muted mt-6 inline-flex rounded-lg p-0.5">
-          {(['all', 'zh', 'en', 'ja'] as Filter[]).map((f) => (
+        {/* 分组：语音识别 / 翻译模型 */}
+        <div className="mt-6 flex gap-5 border-b">
+          {(['asr', 'llm'] as ModelsTab[]).map((k) => (
             <button
-              key={f}
-              onClick={() => setFilter(f)}
+              key={k}
+              onClick={() => setTab(k)}
               className={cn(
-                'rounded-md px-3 py-1 text-xs font-medium transition-colors',
-                filter === f ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                '-mb-px border-b-2 px-0.5 pb-2 text-sm font-medium transition-colors',
+                tab === k ? 'border-primary text-foreground' : 'text-muted-foreground hover:text-foreground border-transparent'
               )}
             >
-              {f === 'all' ? t('models.filterAll') : t(`lang.${f}`)}
+              {t(k === 'asr' ? 'models.tabAsr' : 'models.tabLlm')}
             </button>
           ))}
         </div>
 
-        <div className="mt-4 grid gap-3 md:grid-cols-2">
-          {shown.map((m) => (
-            <ModelCard key={m.id} model={m} onManual={() => setManual(m)} />
-          ))}
-        </div>
+        {tab === 'asr' ? (
+          <>
+            <div className="bg-muted mt-4 inline-flex rounded-lg p-0.5">
+              {(['all', 'zh', 'en', 'ja'] as Filter[]).map((f) => (
+                <button
+                  key={f}
+                  onClick={() => setFilter(f)}
+                  className={cn(
+                    'rounded-md px-3 py-1 text-xs font-medium transition-colors',
+                    filter === f ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  {f === 'all' ? t('models.filterAll') : t(`lang.${f}`)}
+                </button>
+              ))}
+            </div>
+
+            <div className="mt-4 grid gap-3 md:grid-cols-2">
+              {shown.map((m) => (
+                <ModelCard key={m.id} model={m} onManual={() => setManual(m)} />
+              ))}
+            </div>
+          </>
+        ) : (
+          <TranslationModels models={models.filter(isLlm)} onManual={setManual} />
+        )}
       </div>
       <ManualDownloadDialog model={manual} onClose={() => setManual(null)} />
     </div>
@@ -104,10 +146,71 @@ function Dots({ value }: { value: number }): React.JSX.Element {
   )
 }
 
-function ModelCard({ model: m, onManual }: { model: ModelInfo; onManual: () => void }): React.JSX.Element {
+/** 翻译模型分组：推理程序卡片、导入 GGUF、精选与导入的模型。 */
+function TranslationModels(props: { models: ModelInfo[]; onManual: (m: ModelInfo) => void }): React.JSX.Element {
+  const { t } = useTranslation()
+  const vram = useGpuVram()
+  const recommended = recommendedTranslationModelId(vram)
+
+  const importGguf = async (): Promise<void> => {
+    const path = await window.audioer?.openGgufFile(t('models.importGgufTitle'))
+    if (!path) return
+    await run(async () => {
+      const model = await api.importGguf(path)
+      useModels.getState().upsert(model)
+      toast.success(t('models.importedToast', { name: model.name }))
+    })
+  }
+
+  return (
+    <>
+      <div className="mt-4 flex flex-wrap items-start justify-between gap-3">
+        <p className="text-muted-foreground max-w-2xl text-xs">{t('models.llmHint')}</p>
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-7 gap-1.5 text-xs"
+          disabled={!isElectron}
+          title={isElectron ? undefined : t('models.importDesktopOnly')}
+          onClick={() => void importGguf()}
+        >
+          <FileInput className="size-3.5" />
+          {t('models.importGguf')}
+        </Button>
+      </div>
+      <div className="mt-4 grid gap-3 md:grid-cols-2">
+        <div className="md:col-span-2">
+          <RuntimeCard />
+        </div>
+        {props.models.map((m) => (
+          <ModelCard key={m.id} model={m} onManual={() => props.onManual(m)} recommended={m.id === recommended} />
+        ))}
+      </div>
+    </>
+  )
+}
+
+function ModelCard({
+  model: m,
+  onManual,
+  recommended = false
+}: {
+  model: ModelInfo
+  onManual: () => void
+  /** 翻译模型：按显存推荐 */
+  recommended?: boolean
+}): React.JSX.Element {
   const { t } = useTranslation()
   const percent = Math.round((m.downloadProgress ?? 0) * 100)
   const speed = useDownloadSpeed(m)
+  const llm = isLlm(m)
+  const translation = useSettings((s) => s.translation)
+  const models = useModels((s) => s.models)
+  const isCurrent = llm && translation.engine === 'builtin' && resolveBuiltinModel(models, translation.builtin.modelId)?.id === m.id
+  const useForTranslation = (): void => {
+    const s = useSettings.getState()
+    s.setTranslation({ engine: 'builtin', builtin: { modelId: m.id } })
+  }
 
   return (
     <div
@@ -120,14 +223,29 @@ function ModelCard({ model: m, onManual }: { model: ModelInfo; onManual: () => v
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="font-semibold">{m.name}</h3>
+            {m.quant && <span className="text-muted-foreground font-mono text-[11px]">{m.quant}</span>}
             {m.recommendedFor.map((l) => (
               <Badge key={l} className="bg-primary/10 text-primary h-5 border-0 px-1.5 text-[11px]">
                 {t('models.recommended', { lang: t(`lang.${l}`) })}
               </Badge>
             ))}
+            {recommended && (
+              <Badge className="bg-primary/10 text-primary h-5 border-0 px-1.5 text-[11px]">{t('models.recommendedVram')}</Badge>
+            )}
+            {m.profile === 'index-translate' && (
+              <Badge
+                className="h-5 gap-0.5 border-0 bg-amber-500/10 px-1.5 text-[11px] text-amber-600 dark:text-amber-400"
+                title={t('models.profileBadgeHint')}
+              >
+                <Sparkles className="size-3" />
+                {t('models.profileBadge')}
+              </Badge>
+            )}
+            {m.imported && <Badge variant="outline" className="h-5 px-1.5 text-[11px]">{t('models.importedBadge')}</Badge>}
           </div>
-          <div className="text-muted-foreground mt-0.5 truncate font-mono text-[11px]" title={m.repo}>
-            {m.repo}
+          {/* 导入的模型显示文件路径，其余显示仓库 */}
+          <div className="text-muted-foreground mt-0.5 truncate font-mono text-[11px]" title={m.filePath ?? m.repo}>
+            {m.filePath ?? m.repo}
           </div>
         </div>
         <div className="flex gap-1">
@@ -162,17 +280,23 @@ function ModelCard({ model: m, onManual }: { model: ModelInfo; onManual: () => v
           <>
             <span className="text-success flex items-center gap-1 text-xs font-medium">
               <Check className="size-3.5" />
-              {t('models.installed')}
+              {t(isCurrent ? 'models.currentTranslation' : 'models.installed')}
             </span>
+            {llm && !isCurrent && !m.unavailableReason && (
+              <Button variant="outline" size="sm" className="h-7 text-xs" onClick={useForTranslation}>
+                {t('models.useForTranslation')}
+              </Button>
+            )}
             <div className="flex-1" />
             <Button
               variant="ghost"
               size="sm"
               className="text-muted-foreground hover:text-destructive h-7 gap-1 text-xs"
+              title={m.imported ? t('models.removeHint') : undefined}
               onClick={() => void run(() => api.deleteModel(m.id))}
             >
               <Trash2 className="size-3.5" />
-              {t('models.delete')}
+              {t(m.imported ? 'models.remove' : 'models.delete')}
             </Button>
           </>
         )}
@@ -221,15 +345,6 @@ function ModelCard({ model: m, onManual }: { model: ModelInfo; onManual: () => v
       )}
     </div>
   )
-}
-
-/** 执行接口调用，失败时弹出错误提示（例如下载源不受支持、后端未连接）。 */
-async function run(fn: () => Promise<void>): Promise<void> {
-  try {
-    await fn()
-  } catch (err) {
-    toast.error(err instanceof Error ? err.message : String(err))
-  }
 }
 
 function Stat(props: { label: string; value: string; icon?: React.ReactNode }): React.JSX.Element {

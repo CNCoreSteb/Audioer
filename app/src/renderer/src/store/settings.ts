@@ -1,7 +1,14 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import type { TranscriptionOptions } from '@shared/types'
-import type { LiveConfig, LiveSource, OverlayPrefs, TargetLanguage, TranslationEngine } from '@shared/realtime'
+import type {
+  LiveConfig,
+  LiveSource,
+  OverlayPrefs,
+  TargetLanguage,
+  TranslationEngine,
+  TranslationProfileSetting
+} from '@shared/realtime'
 
 export type ThemePref = 'system' | 'light' | 'dark'
 export type UiLanguage = 'zh-CN' | 'en' | 'ja'
@@ -23,9 +30,15 @@ export interface LiveSettings {
 
 export interface TranslationSettings {
   engine: TranslationEngine
+  /** 内置推理服务：选用的翻译模型 id；为空或未安装时用第一个已安装的翻译模型 */
+  builtin: { modelId: string }
   /** Any OpenAI-compatible local server: Ollama, LM Studio, llama.cpp server, vLLM … */
   local: { baseUrl: string; model: string }
   cloud: { provider: CloudProvider; baseUrl: string; model: string }
+  /** 翻译档案：auto 时内置模型用其绑定的档案，外部服务按模型名识别 */
+  profile: TranslationProfileSetting
+  /** 术语表原文，每行“原文 = 译文”（解析见 lib/glossary.ts）；保存原文以便编辑时不丢失未写完的行 */
+  glossary: string
 }
 
 export interface SettingsState {
@@ -103,7 +116,11 @@ export const useSettings = create<SettingsState>()(
         record: true
       },
       translation: {
-        engine: 'local',
+        // 新安装默认用内置推理服务（在“模型”页下载翻译模型即可使用）；已有设置保持原来的选择
+        engine: 'builtin',
+        builtin: { modelId: '' },
+        profile: 'auto',
+        glossary: '',
         local: { baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen3:8b' },
         cloud: { provider: 'openai-compatible', baseUrl: 'https://api.openai.com/v1', model: '' }
       },

@@ -131,6 +131,17 @@ function registerIpc(): void {
     return result.canceled ? null : result.filePaths[0]
   })
 
+  // 选择要导入的 GGUF 翻译模型（只返回路径，由后端校验并原地引用）
+  ipcMain.handle('dialog:open-gguf', async (_e, title?: string) => {
+    if (!mainWindow) return null
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: typeof title === 'string' ? title : undefined,
+      properties: ['openFile'],
+      filters: [{ name: 'GGUF', extensions: ['gguf'] }]
+    })
+    return result.canceled ? null : result.filePaths[0]
+  })
+
   ipcMain.handle('window:set-theme', (_e, theme: 'light' | 'dark') => {
     if (!mainWindow || process.platform === 'darwin') return
     mainWindow.setTitleBarOverlay({ ...titleBarColors[theme], height: TITLEBAR_HEIGHT })

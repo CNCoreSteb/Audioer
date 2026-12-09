@@ -1,16 +1,21 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Captions, Check, Cloud, Cpu, KeyRound } from 'lucide-react'
+import { Box, Captions, Check, Cloud, KeyRound, Server } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Slider } from '@/components/ui/slider'
 import { Textarea } from '@/components/ui/textarea'
+import type { TranslationProfileSetting } from '@shared/realtime'
 import { api } from '@/lib/api'
+import { parseGlossary } from '@/lib/glossary'
+import { isLlm, resolveBuiltinModel } from '@/lib/models'
 import { isElectron } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { useLive } from '@/store/live'
+import { useModels } from '@/store/models'
+import { useUi } from '@/store/ui'
 import { useSettings, type CloudProvider } from '@/store/settings'
 import { ToggleRow } from '@/features/queue/OptionsForm'
 import { Field, Section } from './parts'
@@ -118,14 +123,16 @@ export function TranslationSettingsSection(): React.JSX.Element {
   const setTranslation = useSettings((s) => s.setTranslation)
 
   const engines = [
-    { value: 'local' as const, icon: Cpu, label: t('translation.local') },
+    { value: 'builtin' as const, icon: Box, label: t('translation.builtin') },
+    { value: 'local' as const, icon: Server, label: t('translation.local') },
     { value: 'cloud' as const, icon: Cloud, label: t('translation.cloud') }
   ]
+  const deepl = tr.engine === 'cloud' && tr.cloud.provider === 'deepl'
 
   return (
     <Section title={t('translation.title')} hint={t('translation.hint')}>
       <Field label={t('translation.engine')}>
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-3 gap-2">
           {engines.map(({ value, icon: Icon, label }) => (
             <button
               key={value}
@@ -142,7 +149,9 @@ export function TranslationSettingsSection(): React.JSX.Element {
         </div>
       </Field>
 
-      {tr.engine === 'local' ? (
+      {tr.engine === 'builtin' ? (
+        <BuiltinModelField />
+      ) : tr.engine === 'local' ? (
         <>
           <Field label={t('translation.localUrl')} hint={t('translation.localHint')}>
             <Input
@@ -197,7 +206,90 @@ export function TranslationSettingsSection(): React.JSX.Element {
           <ApiKeyField provider={tr.cloud.provider} />
         </>
       )}
+
+      {/* DeepL 是专用翻译接口，没有提示词，档案与术语表都不适用 */}
+      {!deepl && (
+        <Field label={t('translation.profile')} hint={t('translation.profileHint')}>
+          <Select value={tr.profile} onValueChange={(v) => setTranslation({ profile: v as TranslationProfileSetting })}>
+            <SelectTrigger className="w-64">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="auto">{t('translation.profileAuto')}</SelectItem>
+              <SelectItem value="generic">{t('translation.profileGeneric')}</SelectItem>
+              <SelectItem value="index-translate">{t('translation.profileIndex')}</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
+      )}
+      <GlossaryField disabled={deepl} />
     </Section>
+  )
+}
+
+/** 内置引擎：选择已安装的翻译模型；还没有时引导去模型页下载。 */
+function BuiltinModelField(): React.JSX.Element {
+  const { t } = useTranslation()
+  const models = useModels((s) => s.models)
+  const tr = useSettings((s) => s.translation)
+  const setTranslation = useSettings((s) => s.setTranslation)
+  const installed = models.filter((m) => isLlm(m) && m.status === 'installed' && !m.unavailableReason)
+  const current = resolveBuiltinModel(models, tr.builtin.modelId)
+
+  if (!current) {
+    return (
+      <Field label={t('translation.builtinModel')}>
+        <div className="bg-muted/50 flex items-center gap-3 rounded-lg border border-dashed px-3 py-2.5">
+          <div className="min-w-0 flex-1">
+            <p className="text-sm">{t('translation.noModel')}</p>
+            <p className="text-muted-foreground text-xs">{t('translation.noModelHint')}</p>
+          </div>
+          <Button size="sm" variant="outline" onClick={() => useUi.getState().openModels('llm')}>
+            {t('translation.goDownload')}
+          </Button>
+        </div>
+      </Field>
+    )
+  }
+  return (
+    <Field label={t('translation.builtinModel')}>
+      <Select value={current.id} onValueChange={(v) => setTranslation({ builtin: { modelId: v } })}>
+        <SelectTrigger className="w-64">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {installed.map((m) => (
+            <SelectItem key={m.id} value={m.id}>
+              {m.name}
+              {m.quant && <span className="text-muted-foreground ml-1.5 font-mono text-[11px]">{m.quant}</span>}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </Field>
+  )
+}
+
+/** 术语表：每行“原文 = 译文”，格式不对的行给出提示。 */
+function GlossaryField({ disabled }: { disabled: boolean }): React.JSX.Element {
+  const { t } = useTranslation()
+  const glossary = useSettings((s) => s.translation.glossary)
+  const setTranslation = useSettings((s) => s.setTranslation)
+  const { invalid } = parseGlossary(glossary)
+  return (
+    <Field label={t('translation.glossary')} hint={disabled ? t('translation.glossaryDeepl') : t('translation.glossaryHint')}>
+      <Textarea
+        value={glossary}
+        disabled={disabled}
+        onChange={(e) => setTranslation({ glossary: e.target.value })}
+        placeholder={t('translation.glossaryPlaceholder')}
+        className="min-h-20 resize-y font-mono text-sm"
+        spellCheck={false}
+      />
+      {!disabled && invalid.length > 0 && (
+        <p className="text-destructive text-xs">{t('translation.glossaryInvalid', { lines: invalid.join(', ') })}</p>
+      )}
+    </Field>
   )
 }
 

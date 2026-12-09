@@ -6,9 +6,13 @@
 import type { MediaKind } from './media'
 
 export type LanguageCode = 'auto' | 'zh' | 'en' | 'ja'
-export type EngineId = 'faster-whisper' | 'qwen3-asr' | 'hf-transformers'
+export type EngineId = 'faster-whisper' | 'qwen3-asr' | 'hf-transformers' | 'llama.cpp'
 
 export type ModelStatus = 'available' | 'downloading' | 'installed'
+/** asr：语音识别模型；llm：翻译大模型（由内置 llama-server 运行） */
+export type ModelKind = 'asr' | 'llm'
+/** 翻译档案：针对特定翻译模型的提示词格式与参数（选用对应模型时自动套用） */
+export type TranslationProfileId = 'generic' | 'index-translate'
 
 export interface ModelInfo {
   id: string
@@ -31,6 +35,53 @@ export interface ModelInfo {
   downloadError?: string
   /** Set when the engine's dependencies are missing / not supported yet */
   unavailableReason?: string
+  kind: ModelKind
+  /** 翻译大模型绑定的翻译档案 */
+  profile?: TranslationProfileId
+  /** GGUF 量化方式，如 Q4_K_M */
+  quant?: string
+  /** 用户导入的本地 GGUF（不在精选目录中），filePath 为其文件路径；移除时不删除文件 */
+  imported?: boolean
+  filePath?: string
+}
+
+// ---------------------------------------------------------------- 内置推理服务（/v1/llm）
+
+/** llama.cpp 推理程序的安装状态 */
+export interface LlmRuntimeInfo {
+  status: 'unsupported' | 'missing' | 'installing' | 'installed' | 'error'
+  version: string
+  /** 安装包大小（下载量） */
+  sizeMB: number
+  /** 0–1，安装中有效 */
+  progress?: number
+  error?: string
+  unavailableReason?: string
+  /** 随应用预装（离线包），不可卸载 */
+  bundled?: boolean
+}
+
+export interface LlmServerConfig {
+  /** 空闲多久后休眠（释放显存，下次请求自动重新加载）；0 表示不休眠 */
+  idleSeconds: number
+  /** 允许其他程序使用：固定端口 + 固定 API Key（仍只监听本机） */
+  expose: boolean
+  port: number
+}
+
+export interface LlmServerInfo {
+  status: 'stopped' | 'starting' | 'running' | 'error'
+  modelId?: string
+  error?: string
+  config: LlmServerConfig
+  /** 仅在允许其他程序使用时返回 */
+  baseUrl?: string
+  apiKey?: string
+}
+
+export interface LlmState {
+  runtime: LlmRuntimeInfo
+  server: LlmServerInfo
 }
 
 export interface Word {
@@ -110,3 +161,6 @@ export type ApiEvent =
   | { type: 'task'; task: Task }
   | { type: 'task-removed'; id: string }
   | { type: 'model'; model: ModelInfo }
+  /** 导入的模型被移除（精选模型删除后仍在列表中，走 model 事件） */
+  | { type: 'model-removed'; id: string }
+  | { type: 'llm'; state: LlmState }

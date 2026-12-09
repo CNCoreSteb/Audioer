@@ -25,6 +25,7 @@ const bridge: AudioerBridge = {
   },
   pushSecretsToBackend: (baseUrl) => ipcRenderer.invoke('secrets:push-to-backend', baseUrl),
   openDirectory: (title) => ipcRenderer.invoke('dialog:open-directory', title),
+  openGgufFile: (title) => ipcRenderer.invoke('dialog:open-gguf', title),
   openDir: (path) => ipcRenderer.invoke('shell:open-dir', path),
   // 同步读取，渲染进程初始化时就要决定用哪种后端实现
   demo: ipcRenderer.sendSync('app:is-demo-sync') === true,

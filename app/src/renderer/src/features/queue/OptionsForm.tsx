@@ -9,7 +9,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { formatSize } from '@/lib/format'
 import { recommendedModel, supportsTranslate } from '@/lib/models'
 import { cn } from '@/lib/utils'
-import { useModels } from '@/store/models'
+import { useAsrModels } from '@/store/models'
 
 const LANGS: LanguageCode[] = ['auto', 'zh', 'en', 'ja']
 
@@ -22,7 +22,7 @@ interface Props {
 
 export function OptionsForm({ value, onChange, advancedOpen = false }: Props): React.JSX.Element {
   const { t } = useTranslation()
-  const models = useModels((s) => s.models)
+  const models = useAsrModels()
   const [showAdvanced, setShowAdvanced] = useState(advancedOpen)
 
   const auto = recommendedModel(value.language, models)

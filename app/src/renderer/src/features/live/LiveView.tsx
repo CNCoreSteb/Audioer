@@ -25,7 +25,7 @@ import { formatTime } from '@/lib/format'
 import { isElectron } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { useLive } from '@/store/live'
-import { useModels } from '@/store/models'
+import { useAsrModels } from '@/store/models'
 import { useSettings } from '@/store/settings'
 import { useUi } from '@/store/ui'
 import { LevelMeter } from './LevelMeter'
@@ -52,7 +52,7 @@ function LiveToolbar(): React.JSX.Element {
   const live = useSettings((s) => s.live)
   const engine = useSettings((s) => s.translation.engine)
   const setLive = useSettings((s) => s.setLive)
-  const models = useModels((s) => s.models)
+  const models = useAsrModels()
   const busy = useLive((s) => s.status !== 'idle')
   const overlayOpen = useLive((s) => s.overlayOpen)
   const setOverlayOpen = useLive((s) => s.setOverlayOpen)
@@ -190,7 +190,7 @@ function LiveToolbar(): React.JSX.Element {
               className="text-muted-foreground hover:text-foreground underline-offset-2 hover:underline"
               onClick={() => useUi.getState().setView('settings')}
             >
-              {t('live.engine')}: {t(engine === 'local' ? 'translation.local' : 'translation.cloud')}
+              {t('live.engine')}: {t(`translation.${engine}`)}
             </button>
           </>
         )}

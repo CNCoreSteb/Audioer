@@ -1,4 +1,4 @@
-import type { ApiEvent, ModelInfo, Segment, Task, TranscriptionOptions } from '@shared/types'
+import type { ApiEvent, LlmServerConfig, LlmState, ModelInfo, Segment, Task, TranscriptionOptions } from '@shared/types'
 import type { LiveConfig, LiveEvent } from '@shared/realtime'
 import type { MediaKind } from '@shared/media'
 import { useSettings } from '@/store/settings'
@@ -187,6 +187,40 @@ export class HttpApi implements AudioerApi {
 
   importModel(modelId: string, entryId: string, path: string): Promise<ModelInfo> {
     return this.request('POST', `/v1/models/${encodeURIComponent(modelId)}/import`, { entryId, path })
+  }
+
+  // ------------------------------------------------------------ 内置推理服务
+
+  importGguf(path: string): Promise<ModelInfo> {
+    return this.request('POST', '/v1/models/import-gguf', { path })
+  }
+
+  getLlmState(): Promise<LlmState> {
+    return this.request('GET', '/v1/llm')
+  }
+
+  async installLlmRuntime(): Promise<void> {
+    await this.request('POST', '/v1/llm/runtime/install')
+  }
+
+  async cancelLlmRuntime(): Promise<void> {
+    await this.request('POST', '/v1/llm/runtime/cancel')
+  }
+
+  async removeLlmRuntime(): Promise<void> {
+    await this.request('DELETE', '/v1/llm/runtime')
+  }
+
+  async startLlmServer(modelId: string): Promise<void> {
+    await this.request('POST', '/v1/llm/server/start', { modelId })
+  }
+
+  async stopLlmServer(): Promise<void> {
+    await this.request('POST', '/v1/llm/server/stop')
+  }
+
+  updateLlmConfig(patch: Partial<LlmServerConfig>): Promise<LlmState> {
+    return this.request('PUT', '/v1/llm/server/config', patch)
   }
 
   async syncSecrets(): Promise<void> {

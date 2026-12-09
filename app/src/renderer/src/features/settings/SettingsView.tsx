@@ -7,6 +7,7 @@ import { useSettings, type ModelSource, type ThemePref, type UiLanguage } from '
 import { OptionsForm, ToggleRow } from '@/features/queue/OptionsForm'
 import { LiveSettingsSection, OverlaySettingsSection, TranslationSettingsSection } from './LiveSettings'
 import { BackendSettingsSection } from './BackendSettings'
+import { LlmSettingsSection } from './LlmSettings'
 import { Field, Section } from './parts'
 
 const SHORTCUTS: [string, string][] = [
@@ -68,6 +69,7 @@ export function SettingsView(): React.JSX.Element {
 
         <LiveSettingsSection />
         <TranslationSettingsSection />
+        <LlmSettingsSection />
         <OverlaySettingsSection />
 
         <Section title={t('settings.defaults')} hint={t('settings.defaultsHint')}>

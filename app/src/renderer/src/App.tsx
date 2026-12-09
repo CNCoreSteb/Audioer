@@ -10,6 +10,7 @@ import { useAddFiles } from '@/hooks/use-add-files'
 import { useOverlaySync } from '@/hooks/use-overlay-sync'
 import { initBackend, useBackend } from '@/store/backend'
 import { useLive } from '@/store/live'
+import { useLlm } from '@/store/llm'
 import { useModels } from '@/store/models'
 import { useTasks } from '@/store/tasks'
 import { useUi } from '@/store/ui'
@@ -36,8 +37,15 @@ function useBackendSync(): void {
       if (e.type === 'task') useTasks.getState().upsert(e.task)
       else if (e.type === 'task-removed') useTasks.getState().remove(e.id)
       else if (e.type === 'model') useModels.getState().upsert(e.model)
+      else if (e.type === 'model-removed') useModels.getState().remove(e.id)
+      else if (e.type === 'llm') useLlm.getState().set(e.state)
     })
     void api.listModels().then((m) => useModels.getState().setAll(m))
+    // 内置推理服务状态；未连接后端时为 null（界面显示为不可用）
+    api.getLlmState().then(
+      (s) => useLlm.getState().set(s),
+      () => useLlm.getState().set(null)
+    )
     void api.listTasks().then((tasks) => tasks.forEach((t) => useTasks.getState().upsert(t)))
     // 后端挂载的格式处理器可能声明了额外的格式：合并后文件选择与拖放随之放行（旧版后端没有该接口时忽略）
     api.listMediaFormats().then(registerMediaFormats, () => {})

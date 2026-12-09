@@ -23,6 +23,9 @@ export type TaskDialog =
 
 export type EditingField = 'text' | 'translation'
 
+/** 模型页的分组：语音识别 / 翻译大模型 */
+export type ModelsTab = 'asr' | 'llm'
+
 interface UiState {
   view: View
   /** Files waiting in the "new transcription" dialog */
@@ -35,7 +38,11 @@ interface UiState {
   taskDialog: TaskDialog | null
   /** User scrolled the transcript away during playback; auto-follow is paused until they jump back */
   followSuspended: boolean
+  modelsTab: ModelsTab
   setView: (view: View) => void
+  /** 打开模型页的指定分组（如设置页“前往下载翻译模型”） */
+  openModels: (tab: ModelsTab) => void
+  setModelsTab: (tab: ModelsTab) => void
   setPending: (files: PendingFile[]) => void
   setFind: (patch: Partial<FindState>) => void
   setEditingId: (id: string | null, field?: EditingField) => void
@@ -52,7 +59,10 @@ export const useUi = create<UiState>()((set) => ({
   editingField: 'text',
   taskDialog: null,
   followSuspended: false,
+  modelsTab: 'asr',
   setView: (view) => set({ view }),
+  openModels: (modelsTab) => set({ view: 'models', modelsTab }),
+  setModelsTab: (modelsTab) => set({ modelsTab }),
   setPending: (pending) => set({ pending }),
   setFind: (patch) => set((s) => ({ find: { ...s.find, ...patch } })),
   setEditingId: (editingId, editingField = 'text') => set({ editingId, editingField }),

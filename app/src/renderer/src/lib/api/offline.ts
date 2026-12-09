@@ -1,4 +1,4 @@
-import type { ApiEvent, ModelInfo, Task } from '@shared/types'
+import type { ApiEvent, LlmState, ModelInfo, Task } from '@shared/types'
 import type { LiveSession } from './types'
 import { MODEL_CATALOG } from '../models'
 import { ApiError } from './http'
@@ -70,6 +70,30 @@ export class OfflineApi implements AudioerApi {
     return Promise.reject(this.wrap())
   }
   importModel(): Promise<ModelInfo> {
+    return Promise.reject(this.wrap())
+  }
+  importGguf(): Promise<ModelInfo> {
+    return Promise.reject(this.wrap())
+  }
+  getLlmState(): Promise<LlmState> {
+    return Promise.reject(this.wrap())
+  }
+  installLlmRuntime(): Promise<void> {
+    return Promise.reject(this.wrap())
+  }
+  cancelLlmRuntime(): Promise<void> {
+    return Promise.reject(this.wrap())
+  }
+  removeLlmRuntime(): Promise<void> {
+    return Promise.reject(this.wrap())
+  }
+  startLlmServer(): Promise<void> {
+    return Promise.reject(this.wrap())
+  }
+  stopLlmServer(): Promise<void> {
+    return Promise.reject(this.wrap())
+  }
+  updateLlmConfig(): Promise<LlmState> {
     return Promise.reject(this.wrap())
   }
 

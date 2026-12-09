@@ -28,6 +28,8 @@ export interface AudioerBridge {
   pushSecretsToBackend(baseUrl: string): Promise<void>
   /** 选择文件夹；取消返回 null */
   openDirectory(title?: string): Promise<string | null>
+  /** 选择 .gguf 模型文件；取消返回 null */
+  openGgufFile(title?: string): Promise<string | null>
   /** 在资源管理器中打开目录（仅限已存在的目录） */
   openDir(path: string): Promise<void>
   /** 以 AUDIOER_DEMO=1 启动：不运行后端，使用演示数据 */

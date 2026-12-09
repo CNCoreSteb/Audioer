@@ -1,4 +1,4 @@
-import type { ApiEvent, LanguageCode, ModelInfo, Segment, Task, TranscriptionOptions, Word } from '@shared/types'
+import type { ApiEvent, LanguageCode, LlmServerConfig, LlmState, ModelInfo, Segment, Task, TranscriptionOptions, Word } from '@shared/types'
 import { MODEL_CATALOG, recommendedModel } from '../models'
 import { uid } from '../format'
 import type { LiveConfig, LiveEvent } from '@shared/realtime'
@@ -146,6 +146,10 @@ export class MockApi implements AudioerApi {
   async downloadModel(id: string): Promise<void> {
     const model = this.models.find((m) => m.id === id)
     if (!model || model.status !== 'available') return
+    // 与后端一致：下载翻译模型时推理程序未安装则一并安装
+    if (model.kind === 'llm' && (this.llm.runtime.status === 'missing' || this.llm.runtime.status === 'error')) {
+      void this.installLlmRuntime()
+    }
     this.updateModel(id, { status: 'downloading', downloadProgress: 0 })
     const timer = setInterval(() => {
       const p = Math.min(1, (model.downloadProgress ?? 0) + 0.02 + Math.random() * 0.03)
@@ -167,7 +171,134 @@ export class MockApi implements AudioerApi {
   }
 
   async deleteModel(id: string): Promise<void> {
+    if (this.llm.server.modelId === id) await this.stopLlmServer()
+    const model = this.models.find((m) => m.id === id)
+    if (model?.imported) {
+      // 导入的模型只移除登记，从列表中消失
+      this.models = this.models.filter((m) => m.id !== id)
+      this.emit({ type: 'model-removed', id })
+      return
+    }
     this.updateModel(id, { status: 'available' })
+  }
+
+  // ---------- 内置推理服务（演示：模拟安装、加载与开放设置） ----------
+
+  private llm: LlmState = {
+    runtime: { status: 'missing', version: 'b13098', sizeMB: 360 },
+    server: { status: 'stopped', config: { idleSeconds: 600, expose: false, port: 8766 } }
+  }
+  private llmKey = ''
+  private llmTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+  private emitLlm(): void {
+    const { config } = this.llm.server
+    this.llm.server.baseUrl = config.expose ? `http://127.0.0.1:${config.port}/v1` : undefined
+    this.llm.server.apiKey = config.expose ? this.llmKey : undefined
+    this.emit({ type: 'llm', state: this.llm })
+  }
+
+  async getLlmState(): Promise<LlmState> {
+    return clone(this.llm)
+  }
+
+  async installLlmRuntime(): Promise<void> {
+    if (this.llm.runtime.status === 'installing' || this.llm.runtime.status === 'installed') return
+    this.llm.runtime = { ...this.llm.runtime, status: 'installing', progress: 0, error: undefined }
+    this.emitLlm()
+    const timer = setInterval(() => {
+      const p = Math.min(1, (this.llm.runtime.progress ?? 0) + 0.08)
+      if (p >= 1) {
+        clearInterval(timer)
+        this.llmTimers.delete('runtime')
+        this.llm.runtime = { ...this.llm.runtime, status: 'installed', progress: undefined }
+      } else {
+        this.llm.runtime = { ...this.llm.runtime, progress: p }
+      }
+      this.emitLlm()
+    }, 150)
+    this.llmTimers.set('runtime', timer)
+  }
+
+  async cancelLlmRuntime(): Promise<void> {
+    clearInterval(this.llmTimers.get('runtime'))
+    this.llmTimers.delete('runtime')
+    this.llm.runtime = { ...this.llm.runtime, status: 'missing', progress: undefined }
+    this.emitLlm()
+  }
+
+  async removeLlmRuntime(): Promise<void> {
+    if (this.llm.server.status === 'running' || this.llm.server.status === 'starting') {
+      throw new Error('内置推理服务正在运行，请先停止')
+    }
+    this.llm.runtime = { ...this.llm.runtime, status: 'missing' }
+    this.emitLlm()
+  }
+
+  async startLlmServer(modelId: string): Promise<void> {
+    if (this.llm.runtime.status !== 'installed') throw new Error('内置推理程序未安装，请在“模型”页面安装')
+    const model = this.models.find((m) => m.id === modelId && m.kind === 'llm')
+    if (!model) throw new Error(`未知的翻译模型：${modelId}`)
+    if (model.status !== 'installed') throw new Error(`尚未下载：${model.name}`)
+    clearTimeout(this.llmTimers.get('server'))
+    this.llm.server = { ...this.llm.server, status: 'starting', modelId, error: undefined }
+    this.emitLlm()
+    // 加载时间大致与模型大小成正比
+    const timer = setTimeout(
+      () => {
+        this.llmTimers.delete('server')
+        this.llm.server = { ...this.llm.server, status: 'running' }
+        this.emitLlm()
+      },
+      Math.min(2500, 400 + model.sizeMB / 3)
+    )
+    this.llmTimers.set('server', timer)
+  }
+
+  async stopLlmServer(): Promise<void> {
+    clearTimeout(this.llmTimers.get('server'))
+    this.llmTimers.delete('server')
+    this.llm.server = { ...this.llm.server, status: 'stopped', modelId: undefined, error: undefined }
+    this.emitLlm()
+  }
+
+  async updateLlmConfig(patch: Partial<LlmServerConfig>): Promise<LlmState> {
+    const config = { ...this.llm.server.config, ...patch }
+    if (config.expose && !this.llmKey) this.llmKey = uid('demo-key-')
+    this.llm.server = { ...this.llm.server, config }
+    this.emitLlm()
+    return clone(this.llm)
+  }
+
+  async importGguf(path: string): Promise<ModelInfo> {
+    if (!/\.gguf$/i.test(path)) throw new Error('只能导入 .gguf 文件')
+    const existing = this.models.find((m) => m.imported && m.filePath === path)
+    if (existing) return clone(existing)
+    const file = path.split(/[\\/]/).pop() ?? path
+    const stem = file.replace(/\.gguf$/i, '')
+    // 文件名末尾的量化标记，如 Q4_K_M / IQ4_XS / F16
+    const quantMatch = /[-_.]((?:I?Q\d[A-Z0-9_]*)|F16|BF16|F32)$/i.exec(stem)
+    const model: ModelInfo = {
+      id: uid('gguf-'),
+      kind: 'llm',
+      name: quantMatch ? stem.slice(0, quantMatch.index) : stem,
+      engine: 'llama.cpp',
+      repo: '',
+      languages: ['zh', 'en', 'ja'],
+      recommendedFor: [],
+      sizeMB: 2048,
+      vramMB: 2600,
+      speed: 3,
+      accuracy: 3,
+      status: 'installed',
+      profile: /index[-_ ]?translate/i.test(file) ? 'index-translate' : 'generic',
+      quant: quantMatch?.[1].toUpperCase(),
+      imported: true,
+      filePath: path
+    }
+    this.models.push(model)
+    this.emit({ type: 'model', model })
+    return clone(model)
   }
 
   // ---------- tasks ----------

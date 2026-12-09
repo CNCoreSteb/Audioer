@@ -18,7 +18,9 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { api } from '@/lib/api'
+import { resolveBuiltinModel } from '@/lib/models'
 import { currentTranslator, defaultTranslateTarget } from '@/lib/translator'
+import { useModels } from '@/store/models'
 import { useSettings } from '@/store/settings'
 import { flushSave, hasTranslations, isActive, useTasks } from '@/store/tasks'
 import { useUi } from '@/store/ui'
@@ -186,12 +188,19 @@ function TranslateDialog({ task, onClose }: DialogProps): React.JSX.Element {
   const [busy, setBusy] = useState(false)
   const sameLanguage = target === task.detectedLanguage
 
+  const models = useModels((s) => s.models)
+  const builtinModel = resolveBuiltinModel(models, translation.builtin.modelId)
+
   const service =
-    translation.engine === 'local'
-      ? t('task.serviceLocal', { model: translation.local.model })
-      : translation.cloud.provider === 'deepl'
-        ? t('task.serviceDeepl')
-        : t('task.serviceCloud', { model: translation.cloud.model })
+    translation.engine === 'builtin'
+      ? builtinModel
+        ? t('task.serviceBuiltin', { model: builtinModel.name })
+        : t('task.serviceBuiltinMissing')
+      : translation.engine === 'local'
+        ? t('task.serviceLocal', { model: translation.local.model })
+        : translation.cloud.provider === 'deepl'
+          ? t('task.serviceDeepl')
+          : t('task.serviceCloud', { model: translation.cloud.model })
 
   const start = async (): Promise<void> => {
     setBusy(true)

@@ -8,13 +8,16 @@
  *
  * Server -> client: LiveEvent JSON messages.
  */
-import type { LanguageCode } from './types'
+import type { LanguageCode, TranslationProfileId } from './types'
 
 export const LIVE_SAMPLE_RATE = 16000
 
 export type LiveSource = 'system' | 'mic' | 'both'
 export type TargetLanguage = Exclude<LanguageCode, 'auto'>
-export type TranslationEngine = 'local' | 'cloud'
+/** builtin：内置 llama-server；local：外部 OpenAI 兼容服务（Ollama / LM Studio 等）；cloud：云端 API */
+export type TranslationEngine = 'builtin' | 'local' | 'cloud'
+/** auto：内置模型用其绑定的档案，外部服务按模型名识别 */
+export type TranslationProfileSetting = 'auto' | TranslationProfileId
 
 export interface LiveConfig {
   language: LanguageCode
@@ -33,11 +36,21 @@ export interface LiveConfig {
   translator?: TranslatorConfig
 }
 
+/** 术语：原文中出现 source 时固定译为 target（只发送原文中出现的术语；DeepL 不支持） */
+export interface GlossaryEntry {
+  source: string
+  target: string
+}
+
 export interface TranslatorConfig {
   engine: TranslationEngine
-  provider: 'openai-compatible' | 'deepl'
-  baseUrl: string
-  model: string
+  provider?: 'openai-compatible' | 'deepl'
+  baseUrl?: string
+  model?: string
+  /** engine = builtin：使用的翻译模型 id（精选或导入的 GGUF） */
+  modelId?: string
+  profile?: TranslationProfileSetting
+  glossary?: GlossaryEntry[]
 }
 
 export interface LiveSegment {
