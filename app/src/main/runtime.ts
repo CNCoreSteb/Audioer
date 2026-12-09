@@ -148,6 +148,11 @@ export function offlineRuntimeDir(): string {
   return join(dirname(process.execPath), 'runtime')
 }
 
+/** 离线包预装的 llama.cpp 推理程序（exe 旁边；由 package.mjs 调用后端的安装入口放入） */
+export function offlineLlamaDir(): string {
+  return join(dirname(process.execPath), 'llama.cpp')
+}
+
 export function installedRuntimeDir(): string {
   return join(dataDir(), 'runtime')
 }
@@ -175,13 +180,16 @@ export function findRuntime(): string | null {
 /** 启动后端的命令与环境变量（打包版）。 */
 export function backendCommand(runtime: string): { command: string; args: string[]; env: Record<string, string> } {
   const p = bundledPaths()
+  const llama = offlineLlamaDir()
   return {
     command: p.python,
     args: ['-m', 'audioer_backend'],
     env: {
       // 依赖目录在前，后端源码在后；不读取用户目录下的 site-packages，避免与用户自己的 Python 环境冲突
       PYTHONPATH: [runtime, p.backendSrc].join(process.platform === 'win32' ? ';' : ':'),
-      PYTHONNOUSERSITE: '1'
+      PYTHONNOUSERSITE: '1',
+      // 离线包预装了 llama.cpp：后端直接使用（显示为“已随应用预装”，不可卸载），无需联网下载
+      ...(existsSync(join(llama, 'llama-server.exe')) ? { AUDIOER_LLAMA_CPP_DIR: llama } : {})
     }
   }
 }

@@ -12,7 +12,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from audioer_backend.llm.runtime import COMPLETE_MARKER, LLAMA_CPP_BUILD, SERVER_EXE, LlamaRuntime
+from audioer_backend.llm.runtime import COMPLETE_MARKER, LLAMA_CPP_BUILD, SERVER_EXE, LlamaRuntime, install_to
 
 
 class _Quiet(SimpleHTTPRequestHandler):
@@ -117,3 +117,19 @@ async def test_install_rejects_path_traversal(tmp_path):
     info = rt.info()
     assert info.status == "error" and "非法路径" in (info.error or "")
     assert not (rt.runtimes_dir / f".extract-{LLAMA_CPP_BUILD}-evil").exists()
+
+
+def test_install_to_directory_for_offline_package(tmp_path, served_zip):
+    """离线完整包预装：装到指定目录（llama-server.exe 直接在其中），并可作为预装目录被识别。"""
+    url, sha, size = served_zip
+    target = tmp_path / "pkg" / "llama.cpp"
+    seen: list[tuple[int, int]] = []
+    install_to(target, lambda done, total: seen.append((done, total)), url=url, sha256=sha, size=size, unavailable_reason=lambda: None)
+    assert (target / SERVER_EXE).read_bytes() == b"fake exe"
+    assert not (target.parent / ".llama.cpp.work").exists()  # 临时目录已清理
+    rt, _ = make_runtime(tmp_path, "http://x", "0" * 64, 1, bundled_dir=target)
+    assert rt.info().status == "installed" and rt.info().bundled
+
+    with pytest.raises(RuntimeError, match="校验失败"):
+        install_to(tmp_path / "bad", url=url, sha256="0" * 64, size=size, unavailable_reason=lambda: None)
+    assert not (tmp_path / "bad").exists()

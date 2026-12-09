@@ -1,7 +1,8 @@
 // 打包 Windows 版本。
 //   node scripts/package.mjs                       便携 zip + 安装程序（首次运行时在线安装运行环境）
-//   node scripts/package.mjs --offline             另外生成离线完整包（预装运行环境，约 5 GB）
-//   node scripts/package.mjs --offline --mirror=china   预装时使用国内镜像
+//   node scripts/package.mjs --offline             另外生成离线完整包（预装运行环境与 llama.cpp 推理程序，约 5.4 GB）
+//   node scripts/package.mjs --offline --mirror=china   预装时使用国内镜像（llama.cpp 从 GitHub 下载，
+//                                                        可用 AUDIOER_LLAMA_CPP_URL 指定镜像地址，仍校验 SHA-256）
 // 产物位于 release/：
 //   Audioer-<版本>-win-x64-portable.zip    便携版（数据默认在解压目录的 data/）
 //   Audioer-<版本>-win-x64-setup.exe       安装版（数据默认在 %LOCALAPPDATA%\Audioer\data）
@@ -120,6 +121,28 @@ if (offline) {
     })
     child.stderr.on('data', (d) => process.stderr.write(d))
     child.on('exit', (code) => (code === 0 ? resolveP() : reject(new Error(`运行环境安装失败（退出码 ${code}）`))))
+  })
+
+  // 内置翻译用的 llama.cpp：用打包好的 Python 调用后端自己的安装逻辑（下载、校验、解压与应用内安装完全相同），
+  // 放在 exe 旁的 llama.cpp/；启动后端时主进程经 AUDIOER_LLAMA_CPP_DIR 告知后端（src/main/runtime.ts）
+  step('离线完整包：预装 llama.cpp 推理程序')
+  const res = join(unpacked, 'resources')
+  await new Promise((resolveP, reject) => {
+    const child = spawn(join(res, 'python', 'python.exe'), ['-m', 'audioer_backend.llm', 'install', join(unpacked, 'llama.cpp')], {
+      stdio: ['ignore', 'pipe', 'inherit'],
+      env: { ...process.env, PYTHONPATH: [runtime, join(res, 'backend', 'src')].join(';'), PYTHONNOUSERSITE: '1', PYTHONUTF8: '1' }
+    })
+    let last = ''
+    child.stdout.on('data', (d) => {
+      for (const line of d.toString('utf8').split(/\r?\n/)) {
+        if (!line.trim()) continue
+        if (line.startsWith('[progress]')) {
+          if (line !== last) process.stdout.write(`\r${line}      `)
+          last = line
+        } else console.log(`\n${line}`)
+      }
+    })
+    child.on('exit', (code) => (code === 0 ? resolveP() : reject(new Error(`llama.cpp 安装失败（退出码 ${code}）`))))
   })
   zipDir(join(release, `Audioer-${version}-win-x64-offline.zip`))
 }

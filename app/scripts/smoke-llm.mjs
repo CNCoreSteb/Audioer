@@ -1,7 +1,9 @@
 // 内置翻译模型端到端检查：由 Electron 托管真实后端，走完“安装推理程序 → 导入 GGUF → 加载 → 翻译任务（含术语表）
 // → 开放给其他程序 → 移除模型 → 退出时结束 llama-server”。先 pnpm build。
-//   node scripts/smoke-llm.mjs <gguf 文件> <工作目录> [--llama-zip <llama.cpp 官方安装包 zip>]
+//   node scripts/smoke-llm.mjs <gguf 文件> <工作目录> [--llama-zip <llama.cpp 官方安装包 zip> | --llama-dir <预装目录>]
 // - 传 --llama-zip 时在本机提供该安装包（后端经 AUDIOER_LLAMA_CPP_URL 下载，仍校验 SHA-256），否则从 GitHub 下载
+// - 传 --llama-dir 时模拟离线完整包的预装（AUDIOER_LLAMA_CPP_DIR，可用 python -m audioer_backend.llm install <目录> 生成）：
+//   检查显示为“已随应用预装”、不能卸载，跳过安装步骤
 // - 使用独立的临时用户配置，数据目录为 <工作目录>/data-llm（结束时删除），后端端口 8771；GGUF 只登记路径，不会被修改或删除
 // - 不会读写用户真实的设置、任务与模型
 import { _electron as electron } from 'playwright-core'
@@ -14,9 +16,11 @@ import { makeTestProfile } from './test-profile.mjs'
 const args = process.argv.slice(2)
 const zipAt = args.indexOf('--llama-zip')
 const llamaZip = zipAt >= 0 ? resolve(args.splice(zipAt, 2)[1]) : null
+const dirAt = args.indexOf('--llama-dir')
+const llamaDir = dirAt >= 0 ? resolve(args.splice(dirAt, 2)[1]) : null
 const [gguf, workDir] = args.map((p) => p && resolve(p))
 if (!gguf || !workDir || !existsSync(gguf)) {
-  console.error('usage: node scripts/smoke-llm.mjs <gguf-file> <work-dir> [--llama-zip <zip>]')
+  console.error('usage: node scripts/smoke-llm.mjs <gguf-file> <work-dir> [--llama-zip <zip> | --llama-dir <dir>]')
   process.exit(2)
 }
 const PORT = 8771
@@ -60,7 +64,8 @@ if (llamaZip) {
   await new Promise((r) => zipServer.listen(0, '127.0.0.1', r))
   env.AUDIOER_LLAMA_CPP_URL = `http://127.0.0.1:${zipServer.address().port}/${basename(llamaZip)}`
 }
-delete env.AUDIOER_LLAMA_CPP_DIR // 测试安装流程，不用预装目录
+if (llamaDir) env.AUDIOER_LLAMA_CPP_DIR = llamaDir
+else delete env.AUDIOER_LLAMA_CPP_DIR // 测试安装流程，不用环境中可能存在的预装目录
 
 const app = await electron.launch({ cwd: resolve(import.meta.dirname, '..'), env, args: ['.', profile.arg, '--lang=zh-CN'] })
 await app.evaluate(({ dialog }, path) => {
@@ -94,14 +99,19 @@ await win.waitForFunction(() => !/后端启动中|后端出错|已停止/.test(d
 })
 check(!!(await health()), `后端由应用启动（${((Date.now() - t0) / 1000).toFixed(1)}s）`)
 
-// ---------------- 2. 安装推理程序 ----------------
+// ---------------- 2. 安装推理程序（预装时只检查状态） ----------------
 await nav('模型')
 await win.getByRole('button', { name: '翻译模型', exact: true }).click()
 const runtimeCard = win.getByTestId('llm-runtime-card')
-await runtimeCard.getByRole('button', { name: '安装' }).click()
-t0 = Date.now()
-check(await visible(runtimeCard.getByText(/已安装 · b\d+/), 600_000), `推理程序安装完成（${((Date.now() - t0) / 1000).toFixed(1)}s）`)
-check(existsSync(join(testData, 'runtimes')), '推理程序安装在测试数据目录中')
+if (llamaDir) {
+  check(await visible(runtimeCard.getByText(/已随应用预装 · b\d+/), 30_000), '预装的推理程序直接可用')
+  check((await runtimeCard.getByRole('button', { name: '卸载' }).count()) === 0, '预装的推理程序不能卸载')
+} else {
+  await runtimeCard.getByRole('button', { name: '安装' }).click()
+  t0 = Date.now()
+  check(await visible(runtimeCard.getByText(/已安装 · b\d+/), 600_000), `推理程序安装完成（${((Date.now() - t0) / 1000).toFixed(1)}s）`)
+  check(existsSync(join(testData, 'runtimes')), '推理程序安装在测试数据目录中')
+}
 
 // ---------------- 3. 导入 GGUF，设为翻译模型并加载 ----------------
 await win.getByRole('button', { name: '导入 GGUF' }).click()

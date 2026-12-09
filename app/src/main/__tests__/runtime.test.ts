@@ -43,3 +43,27 @@ describe('splitRequirements', () => {
     expect(count(torch) + count(rest)).toBe(count(text))
   })
 })
+
+describe('backendCommand', () => {
+  it('passes the pre-installed llama.cpp of the offline package to the backend', async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { backendCommand } = await import('../runtime')
+    const dir = mkdtempSync(join(tmpdir(), 'audioer-pkg-'))
+    const saved = { execPath: process.execPath, resourcesPath: (process as { resourcesPath?: string }).resourcesPath }
+    // 模拟打包后的目录结构：<dir>/Audioer.exe、<dir>/resources、<dir>/llama.cpp/llama-server.exe
+    process.execPath = join(dir, 'Audioer.exe')
+    ;(process as { resourcesPath?: string }).resourcesPath = join(dir, 'resources')
+    try {
+      expect(backendCommand('rt').env.AUDIOER_LLAMA_CPP_DIR).toBeUndefined()
+      mkdirSync(join(dir, 'llama.cpp'))
+      writeFileSync(join(dir, 'llama.cpp', 'llama-server.exe'), '')
+      expect(backendCommand('rt').env.AUDIOER_LLAMA_CPP_DIR).toBe(join(dir, 'llama.cpp'))
+    } finally {
+      process.execPath = saved.execPath
+      ;(process as { resourcesPath?: string }).resourcesPath = saved.resourcesPath
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})

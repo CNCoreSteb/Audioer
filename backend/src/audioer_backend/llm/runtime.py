@@ -242,3 +242,44 @@ class LlamaRuntime:
 
     async def shutdown(self) -> None:
         await self.cancel()
+
+
+def install_to(
+    target: Path,
+    on_progress: Callable[[int, int], None] | None = None,
+    *,
+    url: str | None = None,
+    sha256: str = LLAMA_CPP_SHA256,
+    size: int = LLAMA_CPP_SIZE,
+    unavailable_reason: Callable[[], str | None] = platform_unavailable_reason,
+) -> None:
+    """把固定版本的 llama.cpp 安装到 target（离线完整包预装用，安装后 llama-server.exe 直接位于 target 下）。
+
+    与应用内安装走同一套下载、校验、解压逻辑：先装到 target 旁的临时目录，成功后整体改名为 target。
+    on_progress(已下载字节, 总字节)。运行时经环境变量 AUDIOER_LLAMA_CPP_DIR 指向 target 即视为预装。
+    """
+    reason = unavailable_reason()
+    if reason:
+        raise RuntimeError(reason)
+    work = target.parent / f".{target.name}.work"
+    shutil.rmtree(work, ignore_errors=True)
+    # bundled_dir 指向不存在的目录：忽略当前环境里的 AUDIOER_LLAMA_CPP_DIR，始终真正安装
+    rt = LlamaRuntime(work, lambda: None, url=url, sha256=sha256, size=size, bundled_dir=work / "none")
+    stop = threading.Event()
+    reporter: threading.Thread | None = None
+    if on_progress is not None:
+        def report() -> None:
+            while not stop.wait(1.0):
+                on_progress(rt._done, rt._size)
+
+        reporter = threading.Thread(target=report, daemon=True)
+        reporter.start()
+    try:
+        rt._install_blocking(threading.Event())
+        shutil.rmtree(target, ignore_errors=True)
+        rt.install_dir.replace(target)
+    finally:
+        stop.set()
+        if reporter is not None:
+            reporter.join()
+        shutil.rmtree(work, ignore_errors=True)
