@@ -1,0 +1,501 @@
+"""HTTP / WebSocket 接口。
+
+REST:
+    GET    /v1/health
+    GET    /v1/models                    POST /v1/models/{id}/download?source=&github_proxy=&pypi=   DELETE /v1/models/{id}
+    POST   /v1/models/{id}/cancel        POST /v1/models/import-gguf（导入本地 GGUF 翻译模型）
+    GET    /v1/llm                       （内置推理服务：推理程序与服务进程状态）
+    POST   /v1/llm/runtime/install?github_proxy=|cancel   DELETE /v1/llm/runtime
+    POST   /v1/llm/server/start|stop     PUT /v1/llm/server/config
+    GET    /v1/tasks                     POST /v1/tasks   POST /v1/tasks/import
+    POST   /v1/tasks/{id}/cancel|retry   DELETE /v1/tasks/{id}   PUT /v1/tasks/{id}/segments
+    PATCH  /v1/tasks/{id}                （重命名）
+    POST   /v1/tasks/{id}/translate      POST /v1/tasks/{id}/translate/cancel
+    PUT    /v1/secrets                   （仅供 Electron 主进程推送 API Key）
+    GET    /v1/media/formats             （已挂载的格式处理器声明的格式，前端据此放行文件）
+WebSocket:
+    /v1/events     任务 / 模型状态推送
+    /v1/realtime   实时转写会话
+"""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import logging
+import os
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from typing import Callable
+
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import TypeAdapter, ValidationError
+
+from . import __version__
+from .config import Settings
+from .engines.manager import EngineManager, NoModelError, engine_unavailable_reason, resolve_device
+from .events import EventHub
+from .live import LiveSession
+from . import components
+from .components import normalize_pypi_index
+from .llm.runtime import normalize_github_proxy
+from .llm.server import LlmServerError
+from .llm.service import LlmService
+from .media import supported_formats
+from .models.store import ModelStore
+from .net import LocalOnlyMiddleware
+from .schemas import (
+    CreateTasksRequest,
+    ImportGgufRequest,
+    ImportLiveInput,
+    ImportModelRequest,
+    LiveClientMessage,
+    LiveStart,
+    ModelEvent,
+    ModelRemovedEvent,
+    RetryTaskRequest,
+    Segment,
+    SecretsPayload,
+    StartLlmServerRequest,
+    TranslateTaskRequest,
+    UpdateLlmConfigRequest,
+    UpdateTaskRequest,
+)
+from .tasks import TRANSLATE_TIMEOUT, TaskBusyError, TaskManager
+from .translate import BuiltinTranslator, TranslationError, create_translator
+
+log = logging.getLogger(__name__)
+
+_live_message = TypeAdapter(LiveClientMessage)
+
+
+@dataclass
+class AppState:
+    settings: Settings
+    hub: EventHub
+    store: ModelStore
+    engines: EngineManager
+    tasks: TaskManager
+    llm: LlmService
+    secrets: dict[str, str] = field(default_factory=dict)
+    # 实时会话使用的 VAD 工厂（测试时替换为假实现）
+    vad_factory: Callable = None  # type: ignore[assignment]
+    # 文件任务翻译使用的翻译器工厂（测试时替换为假实现）
+    translator_factory: Callable = create_translator
+
+
+def build_state(
+    settings: Settings,
+    hub: EventHub | None = None,
+    engine_loader=None,
+    vad_factory=None,
+    llm_kwargs: dict | None = None,  # 测试注入：替代推理程序 / llama-server 命令
+    **task_kwargs,
+) -> AppState:
+    hub = hub or EventHub()
+    device = resolve_device(settings.device)
+    engines_ref: dict[str, EngineManager] = {}
+
+    def before_delete(model_id: str) -> None:
+        # 翻译模型由删除接口经 LlamaServer.remove_model 先停止服务（需在事件循环中持锁），这里只管语音识别引擎
+        if "e" in engines_ref:
+            engines_ref["e"].unload(model_id)
+
+    store = ModelStore(
+        settings.models_dir,
+        publish=lambda info: hub.publish(ModelEvent(model=info).dump()),
+        engine_unavailable_reason=engine_unavailable_reason,
+        before_delete=before_delete,
+        publish_removed=lambda mid: hub.publish(ModelRemovedEvent(id=mid).dump()),
+    )
+    engines = EngineManager(store, device, settings.max_loaded_models, loader=engine_loader)
+    engines_ref["e"] = engines
+    llm = LlmService(settings.data_dir, store.llm_model, hub.publish, **(llm_kwargs or {}))
+    tasks = TaskManager(settings.tasks_file, engines, hub.publish, **task_kwargs)
+    if vad_factory is None:
+        from .vad import StreamingVad
+
+        vad_factory = StreamingVad
+    return AppState(
+        settings=settings,
+        hub=hub,
+        store=store,
+        engines=engines,
+        tasks=tasks,
+        llm=llm,
+        vad_factory=vad_factory,
+        translator_factory=functools.partial(create_translator, llm=llm),
+    )
+
+
+def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozenset()) -> FastAPI:
+    """extra_allowed_clients：除本机外额外放行的连接来源，仅测试使用。"""
+    background: set[asyncio.Task] = set()  # 接口发起的后台任务（保存强引用，防止被回收）
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        state.hub.bind(asyncio.get_running_loop())
+        state.tasks.start()
+        # 开放给其他程序使用时，自动加载上次的翻译模型（后台进行，不阻塞启动）
+        autostart = asyncio.create_task(state.llm.server.autostart())
+        log.info("Audioer 后端已启动：设备 %s，数据目录 %s", state.engines.device, state.settings.data_dir)
+        yield
+        autostart.cancel()
+        await state.tasks.stop()
+        await state.store.shutdown()
+        await state.llm.shutdown()
+        state.engines.unload_all()
+
+    app = FastAPI(title="Audioer Backend", version=__version__, lifespan=lifespan)
+    # 渲染进程来自 file:// 或 Vite 开发服务器；后端只监听回环地址
+    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+    # 最后添加的中间件位于最外层：先拒绝非本机来源，再处理 CORS 等
+    app.add_middleware(LocalOnlyMiddleware, extra_allowed=extra_allowed_clients)
+
+    @app.exception_handler(Exception)
+    async def unhandled_error(request: Request, exc: Exception) -> JSONResponse:
+        """未处理的异常：日志里记录完整堆栈，响应中返回异常类型与消息，前端异常详情可直接看到原因。"""
+        log.error("接口异常：%s %s", request.method, request.url.path, exc_info=exc)
+        return JSONResponse(status_code=500, content={"detail": f"后端内部错误：{type(exc).__name__}: {exc}"})
+
+    # ------------------------------------------------------------ 健康检查
+
+    @app.get("/v1/health")
+    def health() -> dict:
+        info: dict = {
+            "status": "ok",
+            "version": __version__,
+            "device": state.engines.device,
+            "pid": os.getpid(),
+            "instance": state.settings.instance,
+            "dataDir": str(state.settings.data_dir),
+        }
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                free, total = torch.cuda.mem_get_info()
+                info["gpu"] = {
+                    "name": torch.cuda.get_device_name(0),
+                    "vramFreeMB": free // 2**20,
+                    "vramTotalMB": total // 2**20,
+                }
+        except Exception:  # noqa: BLE001
+            pass
+        info["loadedModels"] = state.engines.loaded_ids()
+        def engine_state(e: str) -> str:
+            reason = engine_unavailable_reason(e)
+            if reason:
+                return reason
+            comp = components.manager().missing(e)
+            return f"需安装 {comp.name} 运行组件（下载模型时自动安装）" if comp is not None else "ok"
+
+        info["engines"] = {e: engine_state(e) for e in ("faster-whisper", "qwen3-asr", "hf-transformers", "llama.cpp")}
+        return info
+
+    # ------------------------------------------------------------ 媒体格式
+
+    @app.get("/v1/media/formats")
+    def media_formats() -> dict:
+        """可添加的音视频格式（各格式处理器声明的扩展名与类别）。"""
+        return {"formats": supported_formats()}
+
+    # ------------------------------------------------------------ 模型
+
+    @app.get("/v1/models")
+    def list_models() -> list[dict]:
+        return [m.dump() for m in state.store.list()]
+
+    @app.post("/v1/models/{model_id}/download", status_code=202)
+    async def download_model(
+        model_id: str,
+        source: str = "huggingface",
+        threads: int = 8,
+        github_proxy: str | None = None,
+        pypi: str | None = None,
+    ) -> None:
+        """source：huggingface / hf-mirror / modelscope；github_proxy：翻译模型顺带安装推理程序时使用的 GitHub 代理前缀；
+        pypi：模型依赖的运行组件（如 Qwen3-ASR）尚未安装、需先安装时使用的 PyPI 索引（默认官方源）。"""
+        try:
+            proxy = normalize_github_proxy(github_proxy)  # 先校验，避免下载已开始后才报错
+            await state.store.download(model_id, source, threads, normalize_pypi_index(pypi))
+        except KeyError:
+            raise HTTPException(404, "未知模型")
+        except (RuntimeError, ValueError) as exc:
+            raise HTTPException(400, str(exc))
+        # 下载翻译模型时一并安装推理程序（一条龙：下载完即可使用）
+        entry = state.store.entry(model_id)
+        if entry is not None and entry.kind == "llm" and state.llm.runtime.info().status in ("missing", "error"):
+            await state.llm.runtime.install(proxy)
+
+    @app.post("/v1/models/import-gguf")
+    def import_gguf(body: ImportGgufRequest) -> dict:
+        """导入本地 GGUF 文件作为翻译模型（原地引用，不复制），按文件名与元数据识别翻译档案。"""
+        try:
+            return state.store.import_gguf(body.path).dump()
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.get("/v1/models/{model_id}/manual")
+    def manual_info(model_id: str) -> dict:
+        """手动下载说明：仓库地址、目标目录、关键文件。"""
+        try:
+            return {"entries": state.store.manual_info(model_id)}
+        except KeyError:
+            raise HTTPException(404, "未知模型")
+
+    @app.post("/v1/models/{model_id}/verify")
+    def verify_model(model_id: str) -> dict:
+        """校验手动放入目标目录的文件，完整则标记为已安装。"""
+        try:
+            return state.store.verify(model_id).dump()
+        except KeyError:
+            raise HTTPException(404, "未知模型")
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.post("/v1/models/{model_id}/import")
+    def import_model(model_id: str, body: ImportModelRequest) -> dict:
+        """登记用户自己的模型目录（不复制文件）。"""
+        try:
+            return state.store.import_dir(model_id, body.entry_id, body.path).dump()
+        except KeyError:
+            raise HTTPException(404, "未知模型")
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.post("/v1/models/{model_id}/cancel", status_code=204)
+    async def cancel_download(model_id: str) -> None:
+        await state.store.cancel(model_id)
+
+    @app.delete("/v1/models/{model_id}", status_code=204)
+    async def delete_model(model_id: str) -> None:
+        entry = state.store.entry(model_id)
+        if entry is None:
+            raise HTTPException(404, "未知模型")
+        try:
+            if entry.kind == "llm":
+                # 翻译模型：持服务锁停止正在运行的该模型后再删除，防止删除期间被翻译请求重新加载
+                await state.llm.server.remove_model(model_id, lambda: state.store.delete(model_id))
+            else:
+                await asyncio.to_thread(state.store.delete, model_id)
+        except KeyError:
+            raise HTTPException(404, "未知模型")
+
+    # ------------------------------------------------------------ 内置推理服务
+
+    @app.get("/v1/llm")
+    def llm_state() -> dict:
+        return state.llm.state().dump()
+
+    @app.post("/v1/llm/runtime/install", status_code=202)
+    async def install_runtime(github_proxy: str | None = None) -> None:
+        """下载并安装 llama.cpp 推理程序（后台进行，进度经 /v1/events 的 llm 事件推送）。
+
+        github_proxy：GitHub 加速代理前缀（如 https://gh-proxy.com/），不传则直连 GitHub。
+        """
+        try:
+            await state.llm.runtime.install(normalize_github_proxy(github_proxy))
+        except (RuntimeError, ValueError) as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.post("/v1/llm/runtime/cancel", status_code=204)
+    async def cancel_runtime_install() -> None:
+        await state.llm.runtime.cancel()
+
+    @app.delete("/v1/llm/runtime", status_code=204)
+    async def remove_runtime() -> None:
+        try:
+            await state.llm.remove_runtime()
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc))
+
+    @app.post("/v1/llm/server/start", status_code=202)
+    async def start_llm_server(body: StartLlmServerRequest) -> None:
+        """以指定模型启动内置服务（加载在后台进行，状态经 llm 事件推送）。"""
+        try:
+            state.llm.server.check(body.model_id)
+        except LlmServerError as exc:
+            raise HTTPException(400, str(exc))
+        task = asyncio.create_task(state.llm.server.start(body.model_id))
+        # 事件循环只弱引用任务：保存引用直到完成。启动失败的原因已体现在服务状态中，这里只取走异常避免警告
+        background.add(task)
+        task.add_done_callback(background.discard)
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+
+    @app.post("/v1/llm/server/stop", status_code=204)
+    async def stop_llm_server() -> None:
+        await state.llm.server.stop()
+
+    @app.put("/v1/llm/server/config")
+    async def update_llm_config(body: UpdateLlmConfigRequest) -> dict:
+        """修改内置服务设置；运行中会用新设置重启。"""
+        await state.llm.server.update_config(body.idle_seconds, body.expose, body.port)
+        return state.llm.state().dump()
+
+    # ------------------------------------------------------------ 文件任务
+
+    def _task_or_404(task_id: str):
+        try:
+            return state.tasks.get(task_id)
+        except KeyError:
+            raise HTTPException(404, "任务不存在")
+
+    @app.get("/v1/tasks")
+    def list_tasks() -> list[dict]:
+        return [t.dump() for t in state.tasks.list()]
+
+    @app.post("/v1/tasks", status_code=201)
+    def create_tasks(body: CreateTasksRequest) -> list[dict]:
+        return [t.dump() for t in state.tasks.create(body.inputs, body.options)]
+
+    @app.post("/v1/tasks/import", status_code=201)
+    def import_live(body: ImportLiveInput) -> dict:
+        return state.tasks.import_live(body).dump()
+
+    @app.post("/v1/tasks/{task_id}/cancel", status_code=204)
+    def cancel_task(task_id: str) -> None:
+        _task_or_404(task_id)
+        state.tasks.cancel(task_id)
+
+    @app.post("/v1/tasks/{task_id}/retry", status_code=204)
+    def retry_task(task_id: str, body: RetryTaskRequest | None = None) -> None:
+        """重新转写；请求体可带新的转写设置（只作用于该任务）。"""
+        _task_or_404(task_id)
+        try:
+            state.tasks.retry(task_id, body.options if body else None)
+        except TaskBusyError as exc:
+            raise HTTPException(409, str(exc))
+
+    @app.patch("/v1/tasks/{task_id}")
+    def update_task(task_id: str, body: UpdateTaskRequest) -> dict:
+        _task_or_404(task_id)
+        try:
+            return state.tasks.rename(task_id, body.file_name).dump()
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.delete("/v1/tasks/{task_id}", status_code=204)
+    def remove_task(task_id: str) -> None:
+        state.tasks.remove(task_id)
+
+    @app.put("/v1/tasks/{task_id}/segments", status_code=204)
+    def save_segments(task_id: str, segments: list[Segment]) -> None:
+        _task_or_404(task_id)
+        try:
+            state.tasks.save_segments(task_id, segments)
+        except TaskBusyError as exc:
+            raise HTTPException(409, str(exc))
+
+    @app.post("/v1/tasks/{task_id}/translate", status_code=202)
+    async def translate_task(task_id: str, body: TranslateTaskRequest) -> None:
+        """翻译整个任务（覆盖已有译文），进度经 /v1/events 推送。异步接口：翻译协程运行在事件循环中。"""
+        _task_or_404(task_id)
+        try:
+            translator = state.translator_factory(body.translator, state.secrets, timeout=TRANSLATE_TIMEOUT)
+        except TranslationError as exc:
+            raise HTTPException(400, str(exc))
+        try:
+            state.tasks.start_translation(task_id, body.target, translator)
+        except TaskBusyError as exc:
+            await translator.aclose()
+            raise HTTPException(409, str(exc))
+
+    @app.post("/v1/tasks/{task_id}/translate/cancel", status_code=204)
+    def cancel_translation(task_id: str) -> None:
+        _task_or_404(task_id)
+        state.tasks.cancel_translation(task_id)
+
+    # ------------------------------------------------------------ 密钥
+
+    @app.put("/v1/secrets", status_code=204)
+    def put_secrets(body: SecretsPayload) -> None:
+        # 整体替换：主进程每次推送全部密钥，删除的密钥随之消失
+        state.secrets = dict(body.secrets)
+
+    # ------------------------------------------------------------ 推送
+
+    @app.websocket("/v1/events")
+    async def events(ws: WebSocket) -> None:
+        await ws.accept()
+        try:
+            async for event in state.hub.subscribe():
+                await ws.send_json(event)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+
+    # ------------------------------------------------------------ 实时会话
+
+    @app.websocket("/v1/realtime")
+    async def realtime(ws: WebSocket) -> None:
+        await ws.accept()
+        send_lock = asyncio.Lock()
+
+        async def send(msg: dict) -> None:
+            async with send_lock:
+                await ws.send_json(msg)
+
+        session: LiveSession | None = None
+        warmup: asyncio.Task | None = None  # 内置翻译模型的预加载
+        try:
+            try:
+                first = _live_message.validate_python(await ws.receive_json())
+            except ValidationError as exc:
+                await send({"type": "error", "message": f"首条消息必须是 start：{exc.errors()[0]['msg']}"})
+                await ws.close()
+                return
+            if not isinstance(first, LiveStart):
+                await ws.close()
+                return
+            cfg = first.config
+
+            translator = None
+            if cfg.translation.enabled:
+                try:
+                    translator = create_translator(
+                        cfg.translator or _default_translator(cfg), state.secrets, llm=state.llm
+                    )
+                except TranslationError as exc:
+                    # 翻译配置有误不阻止转写，只提示
+                    await send({"type": "error", "message": f"翻译未启用：{exc}"})
+                if isinstance(translator, BuiltinTranslator):
+                    # 会话一开始就加载翻译模型，第一句话说完时模型已就绪
+                    warmup = asyncio.create_task(translator.warmup())
+
+            session = LiveSession(cfg, state.engines, send, vad=state.vad_factory(), translator=translator)
+            if not await session.start():
+                await ws.close()
+                return
+
+            while True:
+                msg = await ws.receive()
+                if msg["type"] == "websocket.disconnect":
+                    raise WebSocketDisconnect()
+                if msg.get("bytes") is not None:
+                    await session.feed(msg["bytes"])
+                elif msg.get("text") is not None:
+                    parsed = _live_message.validate_json(msg["text"])
+                    if parsed.type == "stop":
+                        await session.stop()
+                        session = None
+                        await ws.close()
+                        return
+        except WebSocketDisconnect:
+            pass
+        except NoModelError as exc:
+            await send({"type": "error", "message": str(exc)})
+        finally:
+            if session is not None:
+                await session.abort()
+            if warmup is not None and not warmup.done():
+                warmup.cancel()
+
+    return app
+
+
+def _default_translator(cfg):
+    from .schemas import TranslatorConfig
+
+    return TranslatorConfig(engine=cfg.translation.engine)

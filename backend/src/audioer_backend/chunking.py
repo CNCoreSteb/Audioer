@@ -1,0 +1,179 @@
+"""与模型无关的纯逻辑：语音区间合并成推理块、文本断句、时间戳对齐。"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass
+
+# ---------------------------------------------------------------- 推理块
+
+
+def group_regions(
+    regions: list[tuple[float, float]],
+    *,
+    max_len: float = 28.0,
+    max_gap: float = 2.0,
+) -> list[tuple[float, float]]:
+    """把 VAD 语音区间合并为不超过 max_len 秒的推理块。
+
+    相邻区间间隔不超过 max_gap 且合并后不超长时合并；单个超长区间等分切开。
+    Whisper 的输入窗口为 30 秒，Qwen3-ASR 对齐器单次上限 5 分钟，28 秒对两者都安全。
+    """
+    chunks: list[tuple[float, float]] = []
+    for start, end in regions:
+        if end <= start:
+            continue
+        if chunks:
+            cs, ce = chunks[-1]
+            if start - ce <= max_gap and end - cs <= max_len:
+                chunks[-1] = (cs, end)
+                continue
+        chunks.append((start, end))
+
+    out: list[tuple[float, float]] = []
+    for start, end in chunks:
+        length = end - start
+        if length <= max_len:
+            out.append((start, end))
+            continue
+        parts = int(-(-length // max_len))  # 向上取整
+        step = length / parts
+        out.extend((start + i * step, start + (i + 1) * step) for i in range(parts))
+    return out
+
+
+# ---------------------------------------------------------------- 断句
+
+_CJK = re.compile(r"[぀-ヿ㐀-䶿一-鿿豈-﫿]")
+_SENTENCE_END = "。！？!?…"
+_SENTENCE_END_LATIN = ".!?"
+_SOFT_BREAK = "，、；：,;:"
+_CLOSERS = "”」』）)\"'"
+
+
+def is_cjk(text: str) -> bool:
+    return bool(_CJK.search(text))
+
+
+def split_sentences(text: str, *, max_chars: int = 32) -> list[str]:
+    """按句末标点断句；过长的句子再按逗号等软断点切开。
+
+    max_chars 以 CJK 字符计（拉丁文本按 2.5 倍放宽，约等于同样的显示宽度）。
+    """
+    text = text.strip()
+    if not text:
+        return []
+    limit = max_chars if is_cjk(text) else int(max_chars * 2.5)
+
+    sentences: list[str] = []
+    buf = ""
+    for i, ch in enumerate(text):
+        buf += ch
+        nxt = text[i + 1] if i + 1 < len(text) else ""
+        # 拉丁句号后需跟空白才算句末（避免 3.14、e.g. 中间断开）
+        prev = buf[-2] if len(buf) >= 2 else ""
+        hard = (
+            ch in _SENTENCE_END
+            or (ch in _SENTENCE_END_LATIN and (nxt == "" or nxt.isspace()))
+            # 句末标点后紧跟的右引号 / 右括号归入本句，在它之后断开
+            or (ch in _CLOSERS and prev != "" and prev in _SENTENCE_END + _SENTENCE_END_LATIN)
+        )
+        soft = ch in _SOFT_BREAK and len(buf) >= limit * 0.6
+        if (hard or soft or len(buf) >= limit * 1.5) and nxt not in _SENTENCE_END + _CLOSERS:
+            if buf.strip():
+                sentences.append(buf.strip())
+            buf = ""
+    if buf.strip():
+        sentences.append(buf.strip())
+    return sentences
+
+
+# ---------------------------------------------------------------- 时间戳对齐
+
+
+@dataclass
+class TimedToken:
+    """对齐器 / 识别器给出的带时间戳的词或字。"""
+
+    text: str
+    start: float
+    end: float
+    probability: float | None = None
+
+
+def _norm(s: str) -> str:
+    # 去掉空白和标点后小写，用于在原文与对齐 token 之间做字符级匹配
+    return "".join(c.lower() for c in s if not (c.isspace() or unicodedata.category(c).startswith("P")))
+
+
+@dataclass
+class TimedSentence:
+    text: str
+    start: float
+    end: float
+    # 拼接后与 text 完全一致的分词（前端逐字高亮依赖这一点）
+    words: list[TimedToken]
+
+
+def align_sentences(
+    sentences: list[str],
+    tokens: list[TimedToken],
+    *,
+    fallback_start: float,
+    fallback_end: float,
+) -> list[TimedSentence]:
+    """把断好的句子映射到 token 时间戳上。
+
+    逐句消耗 token，直到消耗的规范化字符数覆盖该句；token 不足时按字数比例插值。
+    每个词的文本取自原句切片，保证 ``"".join(w.text) == sentence``（含标点与空格）。
+    """
+    out: list[TimedSentence] = []
+    ti = 0
+    total_chars = sum(len(_norm(s)) for s in sentences) or 1
+    cursor = fallback_start
+    for sentence in sentences:
+        need = len(_norm(sentence))
+        taken: list[TimedToken] = []
+        got = 0
+        while ti < len(tokens) and got < need:
+            tok = tokens[ti]
+            ti += 1
+            n = len(_norm(tok.text))
+            if n == 0:
+                continue
+            taken.append(tok)
+            got += n
+
+        if taken:
+            words = _slice_words(sentence, taken)
+            start, end = taken[0].start, taken[-1].end
+        else:
+            # 没有可用时间戳：按字数比例分配
+            span = (fallback_end - fallback_start) * max(need, 1) / total_chars
+            start, end = cursor, min(fallback_end, cursor + span)
+            words = []
+        cursor = end
+        out.append(TimedSentence(text=sentence, start=start, end=max(end, start + 0.05), words=words))
+    return out
+
+
+def _slice_words(sentence: str, tokens: list[TimedToken]) -> list[TimedToken]:
+    """按 token 在原句中的位置切片，得到拼接后等于原句的词列表。"""
+    words: list[TimedToken] = []
+    pos = 0
+    lowered = sentence.lower()
+    for i, tok in enumerate(tokens):
+        key = tok.text.strip().lower()
+        found = lowered.find(key, pos) if key else -1
+        end = found + len(key) if found >= 0 else min(len(sentence), pos + len(key))
+        if i == len(tokens) - 1:
+            end = len(sentence)  # 最后一个词吃掉句末标点
+        piece = sentence[pos:end]
+        if piece:
+            words.append(TimedToken(text=piece, start=tok.start, end=tok.end, probability=tok.probability))
+        pos = end
+    if pos < len(sentence) and words:
+        last = words[-1]
+        words[-1] = TimedToken(last.text + sentence[pos:], last.start, last.end, last.probability)
+    return words

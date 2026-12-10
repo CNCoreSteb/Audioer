@@ -1,0 +1,159 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+---
+
+## 🚨 核心规则（必须遵守）
+
+### 1. 文档创建/修改限制
+
+- ❌ **禁止每一步都主动创建任何文档**（例：YYYYMMDD-xx主题修复-step1），除非用户明确要求
+- ❌ **禁止主动修改与当前改动无关的文档**，除非用户明确要求
+- ✅ **主动修改所有有关文档**，除非用户明确不要求
+- ✅ **主动添加详细代码注释**，除非用户明确不要求
+- ✅ **所有文档必须创建在 `docs/` 目录下**，按主题建立子目录
+- ✅ **所有与主服务器相关但不强依赖的（小模块、临时使用等无法放入 docs 的），统一放在 `others/` 目录下**，按主题建立子目录
+- ✅ **所有系统依赖的独立小程序或者脚本放到 `scripts/` 目录下**，除非用户明确不要求
+- ✅ **所有管理员用到的工具脚本放到 `tools/` 目录下**，除非用户明确不要求
+
+### 2. 代码修改原则
+
+- ✅ 只修改与当前任务直接相关的代码
+- ❌ 不要进行"顺手"的重构或"改进"
+- ❌ 不要添加用户未要求的功能
+- ✅ 所有改进类或推荐修复和优化类除恶性bug以外均需要单独列出以询问用户
+
+- **重要说明**项目目前处在开发阶段，所有的为了改进服务器未来或重要改动的破坏性，无兼容性修改是可接受的，在修改一些内容的时候不需要任何兼容层，迁移层等
+
+### 3. Git 安全规则
+
+- ❌ 永远不要运行 `git push --force`、`git reset --hard`、`--no-verify`
+- ✅ 只有在用户明确指示时才执行 Git 操作
+
+### 4.Git 提交规范
+
+- **Language:** Code in English, commit messages and comments in Chinese
+- **Commit style:** 必须遵循 `提交类型(被修改的模块): 提交描述` 格式
+  - 提交类型：`feat` / `fix` / `refactor` / `perf` / `docs` / `chore` / `test` / `style`
+  - 被修改的模块：精简表示主要改动范围（如 `composite` / `himawari9` / `nmc_radar` / `dashboard` / `config` / `docker` 等）
+  - 提交描述：中文，简明说明改动意图
+  - 多行 body 用 HEREDOC 传入保证格式正确
+  - **禁止**附加 `Co-Authored-By` 或任何自动生成署名
+  - **禁止**不经过用户确认直接提交，每次必须将修改内容的 summary 展示给用户确认后再提交
+
+### 5.Python使用规范
+
+- ❌ **严禁直接调用python**（例： python，python3），除非用户明确要求
+- ❌ **严禁自行安装python或conda**，除非用户明确要求
+- ✅ **必须使用本地uv或全局uv进行操作**，除非用户明确不要求
+- ✅ **若Python项目初始时不存在本地uv环境，则必须使用uv进行初始化**，除非用户明确不要求
+
+### 个性化规定
+
+- 必须使用中文进行交流与代码注释编写
+- 每次对话结束时新建一行输出喵字
+
+---
+
+### 以下区域授权你可完全自主增加或修改
+
+## 项目概述
+
+Audioer：本地语音转文字桌面工具，主打中 / 英 / 日三语。
+
+- **核心功能**：实时转写 + 实时翻译（系统声音 WASAPI loopback / 麦克风，主窗口实时面板 + 置顶悬浮字幕）
+- **次要功能**：文件转写与字幕编辑（类似 Buzz）、导出 SRT / 双语 SRT / VTT / TXT / JSON
+- **目标引擎**：Qwen3-ASR（1.7B / 0.6B，配 Qwen3-ForcedAligner 出时间戳）、Whisper（faster-whisper）、kotoba-whisper
+- **翻译**：内置模型（后端托管 llama.cpp 的 llama-server，精选 Index-Translate 9B / 2B，可导入本地 GGUF；新安装默认）、本地服务（任意 OpenAI 兼容服务，如 Ollama）或云端 API（OpenAI 兼容 / DeepL），设置中可切换
+- **开发机**：Windows 10 + RTX 4090 24GB；全局 Python 为 3.14，后端需用 uv 固定 3.12（多数 ASR 依赖尚无 3.14 wheel）
+
+```
+app/       Electron + React 桌面前端（自动托管后端；AUDIOER_DEMO=1 时使用 MockApi 演示数据）
+backend/   Python 推理后端（FastAPI，uv 管理，Python 3.12，torch 2.14.1+cu126）
+```
+
+## 命令速查
+
+前端（在 `app/` 下，包管理器为 pnpm）：
+
+```bash
+pnpm install
+pnpm dev          # Electron 开发模式（热更新）
+pnpm dev:web      # 仅渲染进程，浏览器调 UI：http://localhost:5199（无 Electron API，走浏览器降级）
+pnpm typecheck    # tsc 检查 main/preload 与 renderer 两套配置
+pnpm test         # vitest 单元测试
+pnpm build
+node scripts/smoke.mjs <媒体目录> <截图目录>   # 先 pnpm build；驱动真实 Electron 走完整流程并截图
+```
+
+- 端到端脚本会把 `<媒体目录>` 里第一个 `.wav` 作为虚拟麦克风输入（Chromium `--use-file-for-fake-audio-capture`），所有检查项打印 ✓/✗，失败时退出码非 0
+- 改动 UI 或实时链路后，应跑 `pnpm typecheck && pnpm test`，涉及交互的改动再跑一次 smoke 并查看截图
+- **测试绝不能读写用户真实数据**：Electron 测试脚本一律通过 `scripts/test-profile.mjs` 使用临时 `--user-data-dir` 并指定测试数据目录（默认数据目录即用户真实的 `data/`，测试中不能切换过去或在其中下载 / 删除模型）
+- `scripts/smoke.mjs` 以 `AUDIOER_DEMO=1` 运行（不启动后端），覆盖实时、文件转写、编辑，以及任务操作（重命名、翻译与编辑译文、改设置重新转写、侧边栏拖动调宽、删除确认 / 今日不再提示 / 批量删除确认）
+- 启动真实后端的测试用 `makeTestProfile({ port })` 换一个端口：用户自己的后端可能正在 8765 上运行，应用会直接复用它而读到用户的任务
+- `scripts/smoke-backend.mjs <语音目录> <工作目录> [翻译地址] [翻译模型]`：由应用托管真实后端的端到端检查，覆盖自动启动、多线程下载、转写、实时翻译、手动导入、数据目录切换、退出结束后端（需 8765 端口空闲；会下载 Whisper turbo，结束时删除）
+- `scripts/smoke-llm.mjs <gguf 文件> <工作目录> [--llama-zip <zip> | --llama-dir <目录>]`：内置翻译模型的端到端检查（真实后端，端口 8771，数据目录结束时删除）：安装推理程序（`--llama-zip` 在本机提供官方安装包，免从 GitHub 下载；`--llama-dir` 模拟 exe 旁预装的 llama.cpp/）、导入 GGUF、加载、翻译任务与术语表、开放接口与 Key、移除模型、退出后无残留 llama-server
+- pnpm 12 默认拦截依赖的构建脚本，允许列表在 `app/pnpm-workspace.yaml` 的 `allowBuilds`（electron 需要下载二进制）
+
+打包（在 `app/` 下，详见 `docs/development/README.md`“打包”与“发布”）：
+
+```bash
+pnpm dist                # 精简版：便携 zip + 安装程序（release/，首次运行时在线安装运行环境）
+pnpm dist:full           # 另加完整版：预装运行环境的安装程序 + 便携 7z（会下载约 3 GB；--mirror=auto|official|china）
+node scripts/smoke-package.mjs <zip|7z> <工作目录> <语音目录> [--measure-only] [--gguf=<文件>]   # 解压并验证便携版（含 Qwen3-ASR 运行组件按需安装；--gguf：安装推理程序并加载该翻译模型，确认用上 GPU）
+pnpm icons               # 由 resources/icon.svg 与 icon-small.svg 重新生成 resources/icon.ico
+```
+
+- 应用图标：`resources/icon.svg`（40 px 及以上）与 `resources/icon-small.svg`（32 px 及以下，按 32 像素网格对齐、坐标取偶数，16 px 下也落在整像素上）是源文件，改图形时两份同步修改；`icon.ico` 为生成产物（提交到仓库），供 exe / 安装程序（`electron-builder.yml` 的 `win.icon`）与开发时的窗口图标使用；标题栏直接引用 `icon.svg`
+- 打包版用附带的 Python（`resources/python`）以 `python -m audioer_backend` 启动后端，依赖目录经 PYTHONPATH 指定（`src/main/runtime.ts`）；运行环境缺失时进入 setup 状态显示安装向导
+- 四种产物：精简 / 完整 × 安装版（NSIS）/ 便携版；完整版把运行环境预装在 exe 旁的 `runtime/`（完整安装版由 electron-builder `--prepackaged` 生成，NSIS 上限 2 GB；完整便携版用 7z，因为 zip 会超过 GitHub Release 单文件 2 GB 上限）。两种版本都不预装模型、llama.cpp 与运行组件，新增预装内容前先确认压缩后仍小于 2 GB
+- 运行环境安装逻辑只有一份（`RuntimeInstaller`）：首次运行与完整版构建（`Audioer.exe --install-runtime=<目录>`）共用
+- **运行组件**（后端 `components.py`）：只有个别引擎用到、体积大的依赖不进基础运行环境，第一次下载用到它的模型时由后端用附带的 uv 装进同一 runtime 目录（目前只有 `qwen`：Qwen3-ASR 的依赖，约 180 MB）。打包时 `package.mjs` 把带可选组导出的清单减去基础清单得到 `resources/backend/components/<id>.txt`；主进程经 `AUDIOER_RUNTIME_DIR` / `AUDIOER_UV` / `AUDIOER_COMPONENTS_DIR` 告知后端。模型的 `needsComponent` 表示需装组件，下载接口的 `pypi` 参数为其 PyPI 索引，`downloadPhase` 区分装组件与下载文件；组件未装时 `EngineManager.usable` 为 false。开发环境（`uv run --extra qwen`）组件随环境安装，没有这些环境变量。新增可选依赖组要按需安装时，在 `components.py` 的 `COMPONENTS` 与 `package.mjs` 的 `COMPONENTS` 同时登记
+- llama.cpp 推理程序的安装逻辑也只有一份（后端 `llm/runtime.py`）：应用内安装（下载翻译模型时顺带安装）；`-m audioer_backend.llm install <目录>` 可生成预装目录，主进程发现 exe 旁的 `llama.cpp/llama-server.exe` 时经 `AUDIOER_LLAMA_CPP_DIR` 告知后端（显示为预装、不可卸载）
+- 依赖变更后需重新 `uv lock`；打包时由 `uv export` 生成带哈希的 requirements，清单哈希变化会让已安装的运行环境失效并提示重装（组件清单变化则组件视为未安装，下次使用时重装）
+- **CI / 发布**：`.github/workflows/ci.yml` 在推送 dev / main 与 PR 时于 Windows 上跑前端 typecheck + test 与后端 pytest（不装 qwen 可选组）；`release.yml` 在推送 `v*` tag 时校验 tag 与 `app/package.json`、`backend/pyproject.toml` 的版本一致，构建四种产物与 SHA256SUMS.txt 并创建草稿 Release（手动运行只上传构件）。Actions 中的 pnpm / uv 版本固定，升级本地工具链时同步修改
+- 许可证 GPL-3.0（根目录 `LICENSE`）；用户文档是根目录 `README.md`（中文）与 `README.en.md`（英文），两份同步修改，截图在 `docs/images/`；开发文档在 `docs/development/`
+
+后端（在 `backend/` 下，一律经 uv）：
+
+```bash
+uv sync --extra qwen      # 安装依赖（含 Qwen3-ASR 可选组）
+uv run audioer-backend    # 手动启动（桌面应用平时会自动托管）；修改代码后需重启
+uv run pytest             # 测试（假引擎 / 假 VAD，不需要 GPU）
+uv run python scripts/e2e_real.py <语音目录> [--translator-url ...]   # 真实模型验证
+```
+
+- 运行中的后端会锁住 `.venv\Scripts\audioer-backend.exe`，执行 `uv add` / `uv sync` 前先停止后端
+- Windows 终端为 GBK，查看中文输出时加 `PYTHONUTF8=1 PYTHONIOENCODING=utf-8`
+- 数据目录默认为运行目录下的 `data/`（开发时即仓库根目录 `data/`，已 gitignore），存放模型、tasks.json、录音；测试产生的数据记得清理
+
+## 架构要点
+
+- **前后端契约在 `app/src/shared/`**：`types.ts`（Task / Segment / ModelInfo）与 `realtime.ts`（实时协议）。后端 Pydantic 模型必须与之一一对应，改契约时两端同时改
+- **实时协议**：WebSocket `/v1/realtime`。客户端先发 `{type:'start', config}`，再发 PCM16 / 16kHz / 单声道二进制帧（约 100ms 一帧），最后发 `{type:'stop'}`；服务端回 `partial`（可变假设，覆盖上一条）/ `final`（定稿）/ `translation`（按 id 关联）/ `stats` / `error` / `ended`
+- **后端结构**：见 `backend/README.md`。实时会话 `live.py`（VAD 断句 + 中间结果 + 定稿 + 异步翻译）；GPU 推理经 `EngineManager` 的优先级锁串行化，实时请求优先，文件任务按 ≤28 s 的块逐块让行
+- **仅限本机访问**：后端暂无鉴权，监听地址强制为回环地址（非回环的 AUDIOER_HOST 拒绝启动），`net.LocalOnlyMiddleware` 再按连接来源拒绝非本机请求；修改网络相关代码时不得放开这两层限制
+- **后端托管**：`src/main/backend.ts`（`BackendManager`）用 `uv run --project backend --extra qwen audioer-backend` 启动，经环境变量传入数据目录、端口与实例标识；端口上已有他人启动的后端则复用（external），是本应用遗留的（health.instance 相同）则先结束；退出时 `taskkill /T /F` 结束进程树。主进程配置（数据目录、端口、实例标识）存于 userData/audioer-config.json（`src/main/config.ts`）
+- **启动页**：桌面版（非演示模式）启动时显示 `features/launch/LaunchScreen.tsx`，直到首次连上后端（`useBackend.launched`）；启动失败可重试、查看日志或先进入应用。之后后端重启 / 出错只在标题栏提示，不再回到启动页
+- **音视频格式兼容**：解码在后端 `media/`（`MediaHandler` + 注册表，默认 PyAV 兜底），新格式实现 handler 并 `register_handler` 即可；前端 `app/src/shared/media.ts` 是格式注册表（主进程文件对话框 / `media://` 白名单与 MIME、渲染进程拖放与选择、编辑器能否播放都以它为准），连上后端时经 `/v1/media/formats` 合并后端声明的格式。不能在应用内播放的格式（`playable: false`）不加载播放器与波形、不探测时长，但可正常转写
+- **取消任务**：前端统一用 `task-actions.ts` 的 `cancelTask`（立即本地置 `cancelRequested` 显示“正在取消…”，结束时 toast 提示结果）；后端处理中的任务置 `cancelRequested` 并立即推送，在解码中、模型加载后、等待 GPU、推理块之间检查取消（最多跑完当前块）
+- **任务操作**：每个任务可单独取消 / 重试 / 改设置重新转写 / 翻译（及取消）/ 重命名 / 删除，菜单项在 `features/queue/TaskMenu.tsx`（侧边栏与编辑器标题栏共用），对话框统一由 `TaskDialogs.tsx` 按 `useUi.taskDialog` 渲染。从下拉菜单打开对话框必须用 `task-actions.ts` 的 `openDialogFromMenu` + `handleMenuCloseAutoFocus`（等菜单退出动画结束再打开，否则焦点被抢）。翻译进行中字幕只读（`isEditable`）；重新转写 / 开始翻译时丢弃该任务的撤销记录；会让后端推送整个任务的操作前先 `flushSave`
+- **API 抽象**：`app/src/renderer/src/lib/api/types.ts` 的 `AudioerApi`。`lib/api/index.ts` 导出的 `api` 是可切换实现的代理：桌面版先用 `OfflineApi`，`store/backend.ts` 收到主进程“后端就绪”后切换为 `HttpApi`（`http.ts`），并通过 `apiVersion` 触发重新订阅与刷新；演示模式与无后端的浏览器调试用 `MockApi`；UI 层不感知差异
+- **Electron 进程划分**：
+  - `src/main/`：窗口、IPC、`media://` 协议（支持 HTTP Range，只放行媒体扩展名）、悬浮窗（`overlay.ts`）、系统声音捕获 / 录音落盘 / API Key（`system-services.ts`）
+  - `src/preload/`：唯一的桥 `window.audioer`，类型在 `bridge.d.ts`；渲染进程保持 `sandbox + contextIsolation`，不开 `nodeIntegration`
+  - `src/renderer/`：React 19 + Tailwind 4 + shadcn/ui（`components/ui/` 由 shadcn CLI 生成）+ zustand（`store/`）
+- **悬浮字幕窗**与主窗口是同一个 bundle，路由 `#/overlay`；状态由主窗口经主进程中转推送（`use-overlay-sync.ts`），两窗口共享 localStorage，设置变更靠 `storage` 事件同步
+- **内置翻译模型**：后端 `llm/`（`runtime.py` 固定版本的 llama.cpp 下载校验，升级时同时改版本号、SHA-256 与大小；`server.py` 托管 llama-server，同一时间只运行一个模型，启停 / 切换 / 删除都在一把 asyncio 锁内，结束进程放到线程池；`process.py` 作业对象保证后端崩溃时子进程随之结束）。llama-server 只监听 127.0.0.1 并强制 API Key，“允许其他程序使用”也只是固定端口与 Key，不得改为监听非回环地址。翻译档案在 `translate/profiles.py`（新增精选模型时在 `models/catalog.py` 的 `LLM_CATALOG` 绑定档案，前端 `lib/models.ts` 的目录同步加上）。前端状态在 `store/llm.ts`，由 `/v1/events` 的 `llm` 事件更新；导入的模型被移除时推送 `model-removed`。转写相关的模型选择要用 `useAsrModels()` / `isAsr` 排除翻译模型
+- **下载源**：全局设置（直连 / 国内镜像，及国内镜像下模型 / PyPI / PyTorch / GitHub 各自的镜像）定义在 `app/src/shared/download.ts`（镜像登记表 + `resolveSources`），保存在渲染进程 `store/settings.ts` 的 `download`，每次下载时解析后传出：模型下载与推理程序安装经查询参数 `source` / `github_proxy` / `pypi`（运行组件）传给后端（`models/sources.py`：HuggingFace / hf-mirror / 魔搭，魔搭缺少的条目按目录的 `modelscope_repo` 为空自动改用 hf-mirror），运行环境安装经 IPC 传给主进程（`RuntimeInstaller`）。测速在主进程 `source-probe.ts`（Chromium 网络栈），必须使用与真实下载程序同类的 User-Agent（uv / audioer-backend）：清华、北外等镜像拒绝浏览器 UA，中科大拒绝带 speedtest 字样的 UA。新增镜像时先用 `uv pip install --dry-run` 确认能解析锁定的依赖（PyTorch 镜像区分简单索引 `index` 与平铺目录 `flat`）
+- **API Key** 用 `safeStorage`（Windows DPAPI）加密存于 userData，渲染进程只能写入 / 删除 / 查询是否存在，不能读回明文；主进程经 `secrets:push-to-backend` 把明文直接 PUT 到本机后端 `/v1/secrets`（只允许回环地址），后端只存内存
+
+## 约定
+
+- **路径别名**：`@/` → `app/src/renderer/src/`，`@shared/` → `app/src/shared/`
+- **界面文案**：一律走 i18next，三份语言文件 `i18n/zh-CN.ts`、`en.ts`、`ja.ts`；`zh-CN.ts` 导出的类型是基准，新增 key 必须三份同时补齐（否则 typecheck 失败）
+- **中日文显示**：转写文本元素需带 `lang` 属性（如 `lang={task.detectedLanguage}`），以选用正确的字形（Han unification）；导出折行按字宽计算（CJK 记 1，拉丁字母记 0.5）
+- **纯逻辑放 `lib/` 并配测试**：字幕导出 `subtitle.ts`、片段编辑 `segments.ts`、PCM 处理 `audio/pcm.ts`；测试在相邻的 `__tests__/`
+- **Git 分支**：`dev` 用于开发，`main` 用于发布
+- **本项目提交模块名**：`app`（前端整体）/ `live`（实时转写）/ `overlay`（悬浮字幕）/ `editor`（字幕编辑器）/ `queue`（任务队列）/ `settings` / `i18n` / `main`（Electron 主进程）/ `shared`（前后端契约）/ `backend` / `docs`

@@ -1,0 +1,68 @@
+import pytest
+
+from audioer_backend.chunking import TimedToken, align_sentences, group_regions, split_sentences
+
+
+def test_group_regions_merges_close_regions_up_to_max_len():
+    regions = [(0.0, 5.0), (5.5, 10.0), (11.0, 20.0), (25.0, 27.0)]
+    assert group_regions(regions, max_len=28, max_gap=2) == [(0.0, 20.0), (25.0, 27.0)]
+
+
+def test_group_regions_splits_overlong_regions_evenly():
+    out = group_regions([(0.0, 70.0)], max_len=28)
+    assert len(out) == 3
+    assert out[0] == (0.0, 70 / 3)
+    assert out[-1][1] == 70.0
+
+
+def test_group_regions_respects_max_len_when_merging():
+    out = group_regions([(0.0, 20.0), (20.5, 30.0)], max_len=28)
+    assert out == [(0.0, 20.0), (20.5, 30.0)]
+
+
+def test_split_sentences_cjk_and_latin():
+    assert split_sentences("你好。今天天气不错！我们走吧") == ["你好。", "今天天气不错！", "我们走吧"]
+    assert split_sentences("Hello there. It costs 3.14 dollars! OK") == ["Hello there.", "It costs 3.14 dollars!", "OK"]
+    assert split_sentences("こんにちは。元気ですか？") == ["こんにちは。", "元気ですか？"]
+
+
+def test_split_sentences_keeps_closing_quotes_with_sentence():
+    assert split_sentences("他说：“好。”然后走了。") == ["他说：“好。”", "然后走了。"]
+
+
+def test_split_sentences_breaks_long_text_at_commas():
+    text = "这是一段非常非常长的没有句号的文字，" * 4
+    parts = split_sentences(text, max_chars=20)
+    assert len(parts) > 1
+    assert "".join(parts) == text.strip()
+
+
+def test_align_sentences_words_reconstruct_text_exactly():
+    tokens = [
+        TimedToken("Hello", 0.0, 0.4),
+        TimedToken("there", 0.5, 0.9),
+        TimedToken("It", 1.2, 1.3),
+        TimedToken("works", 1.4, 1.8),
+    ]
+    out = align_sentences(["Hello there.", "It works!"], tokens, fallback_start=0, fallback_end=2)
+    assert [s.text for s in out] == ["Hello there.", "It works!"]
+    assert (out[0].start, out[0].end) == (0.0, 0.9)
+    assert (out[1].start, out[1].end) == (1.2, 1.8)
+    for s in out:
+        assert "".join(w.text for w in s.words) == s.text
+
+
+def test_align_sentences_cjk_character_tokens():
+    tokens = [TimedToken(c, i * 0.2, i * 0.2 + 0.2) for i, c in enumerate("大家好欢迎收听")]
+    out = align_sentences(["大家好，", "欢迎收听。"], tokens, fallback_start=0, fallback_end=2)
+    assert out[0].end == pytest.approx(0.6)
+    assert out[1].start == pytest.approx(0.6)
+    assert "".join(w.text for w in out[1].words) == "欢迎收听。"
+
+
+def test_align_sentences_without_tokens_interpolates():
+    out = align_sentences(["一二三。", "四五六七八九。"], [], fallback_start=10, fallback_end=20)
+    assert out[0].start == 10
+    assert out[1].end == 20
+    assert out[0].end < out[1].start + 1e-9
+    assert out[0].words == []

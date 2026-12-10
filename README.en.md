@@ -1,0 +1,153 @@
+<div align="center">
+
+<img src="app/resources/icon.svg" width="88" alt="Audioer">
+
+# Audioer
+
+A desktop speech-to-text app that runs entirely on your PC: live captions, live translation, file transcription and subtitle editing — built for Chinese, English and Japanese.
+
+[![CI](https://github.com/CNCoreSteb/Audioer/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/CNCoreSteb/Audioer/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/CNCoreSteb/Audioer?include_prereleases&label=release)](https://github.com/CNCoreSteb/Audioer/releases)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
+![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20x64-0078D6)
+
+[简体中文](README.md) · **English**
+
+</div>
+
+![Live transcription and translation](docs/images/live.png)
+
+## Features
+
+- **Live transcription** — capture whatever your PC is playing (lectures, meetings, videos, streams) or your microphone, with captions as people speak; record at the same time and save the session as a task to edit later
+- **Live translation** — translate each sentence into Chinese / English / Japanese; an always-on-top caption overlay with adjustable font size, opacity and line count, click-through when locked
+- **File transcription** — drop in audio or video files to queue them; cancel, retry or re-run with different settings at any time; word-level timestamps
+- **Subtitle editor** — edit source text and translation side by side with the player and waveform: split, merge, retime, find & replace, undo / redo
+- **Export** — SRT, bilingual SRT, WebVTT, plain text (optionally timed), JSON with word timestamps
+- **Fully local** — recognition and the built-in translator run on your machine; audio never leaves it, and the backend only accepts local connections
+- **Built-in translation model** — ships with a llama.cpp inference service: download a curated Index-Translate model in one click or import your own GGUF; or connect a local server (Ollama, LM Studio…) or a cloud API (OpenAI-compatible / DeepL)
+- **Mirror friendly** — switch every download to mainland-China mirrors (ModelScope, TUNA, Aliyun…) in one click, with a speed test to pick the fastest
+
+<table>
+  <tr>
+    <td><img src="docs/images/editor.png" alt="Subtitle editor"></td>
+    <td><img src="docs/images/models.png" alt="Model manager"></td>
+  </tr>
+</table>
+
+## Download
+
+Get the latest version from [Releases](https://github.com/CNCoreSteb/Audioer/releases). Each release comes in four packages:
+
+| | Installer | Portable (unzip and run) |
+|---|---|---|
+| **Lite** — installs the runtime on first launch (about 3 GB download) | `*-lite-setup.exe` (~130 MB) | `*-lite-portable.zip` (~190 MB) |
+| **Full** — runtime included, ready to use | `*-full-setup.exe` (~1.6 GB) | `*-full-portable.7z` (~1.6 GB) |
+
+- Pick Lite on a good connection for the smallest download; pick Full for machines with restricted network access, or to skip the first-run setup
+- The installer installs per user (no admin rights needed) and keeps data in `%LOCALAPPDATA%\Audioer\data`, which survives uninstalling and upgrading; the portable versions keep data in `data/` next to the app
+- The full portable package is a 7z archive: Windows 11 File Explorer can extract it; on Windows 10 use [7-Zip](https://www.7-zip.org/) or a similar tool
+- Neither version includes models; the llama.cpp inference program and the Qwen3-ASR runtime component are also downloaded the first time they are needed
+- The packages are not code-signed, so Windows SmartScreen will warn on first launch: click "More info → Run anyway"
+
+### System requirements
+
+- Windows 10 / 11 x64
+- An NVIDIA GPU is recommended (4 GB+ VRAM, driver with CUDA 12 support); without one, Audioer falls back to the CPU, which is slower
+- Disk space: about 5 GB for the runtime, plus the models you use
+
+## Getting started
+
+1. Launch Audioer. On first launch the Lite version shows a setup wizard that tests the download sources and recommends the faster one — click Install and wait
+2. Open **Models** and download a speech recognition model (suggested: Qwen3-ASR for Chinese, kotoba-whisper for Japanese, Whisper turbo for English)
+3. **Live**: pick a source (system audio / microphone / both) and press Start; turn on live translation and the caption overlay if you need them
+4. **Files**: drop audio or video files on the Transcribe page, then edit the subtitles and export
+5. **Translation**: download Index-Translate under Models → Translation (the inference program is installed automatically), or connect another service in Settings → Translation
+
+## Models
+
+Every model is downloaded inside the app; sizes and VRAM are approximate.
+
+| Speech recognition | Languages | Size | VRAM | Notes |
+|---|---|---|---|---|
+| Qwen3-ASR 1.7B | zh / en / ja | 6.1 GB | ~7 GB | Best for Chinese; Qwen3-ForcedAligner provides word timestamps |
+| Qwen3-ASR 0.6B | zh / en / ja | 3.5 GB | ~4 GB | Faster, less VRAM |
+| Whisper large-v3 turbo | zh / en / ja | 1.5 GB | ~2.2 GB | Best for English, fastest (faster-whisper) |
+| Whisper large-v3 | zh / en / ja | 2.9 GB | ~4 GB | Can translate directly into English |
+| kotoba-whisper v2.0 | ja | 1.4 GB | ~2.2 GB | Best for Japanese |
+
+| Translation | Size | VRAM | Notes |
+|---|---|---|---|
+| Index-Translate 9B (Q4_K_M) | 5.4 GB | ~5.5 GB | Recommended with 12 GB+ VRAM |
+| Index-Translate 2B (Q4_K_M) | 1.2 GB | ~1.7 GB | Recommended for smaller GPUs |
+| Local GGUF | — | — | Import a GGUF file you already have (registered in place, not copied) |
+
+The Qwen3-ASR dependencies (about 180 MB) are not part of the runtime; they are installed automatically the first time you download a Qwen3-ASR model.
+
+## Download sources
+
+Settings → Downloads switches between **Direct** (official sources: Hugging Face, PyPI, PyTorch, GitHub) and **China mirrors** (the default for the Chinese UI) with one click.
+The choice applies to model downloads, the first-run runtime installation, the Qwen3-ASR runtime component and the llama.cpp inference program.
+With mirrors, each kind of download can use its own mirror, and a speed test can switch everything to the fastest:
+
+| Download | Mirrors |
+|---|---|
+| Models | ModelScope (default; models it lacks — Whisper large-v3 turbo, kotoba — fall back to hf-mirror), hf-mirror.com |
+| Python packages | TUNA (default), Aliyun, Tencent Cloud, Huawei Cloud, USTC, BFSU, NJU, SJTU |
+| PyTorch | Aliyun (default), NJU, SJTU |
+| GitHub (inference program) | gh-proxy.com (default), ghfast.top, ghproxy.net, or a custom proxy prefix (third-party services; the download is still SHA-256 verified) |
+
+## Keyboard shortcuts
+
+| Keys | Action |
+|---|---|
+| `Ctrl+Shift+R` | Start / stop live transcription |
+| `Ctrl+O` | Add files |
+| `Space` | Play / pause |
+| `←` / `→` | Back / forward 5 s (1 s with `Shift`) |
+| `↑` / `↓` | Previous / next sentence |
+| `Enter` | Edit the current sentence |
+| `Ctrl+Enter` (while editing) | Split at the cursor |
+| `Tab` | Edit the next sentence |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / redo |
+| `Ctrl+F` | Find & replace |
+
+## FAQ
+
+**Downloads are slow or fail to connect?**
+Switch to China mirrors in Settings → Downloads if you are in mainland China, run the speed test and pick the fastest mirror.
+
+**Out of GPU memory, or recognition is slow?**
+Use a smaller model (Qwen3-ASR 0.6B, Whisper turbo); the Models page lists the VRAM each model needs. Without an NVIDIA GPU, models run on the CPU.
+
+**Where are models and recordings stored?**
+In the data folder — `%LOCALAPPDATA%\Audioer\data` for the installer, `data/` next to the app for the portable versions. You can change it in Settings → Backend.
+
+**Can it capture system audio?**
+Yes. "System audio" captures everything your PC plays (WASAPI loopback) without a virtual audio device.
+
+## Building from source
+
+You need Windows, Node.js 24, pnpm 12 and [uv](https://docs.astral.sh/uv/):
+
+```bash
+git clone https://github.com/CNCoreSteb/Audioer.git
+cd Audioer/app
+pnpm install
+pnpm dev          # development mode; the backend is set up and started with uv automatically
+pnpm dist         # build the Lite packages (pnpm dist:full also builds the Full packages)
+```
+
+See the [development guide](docs/development/README.md) (Chinese) for the project layout, tests, packaging and releases, and [backend/README.md](backend/README.md) for the backend API.
+
+## Acknowledgements
+
+Audioer is built on these excellent open-source projects and models:
+
+- Speech recognition: [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR), [faster-whisper](https://github.com/SYSTRAN/faster-whisper) ([CTranslate2](https://github.com/OpenNMT/CTranslate2)), [Whisper](https://github.com/openai/whisper), [kotoba-whisper](https://huggingface.co/kotoba-tech), [Silero VAD](https://github.com/snakers4/silero-vad)
+- Translation: [llama.cpp](https://github.com/ggml-org/llama.cpp), [Index-Translate](https://huggingface.co/IndexTeam)
+- App: [Electron](https://www.electronjs.org/), [React](https://react.dev/), [shadcn/ui](https://ui.shadcn.com/), [wavesurfer.js](https://wavesurfer.xyz/), [FastAPI](https://fastapi.tiangolo.com/), [PyTorch](https://pytorch.org/), [PyAV](https://github.com/PyAV-Org/PyAV) (FFmpeg), [uv](https://github.com/astral-sh/uv)
+
+## License
+
+Audioer is released under the [GNU General Public License v3.0](LICENSE). Each model downloaded in the app is subject to its own license.

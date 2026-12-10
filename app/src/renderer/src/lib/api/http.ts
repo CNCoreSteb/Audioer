@@ -1,0 +1,306 @@
+import type { ApiEvent, LlmServerConfig, LlmState, ModelInfo, Segment, Task, TranscriptionOptions } from '@shared/types'
+import type { LiveConfig, LiveEvent } from '@shared/realtime'
+import type { MediaKind } from '@shared/media'
+import { resolveSources } from '@shared/download'
+import { useSettings } from '@/store/settings'
+import type { AudioerApi, ImportLiveInput, LiveSession, ManualEntry, NewTaskInput, TranslateTaskInput } from './types'
+
+/** /v1/health 的返回内容（设置页展示用） */
+export interface BackendHealth {
+  status: string
+  version: string
+  device: string
+  gpu?: { name: string; vramFreeMB: number; vramTotalMB: number }
+  loadedModels: string[]
+  engines: Record<string, string>
+}
+
+/** 后端接口错误。消息保持简短（会直接显示在界面上）；请求信息写入堆栈，异常详情里可以看到。 */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly request?: { method: string; path: string; status?: number }
+  ) {
+    super(message)
+    this.name = 'ApiError'
+    if (request && this.stack) {
+      const [first, ...rest] = this.stack.split('\n')
+      const status = request.status !== undefined ? ` → HTTP ${request.status}` : ''
+      this.stack = [first, `    请求：${request.method} ${request.path}${status}`, ...rest].join('\n')
+    }
+  }
+}
+
+/**
+ * 真实后端（FastAPI）实现。REST 负责增删改查，/v1/events WebSocket 推送任务与下载进度，
+ * /v1/realtime WebSocket 承载实时转写会话。
+ */
+export class HttpApi implements AudioerApi {
+  readonly mode = 'http' as const
+  private listeners = new Set<(e: ApiEvent) => void>()
+  private reconnectDelay = 1000
+  private closed = false
+
+  constructor(
+    readonly baseUrl: string,
+    public health: BackendHealth
+  ) {
+    this.connectEvents()
+  }
+
+  private get wsBase(): string {
+    return this.baseUrl.replace(/^http/, 'ws')
+  }
+
+  // ------------------------------------------------------------ 事件推送
+
+  private events: WebSocket | null = null
+
+  dispose(): void {
+    this.closed = true
+    this.events?.close()
+  }
+
+  private connectEvents(): void {
+    if (this.closed) return
+    const ws = new WebSocket(`${this.wsBase}/v1/events`)
+    this.events = ws
+    ws.onopen = () => {
+      this.reconnectDelay = 1000
+    }
+    ws.onmessage = (msg) => {
+      const event = JSON.parse(msg.data as string) as ApiEvent
+      for (const l of this.listeners) l(event)
+    }
+    ws.onclose = () => {
+      // 后端重启时自动重连（指数退避，最长 10 秒）
+      setTimeout(() => this.connectEvents(), this.reconnectDelay)
+      this.reconnectDelay = Math.min(10_000, this.reconnectDelay * 2)
+    }
+  }
+
+  subscribe(listener: (event: ApiEvent) => void): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  // ------------------------------------------------------------ REST
+
+  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    let res: Response
+    try {
+      res = await fetch(this.baseUrl + path, {
+        method,
+        headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body)
+      })
+    } catch {
+      throw new ApiError('无法连接后端服务', { method, path })
+    }
+    if (!res.ok) {
+      // FastAPI 的错误格式为 {detail: string | 校验错误数组}；后端未处理的异常也会带上类型与消息
+      let detail = `后端返回 ${res.status} ${res.statusText}`.trim()
+      try {
+        const data = (await res.json()) as { detail?: unknown }
+        if (data.detail !== undefined) detail = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail)
+      } catch {
+        /* 非 JSON 响应，使用状态码描述 */
+      }
+      throw new ApiError(detail, { method, path, status: res.status })
+    }
+    if (res.status === 204 || res.status === 202) return undefined as T
+    return (await res.json()) as T
+  }
+
+  async listMediaFormats(): Promise<Array<{ ext: string; kind: MediaKind }>> {
+    const res = await this.request<{ formats: Array<{ ext: string; kind: MediaKind }> }>('GET', '/v1/media/formats')
+    return res.formats
+  }
+
+  listModels(): Promise<ModelInfo[]> {
+    return this.request('GET', '/v1/models')
+  }
+
+  async downloadModel(id: string): Promise<void> {
+    // 按全局下载源解析：模型源、翻译模型顺带安装推理程序时用的 GitHub 代理，
+    // 以及模型依赖的运行组件（如 Qwen3-ASR）尚未安装时用的 PyPI 索引
+    const { download, downloadThreads } = useSettings.getState()
+    const src = resolveSources(download)
+    const query = new URLSearchParams({ source: src.model, threads: String(downloadThreads), pypi: src.pypi })
+    if (src.githubProxy) query.set('github_proxy', src.githubProxy)
+    await this.request('POST', `/v1/models/${encodeURIComponent(id)}/download?${query}`)
+  }
+
+  async cancelDownload(id: string): Promise<void> {
+    await this.request('POST', `/v1/models/${encodeURIComponent(id)}/cancel`)
+  }
+
+  async deleteModel(id: string): Promise<void> {
+    await this.request('DELETE', `/v1/models/${encodeURIComponent(id)}`)
+  }
+
+  listTasks(): Promise<Task[]> {
+    return this.request('GET', '/v1/tasks')
+  }
+
+  createTasks(inputs: NewTaskInput[], options: TranscriptionOptions): Promise<Task[]> {
+    return this.request('POST', '/v1/tasks', { inputs, options })
+  }
+
+  async cancelTask(id: string): Promise<void> {
+    await this.request('POST', `/v1/tasks/${id}/cancel`)
+  }
+
+  async retryTask(id: string, options?: TranscriptionOptions): Promise<void> {
+    await this.request('POST', `/v1/tasks/${id}/retry`, options ? { options } : undefined)
+  }
+
+  async renameTask(id: string, fileName: string): Promise<void> {
+    await this.request('PATCH', `/v1/tasks/${id}`, { fileName })
+  }
+
+  async removeTask(id: string): Promise<void> {
+    await this.request('DELETE', `/v1/tasks/${id}`)
+  }
+
+  async saveSegments(id: string, segments: Segment[]): Promise<void> {
+    await this.request('PUT', `/v1/tasks/${id}/segments`, segments)
+  }
+
+  async translateTask(id: string, input: TranslateTaskInput): Promise<void> {
+    await this.request('POST', `/v1/tasks/${id}/translate`, input)
+  }
+
+  async cancelTranslation(id: string): Promise<void> {
+    await this.request('POST', `/v1/tasks/${id}/translate/cancel`)
+  }
+
+  importLiveSession(input: ImportLiveInput): Promise<Task> {
+    return this.request('POST', '/v1/tasks/import', input)
+  }
+
+  async manualInfo(modelId: string): Promise<ManualEntry[]> {
+    const res = await this.request<{ entries: ManualEntry[] }>('GET', `/v1/models/${encodeURIComponent(modelId)}/manual`)
+    return res.entries
+  }
+
+  verifyModel(modelId: string): Promise<ModelInfo> {
+    return this.request('POST', `/v1/models/${encodeURIComponent(modelId)}/verify`)
+  }
+
+  importModel(modelId: string, entryId: string, path: string): Promise<ModelInfo> {
+    return this.request('POST', `/v1/models/${encodeURIComponent(modelId)}/import`, { entryId, path })
+  }
+
+  // ------------------------------------------------------------ 内置推理服务
+
+  importGguf(path: string): Promise<ModelInfo> {
+    return this.request('POST', '/v1/models/import-gguf', { path })
+  }
+
+  getLlmState(): Promise<LlmState> {
+    return this.request('GET', '/v1/llm')
+  }
+
+  async installLlmRuntime(): Promise<void> {
+    const proxy = resolveSources(useSettings.getState().download).githubProxy
+    await this.request('POST', `/v1/llm/runtime/install${proxy ? `?github_proxy=${encodeURIComponent(proxy)}` : ''}`)
+  }
+
+  async cancelLlmRuntime(): Promise<void> {
+    await this.request('POST', '/v1/llm/runtime/cancel')
+  }
+
+  async removeLlmRuntime(): Promise<void> {
+    await this.request('DELETE', '/v1/llm/runtime')
+  }
+
+  async startLlmServer(modelId: string): Promise<void> {
+    await this.request('POST', '/v1/llm/server/start', { modelId })
+  }
+
+  async stopLlmServer(): Promise<void> {
+    await this.request('POST', '/v1/llm/server/stop')
+  }
+
+  updateLlmConfig(patch: Partial<LlmServerConfig>): Promise<LlmState> {
+    return this.request('PUT', '/v1/llm/server/config', patch)
+  }
+
+  async syncSecrets(): Promise<void> {
+    // 由主进程读取加密存储的密钥并直接发给后端，渲染进程拿不到明文
+    await window.audioer?.pushSecretsToBackend(this.baseUrl)
+  }
+
+  // ------------------------------------------------------------ 实时会话
+
+  startLive(config: LiveConfig, onEvent: (e: LiveEvent) => void): Promise<LiveSession> {
+    return WsLiveSession.open(`${this.wsBase}/v1/realtime`, config, onEvent)
+  }
+}
+
+/** 一次实时会话对应一条 WebSocket 连接。 */
+class WsLiveSession implements LiveSession {
+  private ended: Promise<void>
+  private resolveEnded!: () => void
+
+  private constructor(private readonly ws: WebSocket) {
+    this.ended = new Promise((r) => (this.resolveEnded = r))
+  }
+
+  static open(url: string, config: LiveConfig, onEvent: (e: LiveEvent) => void): Promise<WsLiveSession> {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(url)
+      ws.binaryType = 'arraybuffer'
+      const session = new WsLiveSession(ws)
+      let ready = false
+
+      ws.onopen = () => ws.send(JSON.stringify({ type: 'start', config }))
+      ws.onmessage = (msg) => {
+        const event = JSON.parse(msg.data as string) as LiveEvent
+        if (!ready) {
+          // 模型加载完成前的错误（如没有可用模型）直接让 start 失败
+          if (event.type === 'ready') {
+            ready = true
+            resolve(session)
+          } else if (event.type === 'error') {
+            reject(new ApiError(event.message))
+            ws.close()
+          }
+          return
+        }
+        if (event.type === 'ended') session.resolveEnded()
+        onEvent(event)
+      }
+      ws.onerror = () => {
+        if (!ready) reject(new ApiError('无法连接实时转写服务'))
+      }
+      ws.onclose = () => {
+        if (!ready) reject(new ApiError('实时转写连接已关闭'))
+        else session.resolveEnded()
+      }
+    })
+  }
+
+  sendAudio(pcm: Int16Array): void {
+    // 采集端的 Int16Array 总是基于普通 ArrayBuffer（来自 AudioWorklet 的转移）
+    if (this.ws.readyState === WebSocket.OPEN) this.ws.send(pcm as Int16Array<ArrayBuffer>)
+  }
+
+  async stop(): Promise<void> {
+    if (this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'stop' }))
+    // 等后端把剩余的定稿与翻译发完；超时则直接断开
+    await Promise.race([this.ended, new Promise((r) => setTimeout(r, 20_000))])
+    if (this.ws.readyState === WebSocket.OPEN) this.ws.close()
+  }
+}
+
+/** 探测后端是否在线；在线返回健康信息。 */
+export async function probeBackend(baseUrl: string, timeoutMs = 1500): Promise<BackendHealth | null> {
+  try {
+    const res = await fetch(`${baseUrl}/v1/health`, { signal: AbortSignal.timeout(timeoutMs) })
+    return res.ok ? ((await res.json()) as BackendHealth) : null
+  } catch {
+    return null
+  }
+}
