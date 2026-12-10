@@ -1,0 +1,136 @@
+# 打包发布：推送 v* tag 时构建精简版与完整版（各有便携版与安装版），并创建草稿 Release（检查后手动发布）。
+# 也可手动运行：只作为构件上传，用于检查打包流程（构件保留 3 天；完整版很大，默认不构建）。
+#
+# 发布步骤（详见 docs/development/README.md）：
+#   1. 同时修改 app/package.json 与 backend/pyproject.toml 的 version
+#   2. git tag v<版本> && git push origin v<版本>
+#   3. 等待本流程完成，在 Releases 页检查草稿后发布
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      full:
+        description: 同时构建完整版（预装运行环境，安装版与便携版各约 1.6 GB，会占用构件存储额度）
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  # tag 发布时总是构建完整版
+  BUILD_FULL: ${{ startsWith(github.ref, 'refs/tags/') || inputs.full }}
+
+jobs:
+  package:
+    name: 打包 Windows 版本
+    runs-on: windows-latest
+    # 完整版要压缩约 5 GB 的运行环境两次（7z 便携版 + 安装程序），本机就要约 40 分钟，runner 只有 4 核，留足余量
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 校验 tag 与版本号一致
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $tag = '${{ github.ref_name }}'.TrimStart('v')
+          $app = (Get-Content app/package.json -Raw | ConvertFrom-Json).version
+          $backend = (Select-String -Path backend/pyproject.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ($tag -ne $app -or $tag -ne $backend) {
+            Write-Error "tag $tag 与 app/package.json（$app）、backend/pyproject.toml（$backend）的版本号不一致"
+            exit 1
+          }
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.8.1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+      # 安装包附带的 uv 就是这里安装的 uv（scripts/package.mjs 从 PATH 复制），固定版本
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: 0.12.19
+          enable-cache: false
+
+      - name: 安装前端依赖
+        working-directory: app
+        run: pnpm install --frozen-lockfile
+      - name: 类型检查
+        working-directory: app
+        run: pnpm typecheck
+      - name: 单元测试
+        working-directory: app
+        run: pnpm test
+
+      - name: 打包精简版
+        if: env.BUILD_FULL != 'true'
+        working-directory: app
+        run: pnpm dist
+      # GitHub 的 runner 位于海外，预装运行环境时直连官方源
+      - name: 打包精简版与完整版
+        if: env.BUILD_FULL == 'true'
+        working-directory: app
+        run: pnpm dist:full --mirror=official
+
+      - name: 生成 SHA-256 校验和
+        working-directory: app/release
+        shell: pwsh
+        run: |
+          Get-ChildItem -File |
+            Where-Object { $_.Name -match '^Audioer-.+-win-x64-.+\.(zip|exe|7z)$' } |
+            ForEach-Object { '{0} *{1}' -f (Get-FileHash $_ -Algorithm SHA256).Hash.ToLower(), $_.Name } |
+            Set-Content -Encoding ascii SHA256SUMS.txt
+          Get-Content SHA256SUMS.txt
+
+      - name: 创建草稿 Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v3
+        with:
+          draft: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          name: Audioer ${{ github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            app/release/Audioer-*-win-x64-lite-portable.zip
+            app/release/Audioer-*-win-x64-lite-setup.exe
+            app/release/Audioer-*-win-x64-full-portable.7z
+            app/release/Audioer-*-win-x64-full-setup.exe
+            app/release/SHA256SUMS.txt
+          body: |
+            ## 下载哪个？
+
+            | 文件 | 说明 |
+            |---|---|
+            | `*-lite-setup.exe` | **精简安装版**（约 130 MB）：首次运行时按向导在线安装运行环境（下载约 3 GB） |
+            | `*-lite-portable.zip` | 精简便携版：解压即用，数据保存在解压目录 |
+            | `*-full-setup.exe` | **完整安装版**（约 1.6 GB）：预装运行环境，安装后直接使用 |
+            | `*-full-portable.7z` | 完整便携版：Windows 11 可直接在资源管理器中解压，Windows 10 需用 7-Zip 等工具 |
+
+            两种版本都只支持 Windows 10 / 11 x64。语音识别与翻译模型、Qwen3-ASR 运行组件、llama.cpp 推理程序在应用内按需下载，可在“设置 → 下载”中切换国内镜像。
+            未做代码签名，首次运行时 Windows SmartScreen 会提示“已保护你的电脑”，点击“更多信息 → 仍要运行”。
+            文件的 SHA-256 见 `SHA256SUMS.txt`。
+
+      - name: 上传构件（手动运行）
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: audioer-${{ github.sha }}
+          retention-days: 3
+          compression-level: 0
+          path: |
+            app/release/Audioer-*-win-x64-*.zip
+            app/release/Audioer-*-win-x64-*.exe
+            app/release/Audioer-*-win-x64-*.7z
+            app/release/SHA256SUMS.txt

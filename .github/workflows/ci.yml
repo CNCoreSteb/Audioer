@@ -1,0 +1,62 @@
+# 持续集成：推送到 dev / main 与 Pull Request 时运行前后端测试。
+# 应用只支持 Windows（WASAPI 系统声音捕获、作业对象、llama-server.exe 等），测试也在 Windows 上运行。
+name: CI
+
+on:
+  push:
+    branches: [dev, main]
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
+  pull_request:
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: 前端：类型检查与单元测试
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: app
+    env:
+      # 单元测试不需要 Electron 本体，跳过其二进制下载
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.8.1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+
+  backend:
+    name: 后端：pytest
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: 0.12.19
+          # 依赖以 PyTorch（约 2.5 GB）为主，从 CDN 直接下载比恢复缓存更快，不使用缓存
+          enable-cache: false
+      # 测试使用假引擎与假 VAD，不需要 GPU，也不需要 Qwen3-ASR 可选依赖
+      - run: uv run --frozen pytest -q
