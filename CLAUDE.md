@@ -93,23 +93,27 @@ node scripts/smoke.mjs <媒体目录> <截图目录>   # 先 pnpm build；驱动
 - `scripts/smoke.mjs` 以 `AUDIOER_DEMO=1` 运行（不启动后端），覆盖实时、文件转写、编辑，以及任务操作（重命名、翻译与编辑译文、改设置重新转写、侧边栏拖动调宽、删除确认 / 今日不再提示 / 批量删除确认）
 - 启动真实后端的测试用 `makeTestProfile({ port })` 换一个端口：用户自己的后端可能正在 8765 上运行，应用会直接复用它而读到用户的任务
 - `scripts/smoke-backend.mjs <语音目录> <工作目录> [翻译地址] [翻译模型]`：由应用托管真实后端的端到端检查，覆盖自动启动、多线程下载、转写、实时翻译、手动导入、数据目录切换、退出结束后端（需 8765 端口空闲；会下载 Whisper turbo，结束时删除）
-- `scripts/smoke-llm.mjs <gguf 文件> <工作目录> [--llama-zip <zip> | --llama-dir <目录>]`：内置翻译模型的端到端检查（真实后端，端口 8771，数据目录结束时删除）：安装推理程序（`--llama-zip` 在本机提供官方安装包，免从 GitHub 下载；`--llama-dir` 模拟离线包预装）、导入 GGUF、加载、翻译任务与术语表、开放接口与 Key、移除模型、退出后无残留 llama-server
+- `scripts/smoke-llm.mjs <gguf 文件> <工作目录> [--llama-zip <zip> | --llama-dir <目录>]`：内置翻译模型的端到端检查（真实后端，端口 8771，数据目录结束时删除）：安装推理程序（`--llama-zip` 在本机提供官方安装包，免从 GitHub 下载；`--llama-dir` 模拟 exe 旁预装的 llama.cpp/）、导入 GGUF、加载、翻译任务与术语表、开放接口与 Key、移除模型、退出后无残留 llama-server
 - pnpm 12 默认拦截依赖的构建脚本，允许列表在 `app/pnpm-workspace.yaml` 的 `allowBuilds`（electron 需要下载二进制）
 
-打包（在 `app/` 下，详见根目录 README“打包”一节）：
+打包（在 `app/` 下，详见 `docs/development/README.md`“打包”与“发布”）：
 
 ```bash
-pnpm dist                # 便携 zip + 安装程序（release/）
-pnpm dist:offline        # 另加离线完整包（预装运行环境，会下载约 3 GB）
-node scripts/smoke-package.mjs <zip> <工作目录> <语音目录> [--measure-only] [--gguf=<文件>]   # 解压并验证打包产物（--gguf：离线包中加载该翻译模型，确认用上 GPU）
+pnpm dist                # 精简版：便携 zip + 安装程序（release/，首次运行时在线安装运行环境）
+pnpm dist:full           # 另加完整版：预装运行环境的安装程序 + 便携 7z（会下载约 3 GB；--mirror=auto|official|china）
+node scripts/smoke-package.mjs <zip|7z> <工作目录> <语音目录> [--measure-only] [--gguf=<文件>]   # 解压并验证便携版（含 Qwen3-ASR 运行组件按需安装；--gguf：安装推理程序并加载该翻译模型，确认用上 GPU）
 pnpm icons               # 由 resources/icon.svg 与 icon-small.svg 重新生成 resources/icon.ico
 ```
 
 - 应用图标：`resources/icon.svg`（40 px 及以上）与 `resources/icon-small.svg`（32 px 及以下，按 32 像素网格对齐、坐标取偶数，16 px 下也落在整像素上）是源文件，改图形时两份同步修改；`icon.ico` 为生成产物（提交到仓库），供 exe / 安装程序（`electron-builder.yml` 的 `win.icon`）与开发时的窗口图标使用；标题栏直接引用 `icon.svg`
 - 打包版用附带的 Python（`resources/python`）以 `python -m audioer_backend` 启动后端，依赖目录经 PYTHONPATH 指定（`src/main/runtime.ts`）；运行环境缺失时进入 setup 状态显示安装向导
-- 运行环境安装逻辑只有一份（`RuntimeInstaller`）：首次运行与离线包构建（`Audioer.exe --install-runtime=<目录>`）共用
-- llama.cpp 推理程序的安装逻辑也只有一份（后端 `llm/runtime.py`）：应用内安装与离线包预装（打包好的 Python 执行 `-m audioer_backend.llm install <exe 旁的 llama.cpp/>`）共用；主进程发现 `llama.cpp/llama-server.exe` 时经 `AUDIOER_LLAMA_CPP_DIR` 告知后端（显示为预装、不可卸载）
-- 依赖变更后需重新 `uv lock`；打包时由 `uv export` 生成带哈希的 requirements，清单哈希变化会让已安装的运行环境失效并提示重装
+- 四种产物：精简 / 完整 × 安装版（NSIS）/ 便携版；完整版把运行环境预装在 exe 旁的 `runtime/`（完整安装版由 electron-builder `--prepackaged` 生成，NSIS 上限 2 GB；完整便携版用 7z，因为 zip 会超过 GitHub Release 单文件 2 GB 上限）。两种版本都不预装模型、llama.cpp 与运行组件，新增预装内容前先确认压缩后仍小于 2 GB
+- 运行环境安装逻辑只有一份（`RuntimeInstaller`）：首次运行与完整版构建（`Audioer.exe --install-runtime=<目录>`）共用
+- **运行组件**（后端 `components.py`）：只有个别引擎用到、体积大的依赖不进基础运行环境，第一次下载用到它的模型时由后端用附带的 uv 装进同一 runtime 目录（目前只有 `qwen`：Qwen3-ASR 的依赖，约 180 MB）。打包时 `package.mjs` 把带可选组导出的清单减去基础清单得到 `resources/backend/components/<id>.txt`；主进程经 `AUDIOER_RUNTIME_DIR` / `AUDIOER_UV` / `AUDIOER_COMPONENTS_DIR` 告知后端。模型的 `needsComponent` 表示需装组件，下载接口的 `pypi` 参数为其 PyPI 索引，`downloadPhase` 区分装组件与下载文件；组件未装时 `EngineManager.usable` 为 false。开发环境（`uv run --extra qwen`）组件随环境安装，没有这些环境变量。新增可选依赖组要按需安装时，在 `components.py` 的 `COMPONENTS` 与 `package.mjs` 的 `COMPONENTS` 同时登记
+- llama.cpp 推理程序的安装逻辑也只有一份（后端 `llm/runtime.py`）：应用内安装（下载翻译模型时顺带安装）；`-m audioer_backend.llm install <目录>` 可生成预装目录，主进程发现 exe 旁的 `llama.cpp/llama-server.exe` 时经 `AUDIOER_LLAMA_CPP_DIR` 告知后端（显示为预装、不可卸载）
+- 依赖变更后需重新 `uv lock`；打包时由 `uv export` 生成带哈希的 requirements，清单哈希变化会让已安装的运行环境失效并提示重装（组件清单变化则组件视为未安装，下次使用时重装）
+- **CI / 发布**：`.github/workflows/ci.yml` 在推送 dev / main 与 PR 时于 Windows 上跑前端 typecheck + test 与后端 pytest（不装 qwen 可选组）；`release.yml` 在推送 `v*` tag 时校验 tag 与 `app/package.json`、`backend/pyproject.toml` 的版本一致，构建四种产物与 SHA256SUMS.txt 并创建草稿 Release（手动运行只上传构件）。Actions 中的 pnpm / uv 版本固定，升级本地工具链时同步修改
+- 许可证 GPL-3.0（根目录 `LICENSE`）；用户文档是根目录 `README.md`（中文）与 `README.en.md`（英文），两份同步修改，截图在 `docs/images/`；开发文档在 `docs/development/`
 
 后端（在 `backend/` 下，一律经 uv）：
 
@@ -142,7 +146,7 @@ uv run python scripts/e2e_real.py <语音目录> [--translator-url ...]   # 真�
   - `src/renderer/`：React 19 + Tailwind 4 + shadcn/ui（`components/ui/` 由 shadcn CLI 生成）+ zustand（`store/`）
 - **悬浮字幕窗**与主窗口是同一个 bundle，路由 `#/overlay`；状态由主窗口经主进程中转推送（`use-overlay-sync.ts`），两窗口共享 localStorage，设置变更靠 `storage` 事件同步
 - **内置翻译模型**：后端 `llm/`（`runtime.py` 固定版本的 llama.cpp 下载校验，升级时同时改版本号、SHA-256 与大小；`server.py` 托管 llama-server，同一时间只运行一个模型，启停 / 切换 / 删除都在一把 asyncio 锁内，结束进程放到线程池；`process.py` 作业对象保证后端崩溃时子进程随之结束）。llama-server 只监听 127.0.0.1 并强制 API Key，“允许其他程序使用”也只是固定端口与 Key，不得改为监听非回环地址。翻译档案在 `translate/profiles.py`（新增精选模型时在 `models/catalog.py` 的 `LLM_CATALOG` 绑定档案，前端 `lib/models.ts` 的目录同步加上）。前端状态在 `store/llm.ts`，由 `/v1/events` 的 `llm` 事件更新；导入的模型被移除时推送 `model-removed`。转写相关的模型选择要用 `useAsrModels()` / `isAsr` 排除翻译模型
-- **下载源**：全局设置（直连 / 国内镜像，及国内镜像下模型 / PyPI / PyTorch / GitHub 各自的镜像）定义在 `app/src/shared/download.ts`（镜像登记表 + `resolveSources`），保存在渲染进程 `store/settings.ts` 的 `download`，每次下载时解析后传出：模型下载与推理程序安装经查询参数 `source` / `github_proxy` 传给后端（`models/sources.py`：HuggingFace / hf-mirror / 魔搭，魔搭缺少的条目按目录的 `modelscope_repo` 为空自动改用 hf-mirror），运行环境安装经 IPC 传给主进程（`RuntimeInstaller`）。测速在主进程 `source-probe.ts`（Chromium 网络栈），必须使用与真实下载程序同类的 User-Agent（uv / audioer-backend）：清华、北外等镜像拒绝浏览器 UA，中科大拒绝带 speedtest 字样的 UA。新增镜像时先用 `uv pip install --dry-run` 确认能解析锁定的依赖（PyTorch 镜像区分简单索引 `index` 与平铺目录 `flat`）
+- **下载源**：全局设置（直连 / 国内镜像，及国内镜像下模型 / PyPI / PyTorch / GitHub 各自的镜像）定义在 `app/src/shared/download.ts`（镜像登记表 + `resolveSources`），保存在渲染进程 `store/settings.ts` 的 `download`，每次下载时解析后传出：模型下载与推理程序安装经查询参数 `source` / `github_proxy` / `pypi`（运行组件）传给后端（`models/sources.py`：HuggingFace / hf-mirror / 魔搭，魔搭缺少的条目按目录的 `modelscope_repo` 为空自动改用 hf-mirror），运行环境安装经 IPC 传给主进程（`RuntimeInstaller`）。测速在主进程 `source-probe.ts`（Chromium 网络栈），必须使用与真实下载程序同类的 User-Agent（uv / audioer-backend）：清华、北外等镜像拒绝浏览器 UA，中科大拒绝带 speedtest 字样的 UA。新增镜像时先用 `uv pip install --dry-run` 确认能解析锁定的依赖（PyTorch 镜像区分简单索引 `index` 与平铺目录 `flat`）
 - **API Key** 用 `safeStorage`（Windows DPAPI）加密存于 userData，渲染进程只能写入 / 删除 / 查询是否存在，不能读回明文；主进程经 `secrets:push-to-backend` 把明文直接 PUT 到本机后端 `/v1/secrets`（只允许回环地址），后端只存内存
 
 ## 约定
