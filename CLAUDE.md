@@ -142,6 +142,7 @@ uv run python scripts/e2e_real.py <语音目录> [--translator-url ...]   # 真�
   - `src/renderer/`：React 19 + Tailwind 4 + shadcn/ui（`components/ui/` 由 shadcn CLI 生成）+ zustand（`store/`）
 - **悬浮字幕窗**与主窗口是同一个 bundle，路由 `#/overlay`；状态由主窗口经主进程中转推送（`use-overlay-sync.ts`），两窗口共享 localStorage，设置变更靠 `storage` 事件同步
 - **内置翻译模型**：后端 `llm/`（`runtime.py` 固定版本的 llama.cpp 下载校验，升级时同时改版本号、SHA-256 与大小；`server.py` 托管 llama-server，同一时间只运行一个模型，启停 / 切换 / 删除都在一把 asyncio 锁内，结束进程放到线程池；`process.py` 作业对象保证后端崩溃时子进程随之结束）。llama-server 只监听 127.0.0.1 并强制 API Key，“允许其他程序使用”也只是固定端口与 Key，不得改为监听非回环地址。翻译档案在 `translate/profiles.py`（新增精选模型时在 `models/catalog.py` 的 `LLM_CATALOG` 绑定档案，前端 `lib/models.ts` 的目录同步加上）。前端状态在 `store/llm.ts`，由 `/v1/events` 的 `llm` 事件更新；导入的模型被移除时推送 `model-removed`。转写相关的模型选择要用 `useAsrModels()` / `isAsr` 排除翻译模型
+- **下载源**：全局设置（直连 / 国内镜像，及国内镜像下模型 / PyPI / PyTorch / GitHub 各自的镜像）定义在 `app/src/shared/download.ts`（镜像登记表 + `resolveSources`），保存在渲染进程 `store/settings.ts` 的 `download`，每次下载时解析后传出：模型下载与推理程序安装经查询参数 `source` / `github_proxy` 传给后端（`models/sources.py`：HuggingFace / hf-mirror / 魔搭，魔搭缺少的条目按目录的 `modelscope_repo` 为空自动改用 hf-mirror），运行环境安装经 IPC 传给主进程（`RuntimeInstaller`）。测速在主进程 `source-probe.ts`（Chromium 网络栈），必须使用与真实下载程序同类的 User-Agent（uv / audioer-backend）：清华、北外等镜像拒绝浏览器 UA，中科大拒绝带 speedtest 字样的 UA。新增镜像时先用 `uv pip install --dry-run` 确认能解析锁定的依赖（PyTorch 镜像区分简单索引 `index` 与平铺目录 `flat`）
 - **API Key** 用 `safeStorage`（Windows DPAPI）加密存于 userData，渲染进程只能写入 / 删除 / 查询是否存在，不能读回明文；主进程经 `secrets:push-to-backend` 把明文直接 PUT 到本机后端 `/v1/secrets`（只允许回环地址），后端只存内存
 
 ## 约定

@@ -32,6 +32,17 @@ node scripts/smoke-llm.mjs <gguf 文件> <工作目录> [--llama-zip <zip> | --l
 - 精选模型自动套用专用的“翻译档案”（Index-Translate 官方提示词格式、温度 0）；外部服务按模型名识别，也可在设置中手动指定
 - 设置中可维护术语表（每行“原文 = 译文”，只发送当前句子中出现的术语），并可“允许其他程序使用”：以固定端口与 Key 提供 OpenAI 兼容接口
 
+### 下载源
+
+“设置 → 下载”中一键切换**直连**（官方源：HuggingFace、PyPI、PyTorch、GitHub）与**国内镜像**（中文界面默认），作用于模型下载、首次运行安装运行环境与 llama.cpp 推理程序。国内镜像下每类资源可单独选择，并可测速后一键改用最快的：
+
+| 资源 | 可选镜像 |
+|---|---|
+| 模型 | 魔搭 ModelScope（默认；魔搭没有的 Whisper large-v3 turbo、kotoba 自动改用 hf-mirror）、hf-mirror.com |
+| Python 依赖 | 清华 TUNA（默认）、阿里云、腾讯云、华为云、中科大、北外、南大、上交 |
+| PyTorch | 阿里云（默认）、南大、上交 |
+| GitHub（推理程序） | gh-proxy.com（默认）、ghfast.top、ghproxy.net、自定义代理前缀（第三方服务，下载后仍校验 SHA-256） |
+
 ## 打包（Windows）
 
 ```bash
@@ -50,7 +61,7 @@ node scripts/smoke-package.mjs <zip> <工作目录> <语音目录> [--measure-on
 | `Audioer-<版本>-win-x64-offline.zip`（约 3.3 GB，解压后约 6 GB） | 离线完整包，运行环境与 llama.cpp 推理程序已预装在 `runtime/`、`llama.cpp/`，无需联网（翻译模型仍需下载或导入） |
 
 安装包附带独立 Python 3.12、uv 与后端源码，依赖清单由 `backend/uv.lock` 导出（带哈希校验）。
-在线版首次运行时显示安装向导：自动测速官方源（PyPI + PyTorch）与国内镜像（清华 + 阿里云）并推荐更快的一个，
+在线版首次运行时显示安装向导：自动测速官方源（PyPI + PyTorch）与国内镜像（默认清华 + 阿里云，向导中可更换）并推荐更快的一个，选择会保存为全局下载源，
 把 PyTorch 等依赖（约 3 GB 下载、5 GB 磁盘）安装到 `<数据目录>/runtime/`，之后可离线使用，应用升级也无需重装。
 未配置代码签名证书，Windows 首次运行会出现 SmartScreen 提示。
 
