@@ -1,9 +1,10 @@
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import { app } from 'electron'
-import type { BackendState, RuntimeMirror } from '../shared/backend'
+import type { BackendState } from '../shared/backend'
+import { resolveSources, type DownloadSources } from '../shared/download'
 import { backendDir, dataDir, getConfig } from './config'
-import { backendCommand, findRuntime, installedRuntimeDir, RuntimeInstaller } from './runtime'
+import { backendCommand, describeRuntimeSources, findRuntime, installedRuntimeDir, RuntimeInstaller } from './runtime'
 
 export type { BackendState }
 
@@ -197,15 +198,17 @@ export class BackendManager {
   }
 
   /** 打包版首次运行：安装 Python 运行环境，成功后自动启动后端。 */
-  async installRuntime(mirror: RuntimeMirror): Promise<void> {
+  async installRuntime(settings: DownloadSources): Promise<void> {
     if (this.state.status !== 'setup') return
     const target = installedRuntimeDir()
     const startedAt = Date.now()
     this.set({ status: 'installing', install: { stage: 1, downloadedMB: 0, startedAt, target } })
-    this.appendLog(`[audioer] 开始安装运行环境（下载源：${mirror === 'china' ? '国内镜像' : '官方'}）`)
+    const sources = resolveSources(settings)
+    const mode = settings.mode === 'direct' ? '直连官方源' : '国内镜像'
+    this.appendLog(`[audioer] 开始安装运行环境（下载源：${mode}，${describeRuntimeSources(sources)}）`)
     try {
       await this.installer.install(
-        mirror,
+        sources,
         (line) => this.appendLog(line),
         (p) => this.set({ install: { ...p, startedAt, target } }),
         target

@@ -1,8 +1,8 @@
 // 打包 Windows 版本。
 //   node scripts/package.mjs                       便携 zip + 安装程序（首次运行时在线安装运行环境）
 //   node scripts/package.mjs --offline             另外生成离线完整包（预装运行环境与 llama.cpp 推理程序，zip 约 3.3 GB）
-//   node scripts/package.mjs --offline --mirror=china   预装时使用国内镜像（llama.cpp 从 GitHub 下载，
-//                                                        可用 AUDIOER_LLAMA_CPP_URL 指定镜像地址，仍校验 SHA-256）
+//   node scripts/package.mjs --offline --mirror=china   预装时使用国内镜像（默认镜像组合见 src/shared/download.ts；
+//                                                        llama.cpp 经默认的 GitHub 加速代理下载，仍校验 SHA-256）
 // 产物位于 release/：
 //   Audioer-<版本>-win-x64-portable.zip    便携版（数据默认在解压目录的 data/）
 //   Audioer-<版本>-win-x64-setup.exe       安装版（数据默认在 %LOCALAPPDATA%\Audioer\data）
@@ -20,6 +20,8 @@ const offline = process.argv.includes('--offline')
 const mirror = process.argv.find((a) => a.startsWith('--mirror='))?.slice('--mirror='.length) ?? 'auto'
 const version = JSON.parse(readFileSync(join(appDir, 'package.json'), 'utf8')).version
 const isWin = process.platform === 'win32'
+// 国内镜像时 llama.cpp 使用的 GitHub 加速代理（与 src/shared/download.ts 中 DEFAULT_MIRRORS.github 的地址一致）
+const CHINA_GITHUB_PROXY = 'https://gh-proxy.com/'
 
 const step = (msg) => console.log(`\n== ${msg}`)
 const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { stdio: 'inherit', cwd: appDir, shell: isWin, ...opts })
@@ -127,8 +129,11 @@ if (offline) {
   // 放在 exe 旁的 llama.cpp/；启动后端时主进程经 AUDIOER_LLAMA_CPP_DIR 告知后端（src/main/runtime.ts）
   step('离线完整包：预装 llama.cpp 推理程序')
   const res = join(unpacked, 'resources')
+  // 与应用内一致：--mirror=china 时经默认的 GitHub 加速代理下载（auto / official 直连 GitHub）
+  const llamaArgs = ['-m', 'audioer_backend.llm', 'install', join(unpacked, 'llama.cpp')]
+  if (mirror === 'china') llamaArgs.push('--github-proxy', CHINA_GITHUB_PROXY)
   await new Promise((resolveP, reject) => {
-    const child = spawn(join(res, 'python', 'python.exe'), ['-m', 'audioer_backend.llm', 'install', join(unpacked, 'llama.cpp')], {
+    const child = spawn(join(res, 'python', 'python.exe'), llamaArgs, {
       stdio: ['ignore', 'pipe', 'inherit'],
       env: { ...process.env, PYTHONPATH: [runtime, join(res, 'backend', 'src')].join(';'), PYTHONNOUSERSITE: '1', PYTHONUTF8: '1' }
     })

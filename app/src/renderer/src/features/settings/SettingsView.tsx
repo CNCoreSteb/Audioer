@@ -3,10 +3,11 @@ import { Monitor, Moon, Sun } from 'lucide-react'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Slider } from '@/components/ui/slider'
 import { cn } from '@/lib/utils'
-import { useSettings, type ModelSource, type ThemePref, type UiLanguage } from '@/store/settings'
+import { useSettings, type ThemePref, type UiLanguage } from '@/store/settings'
 import { OptionsForm, ToggleRow } from '@/features/queue/OptionsForm'
 import { LiveSettingsSection, OverlaySettingsSection, TranslationSettingsSection } from './LiveSettings'
 import { BackendSettingsSection } from './BackendSettings'
+import { DownloadSettingsSection } from './DownloadSettings'
 import { LlmSettingsSection } from './LlmSettings'
 import { Field, Section } from './parts'
 
@@ -100,20 +101,7 @@ export function SettingsView(): React.JSX.Element {
           </Field>
         </Section>
 
-        <Section title={t('settings.download')}>
-          <Field label={t('settings.modelSource')}>
-            <Select value={s.modelSource} onValueChange={(v) => s.set({ modelSource: v as ModelSource })}>
-              <SelectTrigger className="w-64">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="huggingface">{t('settings.sourceHf')}</SelectItem>
-                <SelectItem value="hf-mirror">{t('settings.sourceMirror')}</SelectItem>
-                <SelectItem value="modelscope">{t('settings.sourceModelscope')}</SelectItem>
-              </SelectContent>
-            </Select>
-          </Field>
-        </Section>
+        <DownloadSettingsSection />
 
         <BackendSettingsSection />
 

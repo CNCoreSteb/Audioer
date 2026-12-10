@@ -3,8 +3,15 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import type { MirrorSpeed } from '../shared/backend'
+import {
+  resolveSources,
+  type DownloadMode,
+  type DownloadSources,
+  type RuntimeSources,
+  type SourceSpeed
+} from '../shared/download'
 import { dataDir } from './config'
+import { FULL_PROBE, probeSource } from './source-probe'
 
 /**
  * 打包版的 Python 运行环境。
@@ -21,21 +28,7 @@ import { dataDir } from './config'
  * 每个 runtime 目录带 .audioer-runtime.json，记录依赖清单的哈希；清单变化（应用升级改了依赖）需重新安装。
  */
 
-export type Mirror = 'official' | 'china'
-
 const MARKER = '.audioer-runtime.json'
-
-const SOURCES: Record<Mirror, { pypi: string[]; torch: string[] }> = {
-  official: {
-    pypi: ['--index-url', 'https://pypi.org/simple'],
-    torch: ['--index-url', 'https://download.pytorch.org/whl/cu126']
-  },
-  china: {
-    pypi: ['--index-url', 'https://pypi.tuna.tsinghua.edu.cn/simple'],
-    // 阿里云的 PyTorch 镜像是平铺目录，用 find-links
-    torch: ['--no-index', '--find-links', 'https://mirrors.aliyun.com/pytorch-wheels/cu126/']
-  }
-}
 
 export interface RuntimePaths {
   python: string
@@ -44,89 +37,33 @@ export interface RuntimePaths {
   requirements: string
 }
 
-// ---------------------------------------------------------------- 下载源测速
+// ---------------------------------------------------------------- 下载源测速（安装向导）
 
-/** 测速探针：PyTorch 安装包（下载量的大头）用于测吞吐，PyPI 索引页用于测连通性 */
-const PROBES: Record<Mirror, { torchBase: string; pypi: string }> = {
-  official: { torchBase: 'https://download.pytorch.org/whl/cu126/', pypi: 'https://pypi.org/simple/numpy/' },
-  china: { torchBase: 'https://mirrors.aliyun.com/pytorch-wheels/cu126/', pypi: 'https://pypi.tuna.tsinghua.edu.cn/simple/numpy/' }
-}
-const SPEED_BYTES = 16 << 20 // 每个源最多下载 16 MB
-const SPEED_SECONDS = 6 // 首字节之后最多测 6 秒
-const CONNECT_TIMEOUT = 10_000
-
-export type { MirrorSpeed }
-
-/** 依赖清单中 torch 对应的 Windows 安装包文件名，如 torch-2.14.1+cu126-cp312-cp312-win_amd64.whl */
-function torchWheelName(): string {
-  const text = readFileSync(bundledPaths().requirements, 'utf8')
-  const version = /^torch==(\S+)/m.exec(text)?.[1]
-  if (!version) throw new Error('依赖清单中没有 torch')
-  return `torch-${version}-cp312-cp312-win_amd64.whl`
+/**
+ * 测一种运行环境下载源：PyPI 索引页测连通性（失败则整个源不可用），PyTorch 安装包（下载量的大头）测速度。
+ */
+async function measureRuntimeSource(src: RuntimeSources): Promise<SourceSpeed> {
+  const pypi = await probeSource({ kind: 'pypi', index: src.pypi }, { maxBytes: 1 << 20, maxSeconds: 2 })
+  if (!pypi.ok) return pypi
+  return probeSource({ kind: 'torch', index: src.torch }, FULL_PROBE)
 }
 
-async function measureOne(mirror: Mirror, wheel: string): Promise<MirrorSpeed> {
-  // 使用 Chromium 网络栈：与浏览器一致地使用系统证书库与代理设置
-  const { net } = await import('electron')
-  const probe = PROBES[mirror]
-  let started = 0
-  let first = 0
-  let bytes = 0
-  // 已收到数据时按实际下载量计算速度（即使随后被中止也算有效结果）
-  const result = (): MirrorSpeed => {
-    const seconds = (performance.now() - first) / 1000
-    return { mirror, ok: true, mbps: seconds > 0 ? bytes / 2 ** 20 / seconds : 0, latencyMs: Math.round(first - started) }
-  }
-  const controller = new AbortController()
-  // 连接阶段最多等 CONNECT_TIMEOUT；收到首字节后再给 SPEED_SECONDS + 3 秒兜底（防止中途卡住不返回）
-  let timer = setTimeout(() => controller.abort(), CONNECT_TIMEOUT)
-  // 测速必须绕过 Chromium 的 HTTP 缓存：否则第二次测速会直接读本地缓存，得到几百 MB/s、1 ms 的假结果。
-  // cache: 'no-store' 禁止读写缓存，再加唯一查询参数确保缓存键不同（静态文件服务器会忽略该参数）
-  const noCache = { cache: 'no-store' as const, headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' } }
-  const bust = `?audioer-speedtest=${Date.now()}`
-  try {
-    // 1. PyPI 侧连通性（失败则整个源不可用）
-    const pypi = await net.fetch(probe.pypi + bust, { ...noCache, signal: AbortSignal.timeout(CONNECT_TIMEOUT) })
-    if (!pypi.ok) return { mirror, ok: false, error: `PyPI ${pypi.status}` }
-
-    // 2. PyTorch 安装包前 16 MB 的单连接下载速度
-    started = performance.now()
-    const res = await net.fetch(probe.torchBase + encodeURIComponent(wheel) + bust, {
-      ...noCache,
-      headers: { ...noCache.headers, Range: `bytes=0-${SPEED_BYTES - 1}` },
-      signal: controller.signal
-    })
-    if (!res.ok || !res.body) return { mirror, ok: false, error: `PyTorch ${res.status}` }
-    const reader = res.body.getReader()
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      if (!first) {
-        first = performance.now()
-        clearTimeout(timer)
-        timer = setTimeout(() => controller.abort(), (SPEED_SECONDS + 3) * 1000)
-      }
-      bytes += value.byteLength
-      if (bytes >= SPEED_BYTES || performance.now() - first >= SPEED_SECONDS * 1000) break
-    }
-    await reader.cancel().catch(() => {})
-    return bytes > 0 ? result() : { mirror, ok: false, error: '没有收到数据' }
-  } catch (err) {
-    if (first && bytes > 0) return result()
-    const e = err as Error
-    return { mirror, ok: false, error: e.name === 'AbortError' ? '连接超时' : e.message }
-  } finally {
-    clearTimeout(timer)
-  }
+/**
+ * 依次测试直连与当前选择的国内镜像（串行，避免互相抢带宽），返回结果与推荐（更快且可用的）模式。
+ */
+export async function measureMirrors(
+  sources: DownloadSources
+): Promise<{ results: Record<DownloadMode, SourceSpeed>; recommended: DownloadMode }> {
+  const mirror = await measureRuntimeSource(resolveSources({ ...sources, mode: 'mirror' }))
+  const direct = await measureRuntimeSource(resolveSources({ ...sources, mode: 'direct' }))
+  const recommended: DownloadMode =
+    mirror.ok && (!direct.ok || (mirror.mbps ?? 0) >= (direct.mbps ?? 0)) ? 'mirror' : 'direct'
+  return { results: { mirror, direct }, recommended }
 }
 
-/** 依次测试各下载源（串行，避免互相抢带宽），返回结果与推荐（最快且可用的）源。 */
-export async function measureMirrors(): Promise<{ results: MirrorSpeed[]; recommended: Mirror }> {
-  const wheel = torchWheelName()
-  const results: MirrorSpeed[] = []
-  for (const mirror of ['china', 'official'] as Mirror[]) results.push(await measureOne(mirror, wheel))
-  const best = results.filter((r) => r.ok).sort((a, b) => (b.mbps ?? 0) - (a.mbps ?? 0))[0]
-  return { results, recommended: best?.mirror ?? 'official' }
+/** 日志中显示的下载源说明 */
+export function describeRuntimeSources(src: RuntimeSources): string {
+  return `PyPI ${src.pypi}，PyTorch ${src.torch.url}`
 }
 
 export function bundledPaths(): RuntimePaths {
@@ -249,7 +186,7 @@ export class RuntimeInstaller {
    * 中途失败或取消不会留下“半装好”的 runtime。下载缓存放在同一磁盘，结束后删除以释放空间。
    */
   async install(
-    mirror: Mirror,
+    sources: RuntimeSources,
     onLog: (line: string) => void,
     onProgress: (p: InstallProgress) => void,
     target = installedRuntimeDir()
@@ -268,20 +205,24 @@ export class RuntimeInstaller {
     writeFileSync(torchReq, torch)
     writeFileSync(restReq, rest)
 
-    const source = SOURCES[mirror]
+    // PyTorch：简单索引用 --index-url；平铺目录用 --find-links（并禁用默认索引）
+    const torchArgs =
+      sources.torch.kind === 'index'
+        ? ['--index-url', sources.torch.url]
+        : ['--no-index', '--find-links', sources.torch.url]
     const common = ['pip', 'install', '--python', p.python, '--target', staging, '--no-deps', '--require-hashes']
     let stage: 1 | 2 = 1
     const timer = setInterval(() => onProgress({ stage, downloadedMB: dirSizeMB(cache) }), 1000)
     try {
       onLog(`[audioer] 安装 PyTorch（CUDA 12.6，约 2.5 GB）…`)
-      await this.run(p.uv, [...common, ...source.torch, '-r', torchReq], cache, onLog)
+      await this.run(p.uv, [...common, ...torchArgs, '-r', torchReq], cache, onLog)
       stage = 2
       onLog(`[audioer] 安装其余依赖…`)
-      await this.run(p.uv, [...common, ...source.pypi, '-r', restReq], cache, onLog)
+      await this.run(p.uv, [...common, '--index-url', sources.pypi, '-r', restReq], cache, onLog)
       onProgress({ stage: 3, downloadedMB: dirSizeMB(cache) })
       writeFileSync(
         join(staging, MARKER),
-        JSON.stringify({ requirements: requirementsHash(p.requirements), mirror, installedAt: new Date().toISOString() })
+        JSON.stringify({ requirements: requirementsHash(p.requirements), sources, installedAt: new Date().toISOString() })
       )
       rmSync(target, { recursive: true, force: true })
       renameSync(staging, target)

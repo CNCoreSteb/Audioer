@@ -1,5 +1,6 @@
 import type { OverlayState } from '../shared/realtime'
-import type { BackendState, MirrorSpeed, RuntimeMirror } from '../shared/backend'
+import type { BackendState } from '../shared/backend'
+import type { DownloadMode, DownloadSources, SourceCategory, SourceSpeed } from '../shared/download'
 import type { ErrorReport } from '../shared/errors'
 
 export type { BackendState }
@@ -40,14 +41,18 @@ export interface AudioerBridge {
     onState(cb: (state: BackendState) => void): () => void
     getLogs(): Promise<string[]>
     restart(): Promise<void>
-    /** 打包版首次运行：安装 Python 运行环境（约 5 GB），完成后自动启动后端 */
-    installRuntime(mirror: RuntimeMirror): Promise<void>
+    /** 打包版首次运行：按全局下载源设置安装 Python 运行环境（约 5 GB），完成后自动启动后端 */
+    installRuntime(sources: DownloadSources): Promise<void>
     cancelInstall(): Promise<void>
-    /** 测试各下载源的速度（约 10–20 秒），返回结果与推荐的源 */
-    measureMirrors(): Promise<{ results: MirrorSpeed[]; recommended: RuntimeMirror }>
+    /** 测试直连与当前国内镜像的速度（约 10–20 秒），返回结果与推荐的模式 */
+    measureMirrors(sources: DownloadSources): Promise<{ results: Record<DownloadMode, SourceSpeed>; recommended: DownloadMode }>
     getDataDir(): Promise<{ current: string; default: string; custom: boolean }>
     /** null 表示恢复默认；会重启后端 */
     setDataDir(dir: string | null): Promise<BackendState>
+  }
+  /** 下载源测速（设置页）：id 为 'direct'（官方源）或镜像 id，自定义 GitHub 代理时传前缀 */
+  downloads: {
+    probe(category: SourceCategory, id: string, githubCustom?: string): Promise<SourceSpeed>
   }
   /** 把异常交给主进程，由主窗口统一提示（悬浮字幕窗使用） */
   reportError(report: ErrorReport): void

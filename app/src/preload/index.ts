@@ -34,11 +34,14 @@ const bridge: AudioerBridge = {
     onState: (cb) => listen<BackendState>('backend:state', cb),
     getLogs: () => ipcRenderer.invoke('backend:get-logs'),
     restart: () => ipcRenderer.invoke('backend:restart'),
-    installRuntime: (mirror) => ipcRenderer.invoke('backend:install-runtime', mirror),
+    installRuntime: (sources) => ipcRenderer.invoke('backend:install-runtime', sources),
     cancelInstall: () => ipcRenderer.invoke('backend:cancel-install'),
-    measureMirrors: () => ipcRenderer.invoke('backend:measure-mirrors'),
+    measureMirrors: (sources) => ipcRenderer.invoke('backend:measure-mirrors', sources),
     getDataDir: () => ipcRenderer.invoke('backend:get-data-dir'),
     setDataDir: (dir) => ipcRenderer.invoke('backend:set-data-dir', dir)
+  },
+  downloads: {
+    probe: (category, id, githubCustom) => ipcRenderer.invoke('downloads:probe', category, id, githubCustom)
   },
   reportError: (report) => ipcRenderer.send('error:report', report),
   onError: (cb) => listen<ErrorReport>('error:show', cb),

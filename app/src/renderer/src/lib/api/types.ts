@@ -8,6 +8,8 @@ export interface ManualEntry {
   repo: string
   pageUrl: string
   mirrorUrl: string
+  /** 魔搭 ModelScope 上的页面；魔搭没有该模型时为 null */
+  modelscopeUrl?: string | null
   /** 文件应放入的目录 */
   dir: string
   requiredFiles: string[]

@@ -554,6 +554,8 @@ export class MockApi implements AudioerApi {
         repo: m.repo,
         pageUrl: `https://huggingface.co/${m.repo}/tree/main`,
         mirrorUrl: `https://hf-mirror.com/${m.repo}/tree/main`,
+        // 演示：Qwen 与 Index-Translate 在魔搭上有同名仓库（真实后端以目录中的 modelscope_repo 为准）
+        modelscopeUrl: /^(Qwen|IndexTeam)\//.test(m.repo) ? `https://www.modelscope.cn/models/${m.repo}/files` : null,
         dir: `data/models/${m.id}`,
         requiredFiles: ['config.json'],
         installed: m.status === 'installed',

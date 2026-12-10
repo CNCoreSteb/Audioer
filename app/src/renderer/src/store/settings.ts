@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import type { TranscriptionOptions } from '@shared/types'
+import { DEFAULT_MIRRORS, type DownloadSources } from '@shared/download'
 import type {
   LiveConfig,
   LiveSource,
@@ -12,7 +13,6 @@ import type {
 
 export type ThemePref = 'system' | 'light' | 'dark'
 export type UiLanguage = 'zh-CN' | 'en' | 'ja'
-export type ModelSource = 'huggingface' | 'hf-mirror' | 'modelscope'
 export type CloudProvider = 'openai-compatible' | 'deepl'
 
 export interface LiveSettings {
@@ -49,7 +49,8 @@ export interface SettingsState {
   skipNewTaskDialog: boolean
   /** Max line width for subtitle export, in CJK characters (Latin counts as 0.5) */
   maxLineWidth: number
-  modelSource: ModelSource
+  /** 全局下载源：直连 / 国内镜像（及各类资源的镜像选择），见 shared/download.ts */
+  download: DownloadSources
   /** 模型下载线程数（大文件分段并行下载） */
   downloadThreads: number
   /** 仅浏览器调试模式使用；桌面版由主进程托管后端 */
@@ -62,11 +63,14 @@ export interface SettingsState {
   live: LiveSettings
   translation: TranslationSettings
   overlay: OverlayPrefs
-  set: (patch: Partial<Omit<SettingsState, 'set' | 'setDefaults' | 'setLive' | 'setTranslation' | 'setOverlay'>>) => void
+  set: (
+    patch: Partial<Omit<SettingsState, 'set' | 'setDefaults' | 'setLive' | 'setTranslation' | 'setOverlay' | 'setDownload'>>
+  ) => void
   setDefaults: (patch: Partial<TranscriptionOptions>) => void
   setLive: (patch: Partial<LiveSettings>) => void
   setTranslation: (patch: Partial<TranslationSettings>) => void
   setOverlay: (patch: Partial<OverlayPrefs>) => void
+  setDownload: (patch: Partial<DownloadSources>) => void
 }
 
 function detectUiLanguage(): UiLanguage {
@@ -98,7 +102,8 @@ export const useSettings = create<SettingsState>()(
       },
       skipNewTaskDialog: false,
       maxLineWidth: 22,
-      modelSource: 'huggingface',
+      // 中文界面默认使用国内镜像，其他语言直连官方源
+      download: { mode: uiLang === 'zh-CN' ? 'mirror' : 'direct', ...DEFAULT_MIRRORS },
       downloadThreads: 8,
       backendUrl: 'http://127.0.0.1:8765',
       followPlayback: true,
@@ -129,7 +134,8 @@ export const useSettings = create<SettingsState>()(
       setDefaults: (patch) => set((s) => ({ defaults: { ...s.defaults, ...patch } })),
       setLive: (patch) => set((s) => ({ live: { ...s.live, ...patch } })),
       setTranslation: (patch) => set((s) => ({ translation: { ...s.translation, ...patch } })),
-      setOverlay: (patch) => set((s) => ({ overlay: { ...s.overlay, ...patch } }))
+      setOverlay: (patch) => set((s) => ({ overlay: { ...s.overlay, ...patch } })),
+      setDownload: (patch) => set((s) => ({ download: { ...s.download, ...patch } }))
     }),
     {
       name: 'audioer.settings',
@@ -143,7 +149,8 @@ export const useSettings = create<SettingsState>()(
           ...p,
           live: { ...current.live, ...p.live },
           translation: { ...current.translation, ...p.translation },
-          overlay: { ...current.overlay, ...p.overlay }
+          overlay: { ...current.overlay, ...p.overlay },
+          download: { ...current.download, ...p.download }
         }
       }
     }

@@ -294,7 +294,34 @@ check(await waitFor(runtimeCard.getByText(/未运行/), 3000), 'removing the mod
 check((await importedCard.count()) === 0, 'imported model removed from the list')
 check(await appears(card2b.getByText('当前翻译模型')), 'falls back to the other installed translation model')
 
+// ---------------- 全局下载源：一键切换直连 / 国内镜像，国内镜像下各类资源单独选择 ----------------
 await win.getByRole('button', { name: '设置' }).first().click()
+const modeGroup = win.getByTestId('download-mode')
+const mirrorChoices = win.getByTestId('mirror-choices')
+// 测试配置的界面语言为中文：新安装默认使用国内镜像
+check(await appears(mirrorChoices), 'zh-CN defaults to China mirrors with per-category choices')
+check((await mirrorChoices.getByRole('combobox').count()) === 4, 'mirror choices for model / PyPI / PyTorch / GitHub')
+await modeGroup.getByRole('radio', { name: /直连/ }).click()
+check(!(await mirrorChoices.isVisible()), 'direct mode hides the mirror choices')
+await modeGroup.getByRole('radio', { name: /国内镜像/ }).click()
+check(await appears(mirrorChoices), 'one click switches back to mirrors')
+await win.getByTestId('mirror-github').click()
+await win.getByRole('option', { name: /自定义/ }).click()
+const customProxy = win.getByTestId('github-custom')
+await customProxy.fill('gh.example.com')
+check((await customProxy.getAttribute('aria-invalid')) === 'true', 'invalid custom GitHub proxy is flagged')
+await customProxy.fill('https://gh.example.com')
+await customProxy.press('Enter')
+check((await customProxy.inputValue()) === 'https://gh.example.com/', 'custom GitHub proxy normalized with a trailing slash')
+const savedDownload = await win.evaluate(() => JSON.parse(localStorage.getItem('audioer.settings') ?? '{}').state?.download)
+check(
+  savedDownload?.mode === 'mirror' && savedDownload.github === 'custom' && savedDownload.githubCustom === 'https://gh.example.com/',
+  'download source settings persisted'
+)
+await mirrorChoices.scrollIntoViewIfNeeded()
+await win.waitForTimeout(300) // 等下拉框的关闭动画结束
+await shot('19-settings-download')
+
 await win.getByRole('button', { name: '深色' }).click()
 await win.waitForTimeout(300)
 await shot('10-settings-dark')

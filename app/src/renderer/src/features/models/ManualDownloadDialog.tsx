@@ -101,6 +101,12 @@ export function ManualDownloadDialog(props: { model: ModelInfo | null; onClose: 
                   <ExternalLink className="size-3" />
                   {t('manual.mirror')}
                 </a>
+                {e.modelscopeUrl && (
+                  <a href={e.modelscopeUrl} target="_blank" rel="noreferrer" className="text-primary flex items-center gap-1 hover:underline">
+                    <ExternalLink className="size-3" />
+                    {t('manual.modelscope')}
+                  </a>
+                )}
               </div>
               <div className="grid gap-1 text-xs">
                 <span className="text-muted-foreground">{e.linkedPath ? t('manual.linkedTo') : t('manual.targetDir')}</span>

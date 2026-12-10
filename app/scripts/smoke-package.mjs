@@ -82,14 +82,20 @@ if (isOffline) {
   const recommendedText = options.find((o) => o.includes('推荐（测速更快）')) ?? ''
   check(options.some((o) => /MB\/s|不可用/.test(o)), `测速完成，推荐：${recommendedText.split('\n')[0] || '无'}`)
   await shot('p1-setup')
+  // 国内镜像下可在向导里更换 PyPI / PyTorch 镜像，官方源下不显示；之后恢复为测速推荐的源（--mirror 可强制指定）
+  const card = (text) => win.locator('section button.rounded-xl').filter({ hasText: text })
+  await card('国内镜像').click()
+  check(await win.getByTestId('setup-mirrors').isVisible(), '选择国内镜像时可更换 PyPI / PyTorch 镜像')
+  await card('官方源').click()
+  check(!(await win.getByTestId('setup-mirrors').isVisible()), '选择官方源时不显示镜像选择')
+  const useMirror = forcedMirror ? forcedMirror === 'china' : recommendedText.includes('国内镜像')
+  await card(useMirror ? '国内镜像' : '官方源').click()
   if (measureOnly) {
     await app.close()
     profile.cleanup()
     console.log(errors.length ? errors.join('\n') : 'OK（仅测速）')
     process.exit(errors.length ? 1 : 0)
   }
-  // 默认使用测速推荐的源；--mirror 可强制指定
-  if (forcedMirror) await win.getByText(forcedMirror === 'china' ? '国内镜像' : '官方源', { exact: true }).click()
   await win.getByRole('button', { name: '开始安装' }).click()
   t0 = Date.now()
   await win.getByText('正在下载并安装 PyTorch').waitFor({ timeout: 30000 })

@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertCircle, Check, Download, Gauge, Globe, Loader2, PackageOpen, ScrollText } from 'lucide-react'
-import type { BackendState, MirrorSpeed, RuntimeMirror } from '@shared/backend'
+import { AlertCircle, Check, Gauge, Globe, Loader2, MapPin, PackageOpen, ScrollText } from 'lucide-react'
+import type { BackendState } from '@shared/backend'
+import { MIRROR_CHOICES, type DownloadMode, type SourceSpeed } from '@shared/download'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { formatDuration } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useSettings } from '@/store/settings'
@@ -13,18 +15,20 @@ const EXPECTED_MB = { 1: 4300, 2: 1000 } as const
 
 /**
  * 打包版首次运行：安装 Python 运行环境（PyTorch 等，约 3 GB 下载 / 5 GB 磁盘）。
- * 选择下载源后开始；完成后主进程自动启动后端，本界面随之消失。
+ * 选择下载源后开始（与“设置 → 下载”的全局下载源是同一个设置，在这里的选择会保存下来）；
+ * 完成后主进程自动启动后端，本界面随之消失。
  */
 export function SetupScreen({ state }: { state: BackendState }): React.JSX.Element {
   const { t } = useTranslation()
-  const uiLanguage = useSettings((s) => s.uiLanguage)
-  const [mirror, setMirror] = useState<RuntimeMirror>(uiLanguage === 'zh-CN' ? 'china' : 'official')
+  const download = useSettings((s) => s.download)
+  const setDownload = useSettings((s) => s.setDownload)
+  // 初始为全局设置（中文界面默认国内镜像）；测速后自动选更快的，用户手动选过之后不再覆盖
+  const [mode, setMode] = useState<DownloadMode>(download.mode)
   const installing = state.status === 'installing'
   const install = state.install
 
-  // 进入向导即测速，默认选中更快的源；用户手动选过之后不再自动覆盖
-  const [speeds, setSpeeds] = useState<Partial<Record<RuntimeMirror, MirrorSpeed>> | null>(null)
-  const [recommended, setRecommended] = useState<RuntimeMirror | null>(null)
+  const [speeds, setSpeeds] = useState<Partial<Record<DownloadMode, SourceSpeed>> | null>(null)
+  const [recommended, setRecommended] = useState<DownloadMode | null>(null)
   const [measuring, setMeasuring] = useState(false)
   const userPicked = useRef(false)
   const measure = async (): Promise<void> => {
@@ -33,10 +37,10 @@ export function SetupScreen({ state }: { state: BackendState }): React.JSX.Eleme
     setMeasuring(true)
     setSpeeds(null)
     try {
-      const { results, recommended: best } = await bridge.backend.measureMirrors()
-      setSpeeds(Object.fromEntries(results.map((r) => [r.mirror, r])))
+      const { results, recommended: best } = await bridge.backend.measureMirrors(useSettings.getState().download)
+      setSpeeds(results)
       setRecommended(best)
-      if (!userPicked.current) setMirror(best)
+      if (!userPicked.current) setMode(best)
     } finally {
       setMeasuring(false)
     }
@@ -46,10 +50,27 @@ export function SetupScreen({ state }: { state: BackendState }): React.JSX.Eleme
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const sources: { value: RuntimeMirror; icon: typeof Globe; title: string; desc: string }[] = [
-    { value: 'china', icon: Download, title: t('setup.china'), desc: t('setup.chinaDesc') },
-    { value: 'official', icon: Globe, title: t('setup.official'), desc: t('setup.officialDesc') }
+  const mirrorName = (id: string): string => t(`download.names.${id}`)
+  const sources: { value: DownloadMode; icon: typeof Globe; title: string; desc: string }[] = [
+    {
+      value: 'mirror',
+      icon: MapPin,
+      title: t('setup.china'),
+      desc: t('setup.chinaDesc', { pypi: mirrorName(download.pypi), torch: mirrorName(download.torch) })
+    },
+    { value: 'direct', icon: Globe, title: t('setup.official'), desc: t('setup.officialDesc') }
   ]
+  // 换了镜像后原来的测速结果不再适用
+  const pickMirror = (patch: { pypi?: string; torch?: string }): void => {
+    setDownload(patch as Partial<typeof download>)
+    setSpeeds((prev) => (prev ? { ...prev, mirror: undefined } : prev))
+    if (recommended === 'mirror') setRecommended(null)
+  }
+  const start = (): void => {
+    // 保存为全局下载源：之后的模型、推理程序下载也按此进行
+    setDownload({ mode })
+    void window.audioer?.backend.installRuntime({ ...useSettings.getState().download, mode })
+  }
 
   return (
     <section className="flex min-w-0 flex-1 items-center justify-center overflow-y-auto p-8">
@@ -73,14 +94,14 @@ export function SetupScreen({ state }: { state: BackendState }): React.JSX.Eleme
                   key={value}
                   onClick={() => {
                     userPicked.current = true
-                    setMirror(value)
+                    setMode(value)
                   }}
                   className={cn(
                     'flex items-start gap-3 rounded-xl border p-4 text-left transition-colors',
-                    mirror === value ? 'border-primary bg-primary/5' : 'hover:bg-accent'
+                    mode === value ? 'border-primary bg-primary/5' : 'hover:bg-accent'
                   )}
                 >
-                  <Icon className={cn('mt-0.5 size-4', mirror === value ? 'text-primary' : 'text-muted-foreground')} />
+                  <Icon className={cn('mt-0.5 size-4', mode === value ? 'text-primary' : 'text-muted-foreground')} />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 text-sm font-medium">
                       {title}
@@ -91,10 +112,32 @@ export function SetupScreen({ state }: { state: BackendState }): React.JSX.Eleme
                     <div className="text-muted-foreground mt-0.5 text-xs">{desc}</div>
                   </div>
                   <SpeedBadge speed={speeds?.[value]} measuring={measuring} />
-                  {mirror === value && <Check className="text-primary size-4" />}
+                  {mode === value && <Check className="text-primary size-4" />}
                 </button>
               ))}
             </div>
+            {/* 国内镜像：可更换 PyPI 与 PyTorch 镜像（某个镜像不可用或限流时） */}
+            {mode === 'mirror' && (
+              <div className="mt-3 grid grid-cols-2 gap-2" data-testid="setup-mirrors">
+                {(['pypi', 'torch'] as const).map((category) => (
+                  <label key={category} className="grid gap-1 text-xs">
+                    <span className="text-muted-foreground">{t(`download.${category}`)}</span>
+                    <Select value={download[category]} onValueChange={(v) => pickMirror({ [category]: v })}>
+                      <SelectTrigger className="h-8 text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {MIRROR_CHOICES[category].map((id) => (
+                          <SelectItem key={id} value={id} className="text-xs">
+                            {mirrorName(id)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </label>
+                ))}
+              </div>
+            )}
             <div className="mt-2 flex justify-end">
               <Button variant="ghost" size="sm" className="text-muted-foreground h-7 gap-1.5 text-xs" disabled={measuring} onClick={() => void measure()}>
                 <Gauge className="size-3.5" />
@@ -107,7 +150,7 @@ export function SetupScreen({ state }: { state: BackendState }): React.JSX.Eleme
                 {t('setup.failed', { error: install.error })}
               </p>
             )}
-            <Button className="mt-6 w-full" size="lg" onClick={() => void window.audioer?.backend.installRuntime(mirror)}>
+            <Button className="mt-6 w-full" size="lg" onClick={start}>
               {install?.error ? t('setup.retry') : t('setup.start')}
             </Button>
           </>
@@ -120,7 +163,7 @@ export function SetupScreen({ state }: { state: BackendState }): React.JSX.Eleme
 }
 
 /** 单个下载源的测速结果：速度 + 延迟，不可用时显示原因。 */
-function SpeedBadge({ speed, measuring }: { speed?: MirrorSpeed; measuring: boolean }): React.JSX.Element {
+function SpeedBadge({ speed, measuring }: { speed?: SourceSpeed; measuring: boolean }): React.JSX.Element {
   const { t } = useTranslation()
   if (!speed) {
     return measuring ? <Loader2 className="text-muted-foreground mt-0.5 size-3.5 animate-spin" /> : <span />

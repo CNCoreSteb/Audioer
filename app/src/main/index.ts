@@ -6,7 +6,9 @@ import { mediaExtensions } from '../shared/media'
 import { handleMediaRequest, MEDIA_SCHEME } from './media-protocol'
 import { BackendManager } from './backend'
 import { installMainErrorHandlers, watchWindow } from './errors'
-import { measureMirrors, RuntimeInstaller, type Mirror } from './runtime'
+import { describeRuntimeSources, measureMirrors, RuntimeInstaller } from './runtime'
+import { probeSource } from './source-probe'
+import { DEFAULT_MIRRORS, probeTarget, resolveSources, type DownloadSources, type SourceCategory } from '../shared/download'
 import { dataDir, defaultDataDir, getConfig, saveConfig } from './config'
 import { closeOverlay, registerOverlayIpc } from './overlay'
 import { registerRecordingIpc, registerSecretsIpc, registerSystemAudioCapture } from './system-services'
@@ -157,9 +159,15 @@ function registerBackendIpc(): void {
   })
   ipcMain.handle('backend:get-logs', () => backend.getLogs())
   ipcMain.handle('backend:restart', () => backend.restart())
-  ipcMain.handle('backend:install-runtime', (_e, mirror: 'official' | 'china') => backend.installRuntime(mirror))
+  // 下载源由渲染进程的全局设置传入，主进程只按登记的镜像解析（见 shared/download.ts）
+  ipcMain.handle('backend:install-runtime', (_e, sources: DownloadSources) => backend.installRuntime(sources))
   ipcMain.handle('backend:cancel-install', () => backend.cancelInstall())
-  ipcMain.handle('backend:measure-mirrors', () => measureMirrors())
+  ipcMain.handle('backend:measure-mirrors', (_e, sources: DownloadSources) => measureMirrors(sources))
+  // 设置页逐个镜像测速；id 为 'direct'（官方源）或镜像 id，自定义 GitHub 代理无效时直接返回不可用
+  ipcMain.handle('downloads:probe', (_e, category: SourceCategory, id: string, githubCustom?: string) => {
+    const target = probeTarget(category, id, githubCustom)
+    return target ? probeSource(target) : { ok: false, error: 'invalid' }
+  })
   ipcMain.handle('backend:get-data-dir', () => ({ current: dataDir(), default: defaultDataDir(), custom: !!getConfig().dataDir }))
   // dir 为 null 表示恢复默认；修改后重启后端生效（已有模型不会自动迁移）
   ipcMain.handle('backend:set-data-dir', async (_e, dir: string | null) => {
@@ -172,7 +180,8 @@ function registerBackendIpc(): void {
 
 /**
  * 命令行安装模式（打包离线完整包时使用）：
- *   Audioer.exe --install-runtime=<目录> [--mirror=auto|official|china]（默认 auto：测速后选更快的源）
+ *   Audioer.exe --install-runtime=<目录> [--mirror=auto|official|china]（默认 auto：测速后选更快的源；
+ *   official 为直连官方源，china 为默认的国内镜像组合，见 shared/download.ts 的 DEFAULT_MIRRORS）
  * 用与首次运行完全相同的安装逻辑把运行环境装到指定目录，然后退出（退出码 0 表示成功）。
  */
 const installArg = process.argv.find((a) => a.startsWith('--install-runtime='))
@@ -182,15 +191,17 @@ if (installArg) {
   void app.whenReady().then(async () => {
     const log = (line: string): void => void process.stdout.write(line + '\n')
     try {
-      let mirror: Mirror
-      if (mirrorArg === 'official' || mirrorArg === 'china') mirror = mirrorArg
-      else {
-        const { results, recommended } = await measureMirrors()
-        for (const r of results) log(`[audioer] 测速 ${r.mirror}：${r.ok ? `${r.mbps?.toFixed(1)} MB/s，延迟 ${r.latencyMs} ms` : `不可用（${r.error}）`}`)
-        mirror = recommended
+      const settings: DownloadSources = { mode: mirrorArg === 'official' ? 'direct' : 'mirror', ...DEFAULT_MIRRORS }
+      if (mirrorArg !== 'official' && mirrorArg !== 'china') {
+        const { results, recommended } = await measureMirrors(settings)
+        for (const [mode, r] of Object.entries(results)) {
+          log(`[audioer] 测速 ${mode}：${r.ok ? `${r.mbps?.toFixed(1)} MB/s，延迟 ${r.latencyMs} ms` : `不可用（${r.error}）`}`)
+        }
+        settings.mode = recommended
       }
-      log(`[audioer] 使用下载源：${mirror}`)
-      await new RuntimeInstaller().install(mirror, log, (p) => log(`[progress] stage=${p.stage} downloaded=${Math.round(p.downloadedMB)}MB`), target)
+      const sources = resolveSources(settings)
+      log(`[audioer] 使用下载源：${settings.mode === 'direct' ? '直连官方源' : '国内镜像'}（${describeRuntimeSources(sources)}）`)
+      await new RuntimeInstaller().install(sources, log, (p) => log(`[progress] stage=${p.stage} downloaded=${Math.round(p.downloadedMB)}MB`), target)
       app.exit(0)
     } catch (err) {
       log(`[audioer] 安装失败：${(err as Error).message}`)

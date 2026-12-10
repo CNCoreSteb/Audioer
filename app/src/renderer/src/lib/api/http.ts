@@ -1,6 +1,7 @@
 import type { ApiEvent, LlmServerConfig, LlmState, ModelInfo, Segment, Task, TranscriptionOptions } from '@shared/types'
 import type { LiveConfig, LiveEvent } from '@shared/realtime'
 import type { MediaKind } from '@shared/media'
+import { resolveSources } from '@shared/download'
 import { useSettings } from '@/store/settings'
 import type { AudioerApi, ImportLiveInput, LiveSession, ManualEntry, NewTaskInput, TranslateTaskInput } from './types'
 
@@ -121,11 +122,12 @@ export class HttpApi implements AudioerApi {
   }
 
   async downloadModel(id: string): Promise<void> {
-    const { modelSource, downloadThreads } = useSettings.getState()
-    await this.request(
-      'POST',
-      `/v1/models/${encodeURIComponent(id)}/download?source=${modelSource}&threads=${downloadThreads}`
-    )
+    // 按全局下载源解析：模型源，以及翻译模型顺带安装推理程序时用的 GitHub 代理
+    const { download, downloadThreads } = useSettings.getState()
+    const src = resolveSources(download)
+    const query = new URLSearchParams({ source: src.model, threads: String(downloadThreads) })
+    if (src.githubProxy) query.set('github_proxy', src.githubProxy)
+    await this.request('POST', `/v1/models/${encodeURIComponent(id)}/download?${query}`)
   }
 
   async cancelDownload(id: string): Promise<void> {
@@ -200,7 +202,8 @@ export class HttpApi implements AudioerApi {
   }
 
   async installLlmRuntime(): Promise<void> {
-    await this.request('POST', '/v1/llm/runtime/install')
+    const proxy = resolveSources(useSettings.getState().download).githubProxy
+    await this.request('POST', `/v1/llm/runtime/install${proxy ? `?github_proxy=${encodeURIComponent(proxy)}` : ''}`)
   }
 
   async cancelLlmRuntime(): Promise<void> {
