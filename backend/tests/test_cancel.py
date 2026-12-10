@@ -86,9 +86,19 @@ def test_cancel_running_task_gives_immediate_feedback_then_stops(make_env):
 
 
 def test_cancel_while_waiting_for_gpu(make_env):
-    client, state, engine, task_id = make_env()
+    # 任务提交后立即开始处理：解码要等测试先占住 GPU 才返回，
+    # 否则任务可能抢在测试之前拿到 GPU 锁直接开始推理（CI 上偶发）
+    gpu_held = threading.Event()
+    audio = np.concatenate([tone(3.0), silence(3.0), tone(2.0)])
+
+    def decoder(path, **kw):
+        gpu_held.wait(3)
+        return audio
+
+    client, state, engine, task_id = make_env(decoder=decoder)
     # 模拟实时转写占着 GPU：文件任务的推理块在等锁
     state.engines.gpu.acquire(True)
+    gpu_held.set()
     try:
         time.sleep(0.3)
         assert not engine.started.is_set()
