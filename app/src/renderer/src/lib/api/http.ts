@@ -122,10 +122,11 @@ export class HttpApi implements AudioerApi {
   }
 
   async downloadModel(id: string): Promise<void> {
-    // 按全局下载源解析：模型源，以及翻译模型顺带安装推理程序时用的 GitHub 代理
+    // 按全局下载源解析：模型源、翻译模型顺带安装推理程序时用的 GitHub 代理，
+    // 以及模型依赖的运行组件（如 Qwen3-ASR）尚未安装时用的 PyPI 索引
     const { download, downloadThreads } = useSettings.getState()
     const src = resolveSources(download)
-    const query = new URLSearchParams({ source: src.model, threads: String(downloadThreads) })
+    const query = new URLSearchParams({ source: src.model, threads: String(downloadThreads), pypi: src.pypi })
     if (src.githubProxy) query.set('github_proxy', src.githubProxy)
     await this.request('POST', `/v1/models/${encodeURIComponent(id)}/download?${query}`)
   }

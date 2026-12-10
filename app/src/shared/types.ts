@@ -31,10 +31,17 @@ export interface ModelInfo {
   status: ModelStatus
   /** 0–1, only meaningful while downloading */
   downloadProgress?: number
+  /** 下载中的阶段：component = 正在安装运行组件（downloadProgress 为组件进度），files = 正在下载模型文件 */
+  downloadPhase?: 'component' | 'files'
   /** Why the last download failed (cleared when a new one starts) */
   downloadError?: string
   /** Set when the engine's dependencies are missing / not supported yet */
   unavailableReason?: string
+  /**
+   * 引擎依赖的运行组件尚未安装、可在应用内安装（打包版，如 Qwen3-ASR 的依赖）：
+   * 未下载的模型下载时一并安装；已下载的模型需先“安装运行组件”才能使用
+   */
+  needsComponent?: { id: string; name: string; sizeMB: number }
   kind: ModelKind
   /** 翻译大模型绑定的翻译档案 */
   profile?: TranslationProfileId
@@ -57,7 +64,7 @@ export interface LlmRuntimeInfo {
   progress?: number
   error?: string
   unavailableReason?: string
-  /** 随应用预装（离线包），不可卸载 */
+  /** 随应用预装（exe 旁的 llama.cpp/），不可卸载 */
   bundled?: boolean
 }
 

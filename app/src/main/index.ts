@@ -179,7 +179,7 @@ function registerBackendIpc(): void {
 }
 
 /**
- * 命令行安装模式（打包离线完整包时使用）：
+ * 命令行安装模式（打包完整版时预装运行环境）：
  *   Audioer.exe --install-runtime=<目录> [--mirror=auto|official|china]（默认 auto：测速后选更快的源；
  *   official 为直连官方源，china 为默认的国内镜像组合，见 shared/download.ts 的 DEFAULT_MIRRORS）
  * 用与首次运行完全相同的安装逻辑把运行环境装到指定目录，然后退出（退出码 0 表示成功）。

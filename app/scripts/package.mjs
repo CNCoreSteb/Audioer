@@ -1,27 +1,32 @@
-// 打包 Windows 版本。
-//   node scripts/package.mjs                       便携 zip + 安装程序（首次运行时在线安装运行环境）
-//   node scripts/package.mjs --offline             另外生成离线完整包（预装运行环境与 llama.cpp 推理程序，zip 约 3.3 GB）
-//   node scripts/package.mjs --offline --mirror=china   预装时使用国内镜像（默认镜像组合见 src/shared/download.ts；
-//                                                        llama.cpp 经默认的 GitHub 加速代理下载，仍校验 SHA-256）
+// 打包 Windows 版本：精简版 / 完整版，各有便携版与安装版。
+//   node scripts/package.mjs                       精简版（首次运行时在线安装运行环境）
+//   node scripts/package.mjs --full                另外生成完整版（预装运行环境，无需安装向导）
+//   node scripts/package.mjs --full --mirror=china 预装时使用国内镜像（默认镜像组合见 src/shared/download.ts）；
+//                                                  auto（默认）测速选择，official 直连官方源
+// 两种版本都不预装按需下载的部分：语音识别 / 翻译模型、llama.cpp 推理程序（下载翻译模型时安装）、
+// 运行组件（如 Qwen3-ASR 的依赖，下载 Qwen3-ASR 模型时安装，清单见 build/backend/components/）。
 // 产物位于 release/：
-//   Audioer-<版本>-win-x64-portable.zip    便携版（数据默认在解压目录的 data/）
-//   Audioer-<版本>-win-x64-setup.exe       安装版（数据默认在 %LOCALAPPDATA%\Audioer\data）
-//   Audioer-<版本>-win-x64-offline.zip     离线完整包（仅 --offline）
+//   Audioer-<版本>-win-x64-lite-portable.zip   精简便携版（数据默认在解压目录的 data/）
+//   Audioer-<版本>-win-x64-lite-setup.exe      精简安装版（数据默认在 %LOCALAPPDATA%\Audioer\data）
+//   Audioer-<版本>-win-x64-full-portable.7z    完整便携版（仅 --full；7z 压缩，zip 会超过 2 GB）
+//   Audioer-<版本>-win-x64-full-setup.exe      完整安装版（仅 --full）
 // 网络较慢时可设置 ELECTRON_MIRROR / ELECTRON_BUILDER_BINARIES_MIRROR（如 npmmirror）。
 import { execFileSync, spawn } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 
 const appDir = resolve(import.meta.dirname, '..')
 const backendDir = resolve(appDir, '..', 'backend')
 const build = join(appDir, 'build')
 const release = join(appDir, 'release')
-const offline = process.argv.includes('--offline')
+const full = process.argv.includes('--full')
 const mirror = process.argv.find((a) => a.startsWith('--mirror='))?.slice('--mirror='.length) ?? 'auto'
 const version = JSON.parse(readFileSync(join(appDir, 'package.json'), 'utf8')).version
 const isWin = process.platform === 'win32'
-// 国内镜像时 llama.cpp 使用的 GitHub 加速代理（与 src/shared/download.ts 中 DEFAULT_MIRRORS.github 的地址一致）
-const CHINA_GITHUB_PROXY = 'https://gh-proxy.com/'
+const artifact = (variant, kind, ext) => `Audioer-${version}-win-x64-${variant}-${kind}.${ext}`
+// 按需安装的运行组件：组件 id → backend/pyproject.toml 中对应的可选依赖组（后端 components.py 中的 COMPONENTS 与之对应）
+const COMPONENTS = { qwen: 'qwen' }
 
 const step = (msg) => console.log(`\n== ${msg}`)
 const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { stdio: 'inherit', cwd: appDir, shell: isWin, ...opts })
@@ -36,12 +41,33 @@ cpSync(join(backendDir, 'src', 'audioer_backend'), join(build, 'backend', 'src',
   recursive: true,
   filter: (src) => !src.includes('__pycache__')
 })
-// 带哈希的精确依赖清单（与开发环境的 uv.lock 完全一致）
-const requirements = capture('uv', ['export', '--frozen', '--no-dev', '--extra', 'qwen', '--no-emit-project', '--no-header'], {
-  cwd: backendDir
-})
+// 带哈希的精确依赖清单（与开发环境的 uv.lock 完全一致）：基础清单不含任何可选组
+const exportRequirements = (extra) =>
+  capture('uv', ['export', '--frozen', '--no-dev', ...(extra ? ['--extra', extra] : []), '--no-emit-project', '--no-header'], {
+    cwd: backendDir
+  })
+/** 拆成每个包一块（续行与哈希行跟随所属的包），返回 [包名, 文本] */
+const requirementBlocks = (text) => {
+  const blocks = []
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim() || line.trimStart().startsWith('#')) continue
+    if (/^\s/.test(line) && blocks.length) blocks[blocks.length - 1].push(line)
+    else blocks.push([line])
+  }
+  return blocks.map((b) => [b[0].split(/[=<>~!;\s[]/)[0].toLowerCase().replace(/[-_.]+/g, '-'), b.join('\n')])
+}
+const requirements = exportRequirements()
 writeFileSync(join(build, 'backend', 'requirements.txt'), requirements + '\n')
-console.log(`requirements.txt：${requirements.match(/^\S+==/gm).length} 个包`)
+const baseNames = new Set(requirementBlocks(requirements).map(([name]) => name))
+console.log(`requirements.txt：${baseNames.size} 个包`)
+// 运行组件清单：带该可选组导出的清单中、基础清单没有的包（同一次解析，共有依赖的版本完全一致，可 --no-deps 叠加安装）
+mkdirSync(join(build, 'backend', 'components'), { recursive: true })
+for (const [id, extra] of Object.entries(COMPONENTS)) {
+  const only = requirementBlocks(exportRequirements(extra)).filter(([name]) => !baseNames.has(name))
+  if (!only.length) throw new Error(`运行组件 ${id} 的清单为空`)
+  writeFileSync(join(build, 'backend', 'components', `${id}.txt`), only.map(([, text]) => text).join('\n') + '\n')
+  console.log(`components/${id}.txt：${only.length} 个包`)
+}
 
 // Python：复制 uv 管理的独立 Python（python-build-standalone，可重定位）。
 // 不用 `uv python find`：在项目目录下它会返回 .venv 里的解释器；这里取已安装的最新 3.12，没有则先安装。
@@ -72,7 +98,7 @@ console.log(`uv：${uv}（${capture(uv, ['--version'])}）`)
 step('编译（electron-vite build）')
 run('pnpm', ['exec', 'electron-vite', 'build'])
 
-step('electron-builder：便携目录 + 安装程序')
+step('electron-builder：便携目录 + 精简安装版')
 rmSync(release, { recursive: true, force: true })
 run('pnpm', ['exec', 'electron-builder', '--win', '--x64', '--publish', 'never'])
 
@@ -98,12 +124,12 @@ function zipDir(out) {
   console.log(`${out}（${sizeMB(out)} MB）`)
 }
 
-step('便携版 zip')
-zipDir(join(release, `Audioer-${version}-win-x64-portable.zip`))
+step('精简便携版 zip')
+zipDir(join(release, artifact('lite', 'portable', 'zip')))
 
-// ---------------------------------------------------------------- 3. 离线完整包
-if (offline) {
-  step(`离线完整包：预装运行环境（下载源：${mirror}）`)
+// ---------------------------------------------------------------- 3. 完整版
+if (full) {
+  step(`完整版：预装运行环境（下载源：${mirror}）`)
   const runtime = join(unpacked, 'runtime')
   // 直接调用打包好的程序的安装模式，与用户首次运行时走完全相同的安装逻辑
   await new Promise((resolveP, reject) => {
@@ -125,35 +151,42 @@ if (offline) {
     child.on('exit', (code) => (code === 0 ? resolveP() : reject(new Error(`运行环境安装失败（退出码 ${code}）`))))
   })
 
-  // 内置翻译用的 llama.cpp：用打包好的 Python 调用后端自己的安装逻辑（下载、校验、解压与应用内安装完全相同），
-  // 放在 exe 旁的 llama.cpp/；启动后端时主进程经 AUDIOER_LLAMA_CPP_DIR 告知后端（src/main/runtime.ts）
-  step('离线完整包：预装 llama.cpp 推理程序')
-  const res = join(unpacked, 'resources')
-  // 与应用内一致：--mirror=china 时经默认的 GitHub 加速代理下载（auto / official 直连 GitHub）
-  const llamaArgs = ['-m', 'audioer_backend.llm', 'install', join(unpacked, 'llama.cpp')]
-  if (mirror === 'china') llamaArgs.push('--github-proxy', CHINA_GITHUB_PROXY)
-  await new Promise((resolveP, reject) => {
-    const child = spawn(join(res, 'python', 'python.exe'), llamaArgs, {
-      stdio: ['ignore', 'pipe', 'inherit'],
-      env: { ...process.env, PYTHONPATH: [runtime, join(res, 'backend', 'src')].join(';'), PYTHONNOUSERSITE: '1', PYTHONUTF8: '1' }
+  // 完整安装版：用已预装运行环境的目录再做一次 NSIS 安装程序（--prepackaged 跳过重新打包）。
+  // 运行环境装在安装目录的 runtime/（exe 旁），主进程优先使用它（src/main/runtime.ts 的 offlineRuntimeDir），不显示安装向导。
+  // NSIS 安装程序上限 2 GB：不含 Qwen3-ASR 依赖与 llama.cpp 时压缩后约 1.6 GB（需关闭差分包，见 electron-builder.yml）。
+  // 压缩运行环境较慢（本机约 25 分钟）；electron-builder 自带的 7za 为 32 位版本，实测压缩级别 7 与 9 结果完全相同，调级别无益
+  step('完整安装版')
+  run('pnpm', [
+    'exec', 'electron-builder', '--win', 'nsis', '--x64', '--prepackaged', unpacked, '--publish', 'never',
+    `-c.nsis.artifactName=${artifact('full', 'setup', '${ext}')}`
+  ]) // prettier-ignore
+
+  // 完整便携版：zip 会超过 2 GB（GitHub Release 单个文件的上限），改用 7z（LZMA2）。
+  // 7za 使用 electron-builder 自带的工具（与制作 NSIS 安装程序时相同，首次使用时下载到其缓存目录）
+  step('完整便携版 7z')
+  const builderRequire = createRequire(createRequire(import.meta.url).resolve('electron-builder/package.json'))
+  const { getPath7za } = builderRequire('app-builder-lib/out/toolsets/7zip.js')
+  const out = join(release, artifact('full', 'portable', '7z'))
+  rmSync(out, { force: true })
+  const named = join(release, 'Audioer')
+  renameSync(unpacked, named) // 压缩包内顶层目录为 Audioer/
+  try {
+    run(await getPath7za(), ['a', '-t7z', '-m0=lzma2', '-mx=7', '-mmt=on', '-bso0', '-bsp1', out, 'Audioer'], {
+      cwd: release,
+      shell: false
     })
-    let last = ''
-    child.stdout.on('data', (d) => {
-      for (const line of d.toString('utf8').split(/\r?\n/)) {
-        if (!line.trim()) continue
-        if (line.startsWith('[progress]')) {
-          if (line !== last) process.stdout.write(`\r${line}      `)
-          last = line
-        } else console.log(`\n${line}`)
-      }
-    })
-    child.on('exit', (code) => (code === 0 ? resolveP() : reject(new Error(`llama.cpp 安装失败（退出码 ${code}）`))))
-  })
-  zipDir(join(release, `Audioer-${version}-win-x64-offline.zip`))
+  } finally {
+    renameSync(named, unpacked)
+  }
 }
 
 step('完成')
-for (const f of [`Audioer-${version}-win-x64-portable.zip`, `Audioer-${version}-win-x64-setup.exe`, `Audioer-${version}-win-x64-offline.zip`]) {
+for (const f of [
+  artifact('lite', 'portable', 'zip'),
+  artifact('lite', 'setup', 'exe'),
+  artifact('full', 'portable', '7z'),
+  artifact('full', 'setup', 'exe')
+]) {
   const p = join(release, f)
   if (existsSync(p)) console.log(`  ${f}  ${sizeMB(p)} MB`)
 }

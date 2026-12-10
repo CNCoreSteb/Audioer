@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertCircle, Check, Download, FileInput, FolderInput, HardDrive, MemoryStick, Sparkles, Trash2, X } from 'lucide-react'
+import { AlertCircle, Check, Download, FileInput, FolderInput, HardDrive, Info, MemoryStick, Package, Sparkles, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import type { LanguageCode, ModelInfo } from '@shared/types'
 import { Badge } from '@/components/ui/badge'
@@ -117,8 +117,10 @@ export function ModelsView(): React.JSX.Element {
 function useDownloadSpeed(m: ModelInfo): number | null {
   const last = useRef<{ p: number; t: number } | null>(null)
   const [speed, setSpeed] = useState<number | null>(null)
+  // 安装运行组件阶段的进度按组件下载量估算，不显示速度；进入下载文件阶段后重新计算
+  const files = m.downloadPhase !== 'component'
   useEffect(() => {
-    if (m.status !== 'downloading' || m.downloadProgress === undefined) {
+    if (m.status !== 'downloading' || m.downloadProgress === undefined || !files) {
       last.current = null
       setSpeed(null)
       return
@@ -132,7 +134,7 @@ function useDownloadSpeed(m: ModelInfo): number | null {
     } else if (!prev) {
       last.current = { p: m.downloadProgress, t: now }
     }
-  }, [m.status, m.downloadProgress, m.sizeMB])
+  }, [m.status, m.downloadProgress, m.sizeMB, files])
   return speed
 }
 
@@ -203,6 +205,9 @@ function ModelCard({
   const { t } = useTranslation()
   const percent = Math.round((m.downloadProgress ?? 0) * 100)
   const speed = useDownloadSpeed(m)
+  // 依赖的运行组件未安装（可在应用内安装）：下载时先装组件；已下载的模型只需装组件
+  const component = m.needsComponent
+  const componentArgs = component ? { name: component.name, size: formatSize(component.sizeMB) } : undefined
   const llm = isLlm(m)
   const translation = useSettings((s) => s.translation)
   const models = useModels((s) => s.models)
@@ -282,6 +287,18 @@ function ModelCard({
               <Check className="size-3.5" />
               {t(isCurrent ? 'models.currentTranslation' : 'models.installed')}
             </span>
+            {component && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 gap-1.5 text-xs"
+                data-testid="install-component"
+                onClick={() => void run(() => api.downloadModel(m.id))}
+              >
+                <Package className="size-3.5" />
+                {t('models.installComponent')}
+              </Button>
+            )}
             {llm && !isCurrent && !m.unavailableReason && (
               <Button variant="outline" size="sm" className="h-7 text-xs" onClick={useForTranslation}>
                 {t('models.useForTranslation')}
@@ -304,8 +321,14 @@ function ModelCard({
           <>
             <div className="flex-1">
               <div className="text-muted-foreground mb-1 flex justify-between text-xs">
-                {/* 列文件、解析 CDN 地址期间还没有字节到达，显示“正在连接” */}
-                <span>{(m.downloadProgress ?? 0) > 0 ? t('models.downloading', { percent }) : t('models.connecting')}</span>
+                {/* 先安装运行组件；列文件、解析 CDN 地址期间还没有字节到达，显示“正在连接” */}
+                <span>
+                  {m.downloadPhase === 'component'
+                    ? t('models.installingComponent', { name: component?.name ?? '', percent })
+                    : (m.downloadProgress ?? 0) > 0
+                      ? t('models.downloading', { percent })
+                      : t('models.connecting')}
+                </span>
                 {speed !== null && speed > 0.05 && <span className="font-mono tabular-nums">{speed.toFixed(1)} MB/s</span>}
               </div>
               <Progress value={percent} className="h-1.5" />
@@ -335,6 +358,14 @@ function ModelCard({
           </Button>
         )}
       </div>
+
+      {/* 运行组件：未下载的模型说明下载时会一并安装；已下载的模型说明需先安装才能使用 */}
+      {component && componentArgs && m.status !== 'downloading' && !m.unavailableReason && (
+        <p className="text-muted-foreground flex items-start gap-1.5 text-xs" data-testid="component-hint">
+          <Info className="mt-px size-3.5 shrink-0" />
+          <span>{t(m.status === 'installed' ? 'models.componentMissing' : 'models.componentHint', componentArgs)}</span>
+        </p>
+      )}
 
       {/* 引擎不可用 / 上次下载失败的原因 */}
       {(m.unavailableReason || (m.downloadError && m.status === 'available')) && (

@@ -45,7 +45,7 @@ describe('splitRequirements', () => {
 })
 
 describe('backendCommand', () => {
-  it('passes the pre-installed llama.cpp of the offline package to the backend', async () => {
+  it('passes the runtime dir, uv, component lists and a pre-installed llama.cpp to the backend', async () => {
     const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs')
     const { tmpdir } = await import('node:os')
     const { join } = await import('node:path')
@@ -56,7 +56,12 @@ describe('backendCommand', () => {
     process.execPath = join(dir, 'Audioer.exe')
     ;(process as { resourcesPath?: string }).resourcesPath = join(dir, 'resources')
     try {
-      expect(backendCommand('rt').env.AUDIOER_LLAMA_CPP_DIR).toBeUndefined()
+      const env = backendCommand('rt').env
+      // 运行组件由后端用附带的 uv 安装到同一 runtime 目录
+      expect(env.AUDIOER_RUNTIME_DIR).toBe('rt')
+      expect(env.AUDIOER_UV).toBe(join(dir, 'resources', 'uv', 'uv.exe'))
+      expect(env.AUDIOER_COMPONENTS_DIR).toBe(join(dir, 'resources', 'backend', 'components'))
+      expect(env.AUDIOER_LLAMA_CPP_DIR).toBeUndefined()
       mkdirSync(join(dir, 'llama.cpp'))
       writeFileSync(join(dir, 'llama.cpp', 'llama-server.exe'), '')
       expect(backendCommand('rt').env.AUDIOER_LLAMA_CPP_DIR).toBe(join(dir, 'llama.cpp'))

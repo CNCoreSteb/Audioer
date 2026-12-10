@@ -2,7 +2,7 @@
 // → 开放给其他程序 → 移除模型 → 退出时结束 llama-server”。先 pnpm build。
 //   node scripts/smoke-llm.mjs <gguf 文件> <工作目录> [--llama-zip <llama.cpp 官方安装包 zip> | --llama-dir <预装目录>]
 // - 传 --llama-zip 时在本机提供该安装包（后端经 AUDIOER_LLAMA_CPP_URL 下载，仍校验 SHA-256），否则从 GitHub 下载
-// - 传 --llama-dir 时模拟离线完整包的预装（AUDIOER_LLAMA_CPP_DIR，可用 python -m audioer_backend.llm install <目录> 生成）：
+// - 传 --llama-dir 时模拟预装在 exe 旁的 llama.cpp/（AUDIOER_LLAMA_CPP_DIR，可用 python -m audioer_backend.llm install <目录> 生成）：
 //   检查显示为“已随应用预装”、不能卸载，跳过安装步骤
 // - 使用独立的临时用户配置，数据目录为 <工作目录>/data-llm（结束时删除），后端端口 8771；GGUF 只登记路径，不会被修改或删除
 // - 不会读写用户真实的设置、任务与模型

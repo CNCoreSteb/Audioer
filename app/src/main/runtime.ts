@@ -20,12 +20,14 @@ import { FULL_PROBE, probeSource } from './source-probe'
  *   python/            独立 Python 3.12（python-build-standalone，可任意放置）
  *   uv/uv.exe          用于安装依赖
  *   backend/src/       后端源码
- *   backend/requirements.txt   由 uv.lock 导出、带哈希的精确依赖清单
+ *   backend/requirements.txt   由 uv.lock 导出、带哈希的基础依赖清单
+ *   backend/components/<id>.txt  按需安装的运行组件清单（如 qwen.txt：Qwen3-ASR 的依赖），
+ *                                第一次下载用到它的模型时由后端安装到同一 runtime 目录（见后端 components.py）
  *
- * 依赖（约 5 GB，主要是 torch）安装到 site-packages 目录，查找顺序：
- *   1. <exe 所在目录>/runtime/   离线完整包预装的位置
- *   2. <数据目录>/runtime/       在线版首次运行时安装的位置（应用升级不受影响）
- * 每个 runtime 目录带 .audioer-runtime.json，记录依赖清单的哈希；清单变化（应用升级改了依赖）需重新安装。
+ * 基础依赖（约 4.5 GB，主要是 torch）安装到 site-packages 目录，查找顺序：
+ *   1. <exe 所在目录>/runtime/   完整版预装的位置
+ *   2. <数据目录>/runtime/       精简版首次运行时安装的位置（应用升级不受影响）
+ * 每个 runtime 目录带 .audioer-runtime.json，记录基础清单的哈希；清单变化（应用升级改了依赖）需重新安装。
  */
 
 const MARKER = '.audioer-runtime.json'
@@ -35,6 +37,8 @@ export interface RuntimePaths {
   uv: string
   backendSrc: string
   requirements: string
+  /** 运行组件清单目录 */
+  components: string
 }
 
 // ---------------------------------------------------------------- 下载源测速（安装向导）
@@ -72,7 +76,8 @@ export function bundledPaths(): RuntimePaths {
     python: join(res, 'python', 'python.exe'),
     uv: join(res, 'uv', 'uv.exe'),
     backendSrc: join(res, 'backend', 'src'),
-    requirements: join(res, 'backend', 'requirements.txt')
+    requirements: join(res, 'backend', 'requirements.txt'),
+    components: join(res, 'backend', 'components')
   }
 }
 
@@ -80,12 +85,12 @@ function requirementsHash(path: string): string {
   return createHash('sha256').update(readFileSync(path)).digest('hex').slice(0, 16)
 }
 
-/** 离线包预装位置（exe 旁边）。 */
+/** 完整版预装位置（exe 旁边）。 */
 export function offlineRuntimeDir(): string {
   return join(dirname(process.execPath), 'runtime')
 }
 
-/** 离线包预装的 llama.cpp 推理程序（exe 旁边；由 package.mjs 调用后端的安装入口放入） */
+/** 预装的 llama.cpp 推理程序（exe 旁边，可手动放入以离线使用；安装入口见后端 python -m audioer_backend.llm install） */
 export function offlineLlamaDir(): string {
   return join(dirname(process.execPath), 'llama.cpp')
 }
@@ -125,7 +130,11 @@ export function backendCommand(runtime: string): { command: string; args: string
       // 依赖目录在前，后端源码在后；不读取用户目录下的 site-packages，避免与用户自己的 Python 环境冲突
       PYTHONPATH: [runtime, p.backendSrc].join(process.platform === 'win32' ? ';' : ':'),
       PYTHONNOUSERSITE: '1',
-      // 离线包预装了 llama.cpp：后端直接使用（显示为“已随应用预装”，不可卸载），无需联网下载
+      // 运行组件（如 Qwen3-ASR 的依赖）按需安装：后端用附带的 uv 把组件清单装进同一 runtime 目录
+      AUDIOER_RUNTIME_DIR: runtime,
+      AUDIOER_UV: p.uv,
+      AUDIOER_COMPONENTS_DIR: p.components,
+      // exe 旁有 llama.cpp：后端直接使用（显示为“已随应用预装”，不可卸载），无需联网下载
       ...(existsSync(join(llama, 'llama-server.exe')) ? { AUDIOER_LLAMA_CPP_DIR: llama } : {})
     }
   }

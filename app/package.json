@@ -4,6 +4,8 @@
   "version": "0.1.0",
   "description": "Speech-to-text desktop app (Whisper / Qwen3-ASR / kotoba-whisper)",
   "private": true,
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/CNCoreSteb/Audioer",
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
@@ -13,7 +15,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
     "dist": "node scripts/package.mjs",
-    "dist:offline": "node scripts/package.mjs --offline",
+    "dist:full": "node scripts/package.mjs --full",
     "icons": "electron scripts/build-icons.mjs",
     "test:e2e": "electron-vite build && node scripts/smoke.mjs"
   },
