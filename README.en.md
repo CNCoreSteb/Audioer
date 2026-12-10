@@ -45,7 +45,7 @@ Get the latest version from [Releases](https://github.com/CNCoreSteb/Audioer/rel
 | **Full** — runtime included, ready to use | `*-full-setup.exe` (~1.6 GB) | `*-full-portable.7z` (~1.6 GB) |
 
 - Pick Lite on a good connection for the smallest download; pick Full for machines with restricted network access, or to skip the first-run setup
-- The installer installs per user (no admin rights needed) and keeps data in `%LOCALAPPDATA%\Audioer\data`, which survives uninstalling and upgrading; the portable versions keep data in `data/` next to the app
+- The installer installs for all users (by default to `C:\Program Files\Audioer`, which you can change; admin rights are required to install) and keeps data in `data\` inside the install folder, which survives uninstalling and upgrading; the portable versions keep data in `data\` next to the app. Neither version writes to `%LOCALAPPDATA%`
 - The full portable package is a 7z archive: Windows 11 File Explorer can extract it; on Windows 10 use [7-Zip](https://www.7-zip.org/) or a similar tool
 - Neither version includes models; the llama.cpp inference program and the Qwen3-ASR runtime component are also downloaded the first time they are needed
 - The packages are not code-signed, so Windows SmartScreen will warn on first launch: click "More info → Run anyway"
@@ -121,7 +121,7 @@ Switch to China mirrors in Settings → Downloads if you are in mainland China, 
 Use a smaller model (Qwen3-ASR 0.6B, Whisper turbo); the Models page lists the VRAM each model needs. Without an NVIDIA GPU, models run on the CPU.
 
 **Where are models and recordings stored?**
-In the data folder — `%LOCALAPPDATA%\Audioer\data` for the installer, `data/` next to the app for the portable versions. You can change it in Settings → Backend.
+In the data folder — `data\` inside the install folder for the installer, `data\` next to the app for the portable versions. You can change it in Settings → Backend. After uninstalling, delete the remaining `data\` in the install folder if you no longer need it.
 
 **Can it capture system audio?**
 Yes. "System audio" captures everything your PC plays (WASAPI loopback) without a virtual audio device.

@@ -98,7 +98,7 @@ pnpm dist:full --mirror=china      # 预装时使用国内镜像；auto（默认
 
 | 文件 | 大小 | 说明 |
 |---|---|---|
-| `Audioer-<版本>-win-x64-lite-setup.exe` | 约 130 MB | 精简安装版：按用户安装，无需管理员；数据默认在 `%LOCALAPPDATA%\Audioer\data`，卸载 / 升级不会删除 |
+| `Audioer-<版本>-win-x64-lite-setup.exe` | 约 130 MB | 精简安装版：全机安装（默认 `C:\Program Files\Audioer`，需要管理员权限）；数据默认在安装目录的 `data\`，卸载 / 升级不会删除 |
 | `Audioer-<版本>-win-x64-lite-portable.zip` | 约 190 MB | 精简便携版：解压即用，数据默认在解压目录的 `data/` |
 | `Audioer-<版本>-win-x64-full-setup.exe` | 约 1.6 GB | 完整安装版：运行环境预装在安装目录的 `runtime/` |
 | `Audioer-<版本>-win-x64-full-portable.7z` | 约 1.6 GB | 完整便携版（zip 会超过 GitHub Release 单个文件 2 GB 的上限，改用 7z） |
@@ -112,6 +112,11 @@ pnpm dist:full --mirror=china      # 预装时使用国内镜像；auto（默认
   - **运行组件**：只有个别引擎用到、体积较大的依赖。目前只有 Qwen3-ASR（`qwen-asr` 及其连带依赖，57 个包，下载约 180 MB），
     打包时导出为 `resources/backend/components/qwen.txt`，第一次下载 Qwen3-ASR 模型时由后端用附带的 uv 安装到同一运行环境目录（见 `backend/src/audioer_backend/components.py`）。
 - 运行环境的安装逻辑只有一份（主进程 `RuntimeInstaller`）：首次运行与完整版构建（`Audioer.exe --install-runtime=<目录>`）共用。
+- **安装版为全机安装，不使用 `%LOCALAPPDATA%`**（`electron-builder.yml` 的 `perMachine: true`）：
+  - 数据默认在安装目录的 `data\`（与便携版相同，见 `app/src/main/config.ts`）；
+  - `app/resources/installer.nsh`：安装时给 `data\` 与完整版的 `runtime\` 开放普通用户的修改权限（Program Files 下默认只读；运行组件装进 `runtime\`，下载缓存也在其中）；卸载与升级时删除安装目录中除 `data\` 以外的内容；
+  - electron-builder 默认会把安装程序复制到 `%LOCALAPPDATA%\audioer-updater\installer.exe`（供 electron-updater 差分更新，本项目不用），由 `app/patches/app-builder-lib@<版本>.patch` 去掉。升级 electron-builder 后若补丁无法应用，`pnpm install` 会报错，需按新版模板重新生成补丁（`pnpm patch app-builder-lib@<版本>` → 修改 `templates/nsis/include/installer.nsh` → `pnpm patch-commit <目录>`）；
+  - 安装过程中安装程序会把安装包临时解到 `%TEMP%`，装完即删，这是 NSIS 安装程序的固有行为。
 - 依赖变更后需重新 `uv lock`；清单哈希变化会让已安装的运行环境失效并提示重装。
 - 未配置代码签名证书，Windows 首次运行会出现 SmartScreen 提示。
 - 网络较慢时可设置 `ELECTRON_MIRROR` / `ELECTRON_BUILDER_BINARIES_MIRROR`（如 npmmirror）。
