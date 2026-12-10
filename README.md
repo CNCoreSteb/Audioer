@@ -37,8 +37,8 @@ node scripts/smoke-llm.mjs <gguf 文件> <工作目录> [--llama-zip <zip> | --l
 ```bash
 cd app
 pnpm dist            # 便携 zip + 安装程序（首次运行时在线安装运行环境）
-pnpm dist:offline    # 另外生成离线完整包（预装运行环境与 llama.cpp 推理程序，约 5.4 GB；--mirror=auto|official|china，默认测速选择）
-node scripts/smoke-package.mjs <zip> <工作目录> <语音目录> [--measure-only]   # 解压并验证打包产物
+pnpm dist:offline    # 另外生成离线完整包（预装运行环境与 llama.cpp 推理程序，约 3.3 GB；--mirror=auto|official|china，默认测速选择）
+node scripts/smoke-package.mjs <zip> <工作目录> <语音目录> [--measure-only] [--gguf=<文件>]   # 解压并验证打包产物（--gguf：离线包中加载该翻译模型，确认用上 GPU）
 ```
 
 产物在 `app/release/`：
@@ -47,7 +47,7 @@ node scripts/smoke-package.mjs <zip> <工作目录> <语音目录> [--measure-on
 |---|---|
 | `Audioer-<版本>-win-x64-portable.zip`（约 190 MB） | 便携版，解压即用；数据默认在解压目录的 `data/` |
 | `Audioer-<版本>-win-x64-setup.exe`（约 140 MB） | 安装版（按用户安装，无需管理员）；数据默认在 `%LOCALAPPDATA%\Audioer\data`，卸载 / 升级不会删除 |
-| `Audioer-<版本>-win-x64-offline.zip`（约 5.4 GB） | 离线完整包，运行环境与 llama.cpp 推理程序已预装在 `runtime/`、`llama.cpp/`，无需联网（翻译模型仍需下载或导入） |
+| `Audioer-<版本>-win-x64-offline.zip`（约 3.3 GB，解压后约 6 GB） | 离线完整包，运行环境与 llama.cpp 推理程序已预装在 `runtime/`、`llama.cpp/`，无需联网（翻译模型仍需下载或导入） |
 
 安装包附带独立 Python 3.12、uv 与后端源码，依赖清单由 `backend/uv.lock` 导出（带哈希校验）。
 在线版首次运行时显示安装向导：自动测速官方源（PyPI + PyTorch）与国内镜像（清华 + 阿里云）并推荐更快的一个，

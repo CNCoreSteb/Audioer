@@ -1,7 +1,8 @@
 // 打包产物的端到端检查：解压 zip 到全新目录，启动打包好的 Audioer.exe。
-//   node scripts/smoke-package.mjs <zip> <工作目录> <语音目录> [--mirror=china|official] [--measure-only] [--import-model=<目录>]
+//   node scripts/smoke-package.mjs <zip> <工作目录> <语音目录> [--mirror=china|official] [--measure-only] [--import-model=<目录>] [--gguf=<文件>]
 // - 便携版：走首次运行安装向导（安装运行环境），确认后端启动
-// - 离线完整包：确认不出现安装向导、直接启动
+// - 离线完整包：确认不出现安装向导、直接启动，且后端识别出预装的 llama.cpp 推理程序；
+//   传 --gguf 时再导入该翻译模型并在打包版中加载，确认 llama-server 用上了 GPU（加载前后显存增加）
 // - 然后下载（或用 --import-model 导入已有的）Whisper turbo，做一次英文文件转写，确认打包的 Python / PyTorch / CUDA 可用
 import { _electron as electron } from 'playwright-core'
 import { execFileSync } from 'node:child_process'
@@ -11,13 +12,14 @@ import { makeTestProfile } from './test-profile.mjs'
 
 const [zip, workDir, speechDir] = process.argv.slice(2, 5).map((p) => p && resolve(p))
 if (!zip || !workDir || !speechDir) {
-  console.error('usage: node scripts/smoke-package.mjs <zip> <work-dir> <speech-dir> [--mirror=china|official] [--measure-only] [--import-model=<dir>]')
+  console.error('usage: node scripts/smoke-package.mjs <zip> <work-dir> <speech-dir> [--mirror=china|official] [--measure-only] [--import-model=<dir>] [--gguf=<file>]')
   process.exit(2)
 }
 // 默认使用安装向导测速推荐的下载源；--mirror 强制指定；--measure-only 只检查测速后退出
 const forcedMirror = process.argv.find((a) => a.startsWith('--mirror='))?.slice('--mirror='.length)
 const measureOnly = process.argv.includes('--measure-only')
 const importModel = process.argv.find((a) => a.startsWith('--import-model='))?.slice('--import-model='.length)
+const gguf = process.argv.find((a) => a.startsWith('--gguf='))?.slice('--gguf='.length)
 const en = join(speechDir, readdirSync(speechDir).find((f) => /^en_.*\.wav$/i.test(f)))
 const BACKEND = 'http://127.0.0.1:8765'
 const health = async () => {
@@ -110,6 +112,49 @@ const h = await health()
 check(h?.dataDir === join(root, 'data'), `后端数据目录为解压目录下的 data/（${h?.dataDir}）`)
 check(h?.device === 'cuda', `打包的 PyTorch 可用 CUDA（device=${h?.device}）`)
 await win.waitForFunction(() => !/后端启动中|需要安装|正在安装/.test(document.querySelector('header')?.innerText ?? ''), null, { timeout: 60000 })
+
+// ---------------- 内置翻译：离线包预装的 llama.cpp ----------------
+const api = async (path, body) => {
+  const r = await fetch(`${BACKEND}${path}`, body === undefined ? {} : {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  })
+  if (!r.ok) throw new Error(`${path}：HTTP ${r.status} ${await r.text()}`)
+  return r.status === 204 || r.status === 202 ? null : r.json()
+}
+const llmRuntime = (await api('/v1/llm')).runtime
+if (isOffline) {
+  check(existsSync(join(root, 'llama.cpp', 'llama-server.exe')), '离线完整包：llama.cpp 预装在 exe 旁的 llama.cpp/')
+  check(llmRuntime.status === 'installed' && llmRuntime.bundled === true, `离线完整包：后端识别为预装的推理程序（${llmRuntime.status}${llmRuntime.bundled ? '，预装' : ''}）`)
+}
+if (gguf) {
+  if (llmRuntime.status !== 'installed') {
+    check(false, '传了 --gguf，但推理程序未安装（只有离线完整包预装）')
+  } else {
+    // llama.cpp 找不到 CUDA 运行库时会静默退回 CPU（新版默认日志也不再输出卸载层数），以加载前后的显存变化为准
+    const gpuMemMB = () => {
+      try {
+        return Number(execFileSync('nvidia-smi', ['--query-gpu=memory.used', '--format=csv,noheader,nounits'], { encoding: 'utf8' }).split(/\r?\n/)[0])
+      } catch {
+        return NaN
+      }
+    }
+    const model = await api('/v1/models/import-gguf', { path: resolve(gguf) })
+    const memBefore = gpuMemMB()
+    t0 = Date.now()
+    await api('/v1/llm/server/start', { modelId: model.id })
+    let server
+    do {
+      await new Promise((r) => setTimeout(r, 1000))
+      server = (await api('/v1/llm')).server
+    } while (server.status === 'starting' && Date.now() - t0 < 180000)
+    check(server.status === 'running', `打包版加载翻译模型（${server.status}，${((Date.now() - t0) / 1000).toFixed(1)}s${server.error ? '：' + server.error : ''}）`)
+    const memGrowth = gpuMemMB() - memBefore
+    check(memGrowth > 500, `llama-server 使用 GPU（加载后显存 +${memGrowth} MB）`)
+    await api('/v1/llm/server/stop', {})
+  }
+}
 
 // ---------------- 模型 + 转写 ----------------
 const nav = (name) => win.getByRole('button', { name }).first().click()

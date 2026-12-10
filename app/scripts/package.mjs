@@ -1,6 +1,6 @@
 // 打包 Windows 版本。
 //   node scripts/package.mjs                       便携 zip + 安装程序（首次运行时在线安装运行环境）
-//   node scripts/package.mjs --offline             另外生成离线完整包（预装运行环境与 llama.cpp 推理程序，约 5.4 GB）
+//   node scripts/package.mjs --offline             另外生成离线完整包（预装运行环境与 llama.cpp 推理程序，zip 约 3.3 GB）
 //   node scripts/package.mjs --offline --mirror=china   预装时使用国内镜像（llama.cpp 从 GitHub 下载，
 //                                                        可用 AUDIOER_LLAMA_CPP_URL 指定镜像地址，仍校验 SHA-256）
 // 产物位于 release/：

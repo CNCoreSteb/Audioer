@@ -101,7 +101,7 @@ node scripts/smoke.mjs <媒体目录> <截图目录>   # 先 pnpm build；驱动
 ```bash
 pnpm dist                # 便携 zip + 安装程序（release/）
 pnpm dist:offline        # 另加离线完整包（预装运行环境，会下载约 3 GB）
-node scripts/smoke-package.mjs <zip> <工作目录> <语音目录> [--measure-only]   # 解压并验证打包产物
+node scripts/smoke-package.mjs <zip> <工作目录> <语音目录> [--measure-only] [--gguf=<文件>]   # 解压并验证打包产物（--gguf：离线包中加载该翻译模型，确认用上 GPU）
 pnpm icons               # 由 resources/icon.svg 与 icon-small.svg 重新生成 resources/icon.ico
 ```
 
