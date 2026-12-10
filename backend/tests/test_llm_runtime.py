@@ -12,7 +12,15 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from audioer_backend.llm.runtime import COMPLETE_MARKER, LLAMA_CPP_BUILD, SERVER_EXE, LlamaRuntime, install_to
+from audioer_backend.llm.runtime import (
+    COMPLETE_MARKER,
+    LLAMA_CPP_BUILD,
+    LLAMA_CPP_URL,
+    SERVER_EXE,
+    LlamaRuntime,
+    install_to,
+    normalize_github_proxy,
+)
 
 
 class _Quiet(SimpleHTTPRequestHandler):
@@ -133,3 +141,67 @@ def test_install_to_directory_for_offline_package(tmp_path, served_zip):
     with pytest.raises(RuntimeError, match="校验失败"):
         install_to(tmp_path / "bad", url=url, sha256="0" * 64, size=size, unavailable_reason=lambda: None)
     assert not (tmp_path / "bad").exists()
+
+
+def test_normalize_github_proxy():
+    assert normalize_github_proxy(None) is None and normalize_github_proxy("  ") is None
+    assert normalize_github_proxy("https://gh-proxy.com") == "https://gh-proxy.com/"
+    assert normalize_github_proxy(" https://x.example/gh/ ") == "https://x.example/gh/"
+    for bad in ("gh-proxy.com", "ftp://x", "https://", "https://a b/"):
+        with pytest.raises(ValueError):
+            normalize_github_proxy(bad)
+
+
+@contextlib.contextmanager
+def serve_proxy(zip_bytes: bytes):
+    """假 GitHub 加速代理：收到“前缀 + 原始地址”形式的请求时返回安装包，并记录请求路径。"""
+    paths: list[str] = []
+
+    class Handler(SimpleHTTPRequestHandler):
+        def log_message(self, format, *args) -> None:  # noqa: A002
+            pass
+
+        def do_GET(self):  # noqa: N802
+            paths.append(self.path)
+            rng = self.headers.get("Range")
+            data = zip_bytes
+            if rng:  # 下载器按 Range 分段
+                a, b = rng.removeprefix("bytes=").split("-")
+                a, b = int(a), min(int(b) if b else len(data) - 1, len(data) - 1)
+                data = zip_bytes[a : b + 1]
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {a}-{b}/{len(zip_bytes)}")
+            else:
+                self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{httpd.server_address[1]}/", paths
+    finally:
+        httpd.shutdown()
+
+
+async def test_install_through_github_proxy(tmp_path, monkeypatch):
+    """经代理下载：请求地址为“代理前缀 + 官方 GitHub 地址”，安装包照常校验。"""
+    monkeypatch.delenv("AUDIOER_LLAMA_CPP_URL", raising=False)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(SERVER_EXE, b"exe")
+    data = buf.getvalue()
+    with serve_proxy(data) as (prefix, paths):
+        rt, _ = make_runtime(tmp_path, None, hashlib.sha256(data).hexdigest(), len(data))
+        assert rt.download_url(None) == LLAMA_CPP_URL
+        await rt.install(prefix)
+        await rt._task
+        assert rt.info().status == "installed", rt.info().error
+        assert paths and all(p == "/" + LLAMA_CPP_URL for p in paths)
+
+
+def test_explicit_url_wins_over_proxy(tmp_path, monkeypatch):
+    monkeypatch.setenv("AUDIOER_LLAMA_CPP_URL", "http://local/llama.zip")
+    rt = LlamaRuntime(tmp_path, lambda: None)
+    assert rt.download_url("https://gh-proxy.com/") == "http://local/llama.zip"

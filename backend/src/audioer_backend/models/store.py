@@ -27,13 +27,12 @@ from typing import Callable
 
 import httpx
 
-from ..config import HF_ENDPOINTS
 from ..llm.gguf import GgufError, read_gguf
 from ..llm.server import ServedModel
 from ..schemas import ModelInfo
 from ..translate.profiles import match_profile
 from .catalog import ALL_ENTRIES, CATALOG, LLM_CATALOG, CatalogEntry, required_files, validate_model_dir
-from .downloader import resolve_url
+from .sources import file_url, is_known, list_files, page_urls, resolve_source
 
 log = logging.getLogger(__name__)
 
@@ -73,21 +72,22 @@ def _friendly_error(raw: str) -> str:
         return "HTTPS 证书校验失败（网络中可能有代理或安全软件拦截），详情：" + raw[-160:]
     lowered = raw.lower()
     if any(k in lowered for k in ("connecterror", "connecttimeout", "readtimeout", "timed out", "max retries")):
-        return "无法连接下载源，请检查网络或在设置中切换为 HF 镜像"
+        return "无法连接下载源，请检查网络，或在“设置 → 下载”中切换下载源（直连 / 国内镜像）"
     if "no space left" in lowered or "errno 28" in lowered:
         return "磁盘空间不足"
     return raw
 
 
 def _download_worker(
-    repo: str,
     local_dir: str,
-    endpoint: str,
-    files: list[tuple[str, int]],
+    files: list[tuple[str, str, int]],
     threads: int,
     progress,  # multiprocessing.Value('q')：已下载字节数
 ) -> None:
-    """子进程入口：逐个文件多线程下载。必须是模块级函数（Windows spawn 需要可 pickle）。"""
+    """子进程入口：逐个文件多线程下载。必须是模块级函数（Windows spawn 需要可 pickle）。
+
+    files 为（相对路径, 下载地址, 字节数）：地址由父进程按下载源算好（子进程不继承父进程中对源的修改）。
+    """
     from ..net import use_system_certificates
     from .downloader import download_file
 
@@ -102,19 +102,19 @@ def _download_worker(
         limits = httpx.Limits(max_connections=threads + 4, max_keepalive_connections=threads + 4)
         with httpx.Client(timeout=timeout, limits=limits, headers={"User-Agent": "audioer-backend"}) as client:
             # 多个文件并行下载，大文件优先启动（它决定总耗时）；小文件在其余线程里顺带完成
-            ordered = sorted(files, key=lambda f: f[1], reverse=True)
+            ordered = sorted(files, key=lambda f: f[2], reverse=True)
             with ThreadPoolExecutor(max_workers=min(4, len(ordered)) or 1) as pool:
                 futures = [
                     pool.submit(
                         download_file,
                         client,
-                        resolve_url(endpoint, repo, path),
+                        url,
                         Path(local_dir) / path,
                         size,
                         threads=threads,
                         on_bytes=on_bytes,
                     )
-                    for path, size in ordered
+                    for path, url, size in ordered
                 ]
                 for fut in futures:
                     fut.result()
@@ -335,6 +335,7 @@ class ModelStore:
         return max(0.0, min(0.999, (dl.done_before + current) / dl.total_bytes))
 
     async def download(self, model_id: str, source: str = "huggingface", threads: int = DEFAULT_THREADS) -> None:
+        """开始下载（含辅助模型）。source 见 sources.SOURCES；选魔搭时魔搭上没有的条目改用 hf-mirror。"""
         entry = ALL_ENTRIES.get(model_id)
         if entry is None:
             raise KeyError(model_id)
@@ -343,7 +344,7 @@ class ModelStore:
         reason = self._engine_reason(entry.engine)
         if reason:
             raise RuntimeError(reason)
-        if source not in HF_ENDPOINTS:
+        if not is_known(source):
             raise ValueError(f"暂不支持的下载源：{source}")
         threads = max(1, min(MAX_THREADS, threads))
 
@@ -352,29 +353,26 @@ class ModelStore:
         self._downloads[model_id] = dl
         self._errors.pop(model_id, None)
         self._publish(self.info(model_id))
-        dl.task = asyncio.create_task(self._run(dl, HF_ENDPOINTS[source], threads))
+        dl.task = asyncio.create_task(self._run(dl, source, threads))
 
-    async def _run(self, dl: _Download, endpoint: str, threads: int) -> None:
+    async def _run(self, dl: _Download, source: str, threads: int) -> None:
         try:
-            # 先列出所有条目的文件，得到准确的总大小
-            listings: list[tuple[CatalogEntry, list[tuple[str, int]]]] = []
-            async with httpx.AsyncClient(timeout=30.0, headers={"User-Agent": "audioer-backend"}) as client:
+            # 先列出所有条目的文件，得到准确的总大小；每个条目单独决定实际下载源（魔搭可能缺少辅助模型）
+            listings: list[tuple[CatalogEntry, str, str, list[tuple[str, int]]]] = []
+            # follow_redirects：魔搭的文件列表接口偶尔会重定向
+            async with httpx.AsyncClient(timeout=30.0, headers={"User-Agent": "audioer-backend"}, follow_redirects=True) as client:
                 for entry in dl.entries:
-                    resp = await client.get(f"{endpoint}/api/models/{entry.repo}", params={"blobs": "true"})
-                    resp.raise_for_status()
-                    files = [
-                        (s["rfilename"], int(s.get("size") if s.get("size") is not None else -1))
-                        for s in resp.json().get("siblings", [])
-                    ]
+                    src, repo = resolve_source(entry, source)
+                    files = await list_files(client, src, repo)
                     if entry.files:
                         # GGUF 仓库含多种量化版本：只下载目录指定的文件
                         files = [f for f in files if f[0] in entry.files]
                         if len(files) != len(entry.files):
                             raise RuntimeError(f"下载源中找不到 {', '.join(entry.files)}")
-                    listings.append((entry, files))
-            dl.total_bytes = sum(max(0, size) for _e, files in listings for _p, size in files)
+                    listings.append((entry, src, repo, files))
+            dl.total_bytes = sum(max(0, size) for *_rest, files in listings for _p, size in files)
 
-            for entry, files in listings:
+            for entry, src, repo, files in listings:
                 if dl.cancelled:
                     return
                 target = self.home_for(entry.id)
@@ -384,7 +382,7 @@ class ModelStore:
                 dl.progress = self._ctx.Value("q", 0)
                 proc = self._ctx.Process(
                     target=_download_worker,
-                    args=(entry.repo, str(target), endpoint, files, threads, dl.progress),
+                    args=(str(target), [(path, file_url(src, repo, path), size) for path, size in files], threads, dl.progress),
                     daemon=True,
                 )
                 dl.proc = proc
@@ -403,7 +401,7 @@ class ModelStore:
                     raise RuntimeError(f"下载完成但缺少文件：{', '.join(missing)}")
                 (target / COMPLETE_MARKER).write_text("ok", encoding="utf-8")
                 dl.done_before += sum(max(0, size) for _p, size in files)
-                log.info("模型已下载：%s", entry.repo)
+                log.info("模型已下载：%s（下载源 %s）", repo, src)
         except Exception as exc:
             log.exception("模型下载失败：%s", dl.model_id)
             self._errors[dl.model_id] = _friendly_error(f"{type(exc).__name__}: {exc}") if isinstance(
@@ -437,8 +435,7 @@ class ModelStore:
                     "id": e.id,
                     "name": e.name,
                     "repo": e.repo,
-                    "pageUrl": f"https://huggingface.co/{e.repo}/tree/main",
-                    "mirrorUrl": f"https://hf-mirror.com/{e.repo}/tree/main",
+                    **page_urls(e),
                     "dir": str(home),
                     "requiredFiles": list(required_files(e)),
                     "installed": self._entry_installed(e.id),

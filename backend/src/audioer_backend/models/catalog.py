@@ -38,6 +38,8 @@ class CatalogEntry:
     profile: str | None = None
     # 量化方式（展示用），如 Q4_K_M
     quant: str | None = None
+    # 魔搭 ModelScope 上的同名仓库（已核对文件与 HuggingFace 一致）；None 表示魔搭没有，选魔搭时改用 hf-mirror
+    modelscope_repo: str | None = None
 
 
 ALIGNER = CatalogEntry(
@@ -45,6 +47,7 @@ ALIGNER = CatalogEntry(
     name="Qwen3-ForcedAligner 0.6B",
     engine="qwen3-asr",
     repo="Qwen/Qwen3-ForcedAligner-0.6B",
+    modelscope_repo="Qwen/Qwen3-ForcedAligner-0.6B",
     languages=("zh", "en", "ja"),
     recommended_for=(),
     size_mb=1755,
@@ -59,6 +62,7 @@ CATALOG: tuple[CatalogEntry, ...] = (
         name="Qwen3-ASR 1.7B",
         engine="qwen3-asr",
         repo="Qwen/Qwen3-ASR-1.7B",
+        modelscope_repo="Qwen/Qwen3-ASR-1.7B",
         languages=("zh", "en", "ja"),
         recommended_for=("zh",),
         size_mb=4485 + ALIGNER.size_mb,
@@ -72,6 +76,7 @@ CATALOG: tuple[CatalogEntry, ...] = (
         name="Qwen3-ASR 0.6B",
         engine="qwen3-asr",
         repo="Qwen/Qwen3-ASR-0.6B",
+        modelscope_repo="Qwen/Qwen3-ASR-0.6B",
         languages=("zh", "en", "ja"),
         recommended_for=(),
         size_mb=1793 + ALIGNER.size_mb,
@@ -99,6 +104,7 @@ CATALOG: tuple[CatalogEntry, ...] = (
         name="Whisper large-v3",
         engine="faster-whisper",
         repo="Systran/faster-whisper-large-v3",
+        modelscope_repo="Systran/faster-whisper-large-v3",
         languages=("zh", "en", "ja"),
         recommended_for=(),
         size_mb=2948,
@@ -140,6 +146,7 @@ LLM_CATALOG: tuple[CatalogEntry, ...] = (
         name="Index-Translate 9B",
         engine="llama.cpp",
         repo="IndexTeam/Index-Translate-9B-GGUF",
+        modelscope_repo="IndexTeam/Index-Translate-9B-GGUF",
         languages=("zh", "en", "ja"),
         recommended_for=(),
         size_mb=5512,
@@ -156,6 +163,7 @@ LLM_CATALOG: tuple[CatalogEntry, ...] = (
         name="Index-Translate 2B",
         engine="llama.cpp",
         repo="IndexTeam/Index-Translate-2B-GGUF",
+        modelscope_repo="IndexTeam/Index-Translate-2B-GGUF",
         languages=("zh", "en", "ja"),
         recommended_for=(),
         size_mb=1251,

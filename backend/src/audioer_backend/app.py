@@ -2,10 +2,10 @@
 
 REST:
     GET    /v1/health
-    GET    /v1/models                    POST /v1/models/{id}/download?source=   DELETE /v1/models/{id}
+    GET    /v1/models                    POST /v1/models/{id}/download?source=&github_proxy=   DELETE /v1/models/{id}
     POST   /v1/models/{id}/cancel        POST /v1/models/import-gguf（导入本地 GGUF 翻译模型）
     GET    /v1/llm                       （内置推理服务：推理程序与服务进程状态）
-    POST   /v1/llm/runtime/install|cancel   DELETE /v1/llm/runtime
+    POST   /v1/llm/runtime/install?github_proxy=|cancel   DELETE /v1/llm/runtime
     POST   /v1/llm/server/start|stop     PUT /v1/llm/server/config
     GET    /v1/tasks                     POST /v1/tasks   POST /v1/tasks/import
     POST   /v1/tasks/{id}/cancel|retry   DELETE /v1/tasks/{id}   PUT /v1/tasks/{id}/segments
@@ -38,6 +38,7 @@ from .config import Settings
 from .engines.manager import EngineManager, NoModelError, engine_unavailable_reason, resolve_device
 from .events import EventHub
 from .live import LiveSession
+from .llm.runtime import normalize_github_proxy
 from .llm.server import LlmServerError
 from .llm.service import LlmService
 from .media import supported_formats
@@ -202,8 +203,12 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
         return [m.dump() for m in state.store.list()]
 
     @app.post("/v1/models/{model_id}/download", status_code=202)
-    async def download_model(model_id: str, source: str = "huggingface", threads: int = 8) -> None:
+    async def download_model(
+        model_id: str, source: str = "huggingface", threads: int = 8, github_proxy: str | None = None
+    ) -> None:
+        """source：huggingface / hf-mirror / modelscope；github_proxy：翻译模型顺带安装推理程序时使用的 GitHub 代理前缀。"""
         try:
+            proxy = normalize_github_proxy(github_proxy)  # 先校验，避免下载已开始后才报错
             await state.store.download(model_id, source, threads)
         except KeyError:
             raise HTTPException(404, "未知模型")
@@ -212,7 +217,7 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
         # 下载翻译模型时一并安装推理程序（一条龙：下载完即可使用）
         entry = state.store.entry(model_id)
         if entry is not None and entry.kind == "llm" and state.llm.runtime.info().status in ("missing", "error"):
-            await state.llm.runtime.install()
+            await state.llm.runtime.install(proxy)
 
     @app.post("/v1/models/import-gguf")
     def import_gguf(body: ImportGgufRequest) -> dict:
@@ -275,11 +280,14 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
         return state.llm.state().dump()
 
     @app.post("/v1/llm/runtime/install", status_code=202)
-    async def install_runtime() -> None:
-        """下载并安装 llama.cpp 推理程序（后台进行，进度经 /v1/events 的 llm 事件推送）。"""
+    async def install_runtime(github_proxy: str | None = None) -> None:
+        """下载并安装 llama.cpp 推理程序（后台进行，进度经 /v1/events 的 llm 事件推送）。
+
+        github_proxy：GitHub 加速代理前缀（如 https://gh-proxy.com/），不传则直连 GitHub。
+        """
         try:
-            await state.llm.runtime.install()
-        except RuntimeError as exc:
+            await state.llm.runtime.install(normalize_github_proxy(github_proxy))
+        except (RuntimeError, ValueError) as exc:
             raise HTTPException(400, str(exc))
 
     @app.post("/v1/llm/runtime/cancel", status_code=204)

@@ -6,6 +6,8 @@
   没有 NVIDIA 显卡时 llama.cpp 自动退回 CPU 后端（压缩包内含各指令集的 CPU 实现）。
 - 安装到 <数据目录>/runtimes/llama.cpp-<版本>/；离线完整包可经 AUDIOER_LLAMA_CPP_DIR 指定预装目录（只读，不可卸载）。
 - 下载复用模型下载器（多线程分段、断点续传）；取消后已下载的分段保留，下次继续。
+- 国内网络可经 GitHub 加速代理下载（前缀 + 原始地址，如 https://gh-proxy.com/https://github.com/...），
+  由前端“下载源”设置传入；内容仍按 SHA-256 校验，代理无法篡改。AUDIOER_LLAMA_CPP_URL 优先于代理（测试用）。
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import importlib.util
 import logging
 import os
 import platform
+import re
 import shutil
 import sys
 import threading
@@ -37,6 +40,18 @@ LLAMA_CPP_SIZE = 377_014_662
 LLAMA_CPP_URL = f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_CPP_BUILD}/{LLAMA_CPP_ASSET}"
 
 SERVER_EXE = "llama-server.exe"
+
+_PROXY_RE = re.compile(r"^https?://[^\s/?#]+(/[^\s?#]*)?$")
+
+
+def normalize_github_proxy(raw: str | None) -> str | None:
+    """校验并规范化 GitHub 加速代理前缀（用法：前缀 + 原始 GitHub 地址）；空值表示直连 GitHub。"""
+    if raw is None or not raw.strip():
+        return None
+    prefix = raw.strip()
+    if not _PROXY_RE.match(prefix):
+        raise ValueError(f"GitHub 代理地址无效（需以 http:// 或 https:// 开头）：{prefix}")
+    return prefix if prefix.endswith("/") else prefix + "/"
 COMPLETE_MARKER = ".audioer-complete"
 DOWNLOAD_THREADS = 8
 PUBLISH_INTERVAL = 0.5
@@ -84,7 +99,9 @@ class LlamaRuntime:
     ) -> None:
         self.runtimes_dir = runtimes_dir
         self._on_change = on_change
-        self._url = url or os.environ.get("AUDIOER_LLAMA_CPP_URL") or LLAMA_CPP_URL
+        # 显式指定的下载地址（参数或环境变量）优先，不再套用 GitHub 代理
+        self._url_override = url or os.environ.get("AUDIOER_LLAMA_CPP_URL") or None
+        self._url = self.download_url(None)
         self._sha256 = sha256
         self._size = size
         env_dir = os.environ.get("AUDIOER_LLAMA_CPP_DIR")
@@ -142,13 +159,24 @@ class LlamaRuntime:
 
     # ------------------------------------------------------------ 安装
 
-    async def install(self) -> None:
-        """开始安装（后台进行，进度经 on_change 推送）。已安装或正在安装时直接返回。"""
+    def download_url(self, github_proxy: str | None) -> str:
+        """实际下载地址：指定了地址时用它，否则为官方地址，给了代理前缀时经代理下载。"""
+        if self._url_override:
+            return self._url_override
+        return f"{github_proxy}{LLAMA_CPP_URL}" if github_proxy else LLAMA_CPP_URL
+
+    async def install(self, github_proxy: str | None = None) -> None:
+        """开始安装（后台进行，进度经 on_change 推送）。已安装或正在安装时直接返回。
+
+        github_proxy 为已规范化的代理前缀（normalize_github_proxy），None 表示直连 GitHub。
+        """
         reason = self._unavailable_reason()
         if reason:
             raise RuntimeError(reason)
         if self._installing or self.installed:
             return
+        self._url = self.download_url(github_proxy)
+        log.info("安装 llama.cpp %s，下载地址：%s", LLAMA_CPP_BUILD, self._url)
         self._installing = True
         self._done = 0
         self._error = None
@@ -252,11 +280,13 @@ def install_to(
     sha256: str = LLAMA_CPP_SHA256,
     size: int = LLAMA_CPP_SIZE,
     unavailable_reason: Callable[[], str | None] = platform_unavailable_reason,
+    github_proxy: str | None = None,
 ) -> None:
     """把固定版本的 llama.cpp 安装到 target（离线完整包预装用，安装后 llama-server.exe 直接位于 target 下）。
 
     与应用内安装走同一套下载、校验、解压逻辑：先装到 target 旁的临时目录，成功后整体改名为 target。
     on_progress(已下载字节, 总字节)。运行时经环境变量 AUDIOER_LLAMA_CPP_DIR 指向 target 即视为预装。
+    github_proxy 为 GitHub 加速代理前缀（可不规范，内部校验），None 表示直连 GitHub。
     """
     reason = unavailable_reason()
     if reason:
@@ -265,6 +295,7 @@ def install_to(
     shutil.rmtree(work, ignore_errors=True)
     # bundled_dir 指向不存在的目录：忽略当前环境里的 AUDIOER_LLAMA_CPP_DIR，始终真正安装
     rt = LlamaRuntime(work, lambda: None, url=url, sha256=sha256, size=size, bundled_dir=work / "none")
+    rt._url = rt.download_url(normalize_github_proxy(github_proxy))
     stop = threading.Event()
     reporter: threading.Thread | None = None
     if on_progress is not None:

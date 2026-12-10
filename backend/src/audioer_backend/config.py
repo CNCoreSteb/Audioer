@@ -31,9 +31,3 @@ class Settings:
     @property
     def tasks_file(self) -> Path:
         return self.data_dir / "tasks.json"
-
-
-HF_ENDPOINTS = {
-    "huggingface": "https://huggingface.co",
-    "hf-mirror": "https://hf-mirror.com",
-}

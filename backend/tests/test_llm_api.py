@@ -100,3 +100,13 @@ def test_create_translator_builtin_validation(api, tmp_path):
     info = state.store.import_gguf(str(index_like_gguf(tmp_path / "Index-Translate-9B.Q4_K_M.gguf")))
     tr = create_translator(TranslatorConfig(engine="builtin", model_id=info.id), {}, llm=state.llm)
     assert isinstance(tr, BuiltinTranslator)
+
+
+def test_invalid_github_proxy_is_rejected_before_anything_starts(api):
+    client, state = api
+    r = client.post("/v1/llm/runtime/install", params={"github_proxy": "ftp://x"})
+    assert r.status_code == 400 and "GitHub 代理" in r.json()["detail"]
+    r = client.post("/v1/models/index-translate-2b/download", params={"source": "modelscope", "github_proxy": "nope"})
+    assert r.status_code == 400
+    assert client.get("/v1/llm").json()["runtime"]["status"] != "installing"
+    assert state.store.info("index-translate-2b").status != "downloading"

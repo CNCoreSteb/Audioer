@@ -1,4 +1,4 @@
-"""模型下载 / 手动导入测试：用本地 HTTP 服务模拟 Hugging Face（/api 列表、resolve 重定向、CDN Range）。"""
+"""模型下载 / 手动导入测试：用本地 HTTP 服务模拟 Hugging Face 与魔搭（文件列表接口、resolve 重定向、CDN Range）。"""
 
 import asyncio
 import json
@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from audioer_backend.models import store as store_mod
+from audioer_backend.models import sources as sources_mod
 from audioer_backend.models.catalog import ALL_ENTRIES, validate_model_dir
 from audioer_backend.models.downloader import DownloadCancelled, download_file, plan_segments, resolve_url
 from audioer_backend.models.store import COMPLETE_MARKER, ModelStore
@@ -29,6 +29,7 @@ class FakeHub:
     def __init__(self, *, ranges: bool = True) -> None:
         self.ranges = ranges
         self.requests: list[str] = []  # 记录 CDN 收到的 Range 头
+        self.api_calls: list[str] = []  # 记录文件列表接口的请求路径（区分 HF / 魔搭）
         self.lock = threading.Lock()
         hub = self
 
@@ -38,15 +39,23 @@ class FakeHub:
 
             def do_GET(self):  # noqa: N802
                 path = self.path.split("?")[0]
-                if path.startswith("/api/models/"):
-                    body = json.dumps({"siblings": [{"rfilename": k, "size": len(v)} for k, v in FILES.items()]}).encode()
+                listing = None
+                if path.startswith("/api/models/"):  # HuggingFace / hf-mirror
+                    listing = {"siblings": [{"rfilename": k, "size": len(v)} for k, v in FILES.items()]}
+                elif re.match(r"^/api/v1/models/[^/]+/[^/]+/repo/files$", path):  # 魔搭：含目录条目（Type=tree）
+                    files = [{"Path": k, "Name": k, "Size": len(v), "Type": "blob"} for k, v in FILES.items()]
+                    listing = {"Code": 200, "Success": True, "Data": {"Files": [{"Path": "sub", "Type": "tree"}, *files]}}
+                if listing is not None:
+                    with hub.lock:
+                        hub.api_calls.append(path)
+                    body = json.dumps(listing).encode()
                     self.send_response(200)
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
                     return
-                m = re.match(r"^/[^/]+/[^/]+/resolve/main/(.+)$", path)
-                if m:  # 与 HF 一样重定向到 CDN
+                m = re.match(r"^/(?:models/)?[^/]+/[^/]+/resolve/(?:main|master)/(.+)$", path)
+                if m:  # 与 HF / 魔搭一样重定向到 CDN
                     self.send_response(302)
                     self.send_header("Location", f"/cdn/{m.group(1)}")
                     self.send_header("Content-Length", "0")
@@ -151,7 +160,10 @@ def test_skips_complete_files(tmp_path, hub):
 
 @pytest.fixture
 def store(tmp_path, monkeypatch, hub):
-    monkeypatch.setitem(store_mod.HF_ENDPOINTS, "test", hub.url)
+    # "test" 模拟 HF 接口，"test-ms" 模拟魔搭；魔搭缺少的模型退回 "test"（代替真实的 hf-mirror）
+    monkeypatch.setitem(sources_mod.HF_ENDPOINTS, "test", hub.url)
+    monkeypatch.setitem(sources_mod.MODELSCOPE_ENDPOINTS, "test-ms", hub.url)
+    monkeypatch.setattr(sources_mod, "MODELSCOPE_FALLBACK", "test")
     events = []
     s = ModelStore(tmp_path / "models", publish=events.append, engine_unavailable_reason=lambda e: None)
     return s, events
@@ -171,7 +183,40 @@ async def test_store_download_end_to_end_in_subprocess(store):
 async def test_store_reports_unknown_source(store):
     s, _ = store
     with pytest.raises(ValueError):
-        await s.download("whisper-large-v3-turbo", source="modelscope")
+        await s.download("whisper-large-v3-turbo", source="nope")
+
+
+async def test_store_downloads_from_modelscope(store, hub):
+    """魔搭有该模型：用魔搭的文件列表接口与 resolve 地址（Range 分段下载照常）。"""
+    s, _ = store
+    await s.download("whisper-large-v3", source="test-ms", threads=8)
+    await asyncio.wait_for(s._downloads["whisper-large-v3"].task, 120)
+    info = s.info("whisper-large-v3")
+    assert info.status == "installed", info.download_error
+    assert (s.dir_for("whisper-large-v3") / "model.bin").read_bytes() == BIG
+    assert hub.api_calls == ["/api/v1/models/Systran/faster-whisper-large-v3/repo/files"]
+    assert any(r.startswith("bytes=") for r in hub.requests)
+
+
+async def test_modelscope_falls_back_for_models_it_lacks(store, hub):
+    """魔搭没有的模型（Whisper turbo）改用 HF 镜像，不报错。"""
+    s, _ = store
+    await s.download("whisper-large-v3-turbo", source="test-ms", threads=4)
+    await asyncio.wait_for(s._downloads["whisper-large-v3-turbo"].task, 120)
+    assert s.info("whisper-large-v3-turbo").status == "installed"
+    assert hub.api_calls == ["/api/models/dropbox-dash/faster-whisper-large-v3-turbo"]
+
+
+def test_modelscope_mapping_matches_catalog():
+    """有魔搭仓库的条目与 resolve_source 的选择一致；辅助模型（对齐器）也在魔搭上。"""
+    turbo, qwen, aligner = (ALL_ENTRIES[i] for i in ("whisper-large-v3-turbo", "qwen3-asr-1.7b", "qwen3-forced-aligner-0.6b"))
+    assert sources_mod.resolve_source(turbo, "modelscope") == ("hf-mirror", turbo.repo)
+    assert sources_mod.resolve_source(qwen, "modelscope") == ("modelscope", "Qwen/Qwen3-ASR-1.7B")
+    assert sources_mod.resolve_source(aligner, "modelscope")[0] == "modelscope"
+    assert sources_mod.resolve_source(qwen, "huggingface") == ("huggingface", qwen.repo)
+    assert sources_mod.file_url("modelscope", "Qwen/Qwen3-ASR-1.7B", "a b.json") == (
+        "https://www.modelscope.cn/models/Qwen/Qwen3-ASR-1.7B/resolve/master/a%20b.json"
+    )
 
 
 def write_model(path: Path) -> None:
@@ -193,8 +238,11 @@ def test_manual_verify_lists_missing_then_installs(store):
 
 def test_qwen_manual_info_includes_aligner(store):
     s, _ = store
-    ids = [e["id"] for e in s.manual_info("qwen3-asr-1.7b")]
-    assert ids == ["qwen3-forced-aligner-0.6b", "qwen3-asr-1.7b"]
+    entries = s.manual_info("qwen3-asr-1.7b")
+    assert [e["id"] for e in entries] == ["qwen3-forced-aligner-0.6b", "qwen3-asr-1.7b"]
+    # 魔搭有的模型给出魔搭页面，没有的为 None
+    assert entries[1]["modelscopeUrl"] == "https://www.modelscope.cn/models/Qwen/Qwen3-ASR-1.7B/files"
+    assert s.manual_info("whisper-large-v3-turbo")[0]["modelscopeUrl"] is None
 
 
 def test_import_links_external_dir_and_delete_keeps_user_files(store, tmp_path):
