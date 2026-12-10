@@ -1,4 +1,4 @@
-"""命令行安装 llama.cpp 推理程序（打包离线完整包时由 app/scripts/package.mjs 调用）：
+"""命令行安装 llama.cpp 推理程序（生成预装目录：放到 Audioer.exe 旁的 llama.cpp/ 即可离线使用，测试脚本 smoke-llm --llama-dir 也用它）：
 
     python -m audioer_backend.llm install <目标目录> [--github-proxy <代理前缀>]
 

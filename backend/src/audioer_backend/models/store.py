@@ -27,9 +27,11 @@ from typing import Callable
 
 import httpx
 
+from .. import components
+from ..components import PYPI_OFFICIAL, Component, InstallCancelled
 from ..llm.gguf import GgufError, read_gguf
 from ..llm.server import ServedModel
-from ..schemas import ModelInfo
+from ..schemas import ComponentRef, ModelInfo
 from ..translate.profiles import match_profile
 from .catalog import ALL_ENTRIES, CATALOG, LLM_CATALOG, CatalogEntry, required_files, validate_model_dir
 from .sources import file_url, is_known, list_files, page_urls, resolve_source
@@ -133,6 +135,10 @@ class _Download:
     progress: object = None  # 当前条目的 mp.Value
     proc: mp.process.BaseProcess | None = None
     cancelled: bool = False
+    component: Component | None = None  # 下载前需先安装的运行组件
+    pypi: str = ""  # 安装运行组件使用的 PyPI 索引
+    phase: str = "files"  # component / files
+    component_progress: float = 0.0
     task: asyncio.Task | None = field(default=None, repr=False)
 
 
@@ -211,6 +217,11 @@ class ModelStore:
         reason = self._engine_reason(e.engine)
         if meta is not None and not reason and not Path(meta["path"]).is_file():
             reason = f"文件不存在：{meta['path']}"
+        comps = components.manager()
+        needs = comps.missing(e.engine)
+        needs_ref = ComponentRef(id=needs.id, name=needs.name, size_mb=needs.download_mb) if (
+            needs is not None and comps.installable(needs)
+        ) else None
         return ModelInfo(
             id=e.id,
             name=e.name,
@@ -224,8 +235,10 @@ class ModelStore:
             accuracy=e.accuracy,
             status=status,  # type: ignore[arg-type]
             download_progress=progress,
+            download_phase=dl.phase if dl is not None else None,  # type: ignore[arg-type]
             download_error=self._errors.get(model_id),
             unavailable_reason=reason,
+            needs_component=needs_ref,
             kind=e.kind,  # type: ignore[arg-type]
             profile=e.profile,  # type: ignore[arg-type]
             quant=e.quant,
@@ -329,17 +342,28 @@ class ModelStore:
     # ------------------------------------------------------------ 多线程下载
 
     def _progress(self, dl: _Download) -> float:
+        if dl.phase == "component":
+            return dl.component_progress
         current = dl.progress.value if dl.progress is not None else 0  # type: ignore[attr-defined]
         if not dl.total_bytes:
             return 0.0
         return max(0.0, min(0.999, (dl.done_before + current) / dl.total_bytes))
 
-    async def download(self, model_id: str, source: str = "huggingface", threads: int = DEFAULT_THREADS) -> None:
-        """开始下载（含辅助模型）。source 见 sources.SOURCES；选魔搭时魔搭上没有的条目改用 hf-mirror。"""
+    async def download(
+        self, model_id: str, source: str = "huggingface", threads: int = DEFAULT_THREADS, pypi: str = PYPI_OFFICIAL
+    ) -> None:
+        """开始下载（含辅助模型）。source 见 sources.SOURCES；选魔搭时魔搭上没有的条目改用 hf-mirror。
+
+        引擎依赖的运行组件未安装时先安装组件（pypi 为其 PyPI 索引）；模型已下载、只缺组件时只安装组件。
+        """
         entry = ALL_ENTRIES.get(model_id)
         if entry is None:
             raise KeyError(model_id)
-        if model_id in self._downloads or self.is_installed(model_id):
+        comps = components.manager()
+        component = comps.missing(entry.engine)
+        if component is not None and not comps.installable(component):
+            component = None  # 无法在应用内安装：由下面的不可用原因拦下
+        if model_id in self._downloads or (self.is_installed(model_id) and component is None):
             return
         reason = self._engine_reason(entry.engine)
         if reason:
@@ -349,14 +373,32 @@ class ModelStore:
         threads = max(1, min(MAX_THREADS, threads))
 
         entries = [e for e in self._entries_of(entry) if not self._entry_installed(e.id)]
-        dl = _Download(model_id=model_id, entries=entries)
+        dl = _Download(model_id=model_id, entries=entries, component=component, pypi=pypi)
+        if component is not None:
+            dl.phase = "component"
         self._downloads[model_id] = dl
         self._errors.pop(model_id, None)
         self._publish(self.info(model_id))
         dl.task = asyncio.create_task(self._run(dl, source, threads))
 
+    async def _install_component(self, dl: _Download) -> None:
+        """下载的第一步：安装模型依赖的运行组件；装好后刷新所有用到它的模型（它们不再显示“需安装组件”）。"""
+        c: Component = dl.component  # type: ignore[assignment]
+
+        def on_progress(p: float) -> None:
+            dl.component_progress = p
+            self._publish(self.info(dl.model_id))
+
+        await components.manager().install(c, dl.pypi, on_progress, lambda: dl.cancelled)
+        dl.phase = "files"
+        for e in CATALOG:
+            if e.engine in c.engines and e.id != dl.model_id:
+                self._publish(self.info(e.id))
+
     async def _run(self, dl: _Download, source: str, threads: int) -> None:
         try:
+            if dl.component is not None:
+                await self._install_component(dl)
             # 先列出所有条目的文件，得到准确的总大小；每个条目单独决定实际下载源（魔搭可能缺少辅助模型）
             listings: list[tuple[CatalogEntry, str, str, list[tuple[str, int]]]] = []
             # follow_redirects：魔搭的文件列表接口偶尔会重定向
@@ -402,6 +444,8 @@ class ModelStore:
                 (target / COMPLETE_MARKER).write_text("ok", encoding="utf-8")
                 dl.done_before += sum(max(0, size) for _p, size in files)
                 log.info("模型已下载：%s（下载源 %s）", repo, src)
+        except InstallCancelled:
+            pass
         except Exception as exc:
             log.exception("模型下载失败：%s", dl.model_id)
             self._errors[dl.model_id] = _friendly_error(f"{type(exc).__name__}: {exc}") if isinstance(

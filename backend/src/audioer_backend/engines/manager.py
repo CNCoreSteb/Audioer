@@ -10,6 +10,7 @@ from typing import Callable
 
 import numpy as np
 
+from .. import components
 from ..models.catalog import ALL_ENTRIES, ALIGNER, PREFERENCE
 from ..models.store import ModelStore
 from .base import AsrEngine, EngineResult
@@ -59,11 +60,15 @@ class PriorityLock:
 
 
 def engine_unavailable_reason(engine: str) -> str | None:
-    """检查引擎依赖是否已安装，返回不可用原因（中文，供前端显示）。"""
+    """检查引擎依赖，返回不可用原因（中文，供前端显示）。
+
+    依赖按需安装的运行组件（见 components.py）且能在应用内安装时返回 None：模型照常可下载，下载时先装组件；
+    组件装好之前模型不参与识别（EngineManager.usable）。
+    """
     if engine == "faster-whisper":
         return None if importlib.util.find_spec("faster_whisper") else "未安装 faster-whisper"
     if engine == "qwen3-asr":
-        return None if importlib.util.find_spec("qwen_asr") else "未安装 Qwen3-ASR 依赖（uv sync --extra qwen）"
+        return components.manager().unavailable_reason(engine)
     if engine == "hf-transformers":
         return "暂未支持（kotoba-whisper v2.2 的说话人分离流程尚未接入）"
     if engine == "llama.cpp":
@@ -114,6 +119,7 @@ class EngineManager:
             entry is not None
             and entry.kind == "asr"  # 翻译大模型不参与语音识别
             and engine_unavailable_reason(entry.engine) is None
+            and components.manager().missing(entry.engine) is None
             and self.store.is_installed(model_id)
         )
 
@@ -121,6 +127,10 @@ class EngineManager:
         """把 'auto' 解析为具体模型；指定模型不可用时报错。"""
         if model_id != "auto":
             if not self.usable(model_id):
+                entry = ALL_ENTRIES.get(model_id)
+                comp = components.manager().missing(entry.engine) if entry is not None else None
+                if comp is not None and self.store.is_installed(model_id):
+                    raise NoModelError(f"使用 {entry.name} 需要先安装 {comp.name} 运行组件：请在“模型”页面点击“安装运行组件”")
                 raise NoModelError(f"模型 {model_id} 未安装或不可用")
             return model_id
         for candidate in PREFERENCE.get(language, PREFERENCE["auto"]):

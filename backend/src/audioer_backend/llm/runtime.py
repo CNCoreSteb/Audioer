@@ -4,7 +4,8 @@
 - 不下载官方另附的 CUDA 运行库包（cudart-llama-*.zip，约 373 MB）：后端依赖的 torch（cu126）已自带
   cudart64_12 / cublas64_12 / cublasLt64_12，启动 llama-server 时把 torch/lib 加入 PATH 即可（实测可用）。
   没有 NVIDIA 显卡时 llama.cpp 自动退回 CPU 后端（压缩包内含各指令集的 CPU 实现）。
-- 安装到 <数据目录>/runtimes/llama.cpp-<版本>/；离线完整包可经 AUDIOER_LLAMA_CPP_DIR 指定预装目录（只读，不可卸载）。
+- 安装到 <数据目录>/runtimes/llama.cpp-<版本>/；可经 AUDIOER_LLAMA_CPP_DIR 指定预装目录（只读，不可卸载；
+  主进程发现 exe 旁有 llama.cpp/ 时设置，供无法联网的机器手动放入）。
 - 下载复用模型下载器（多线程分段、断点续传）；取消后已下载的分段保留，下次继续。
 - 国内网络可经 GitHub 加速代理下载（前缀 + 原始地址，如 https://gh-proxy.com/https://github.com/...），
   由前端“下载源”设置传入；内容仍按 SHA-256 校验，代理无法篡改。AUDIOER_LLAMA_CPP_URL 优先于代理（测试用）。
@@ -282,7 +283,7 @@ def install_to(
     unavailable_reason: Callable[[], str | None] = platform_unavailable_reason,
     github_proxy: str | None = None,
 ) -> None:
-    """把固定版本的 llama.cpp 安装到 target（离线完整包预装用，安装后 llama-server.exe 直接位于 target 下）。
+    """把固定版本的 llama.cpp 安装到 target（生成预装目录用，安装后 llama-server.exe 直接位于 target 下）。
 
     与应用内安装走同一套下载、校验、解压逻辑：先装到 target 旁的临时目录，成功后整体改名为 target。
     on_progress(已下载字节, 总字节)。运行时经环境变量 AUDIOER_LLAMA_CPP_DIR 指向 target 即视为预装。

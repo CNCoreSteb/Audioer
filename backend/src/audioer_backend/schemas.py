@@ -34,6 +34,14 @@ class CamelModel(BaseModel):
 # ---------------------------------------------------------------- 模型
 
 
+class ComponentRef(CamelModel):
+    """模型依赖、尚未安装的运行组件（见 components.py）：下载模型时自动安装。"""
+
+    id: str
+    name: str
+    size_mb: float = Field(alias="sizeMB")  # 下载量（约）
+
+
 class ModelInfo(CamelModel):
     id: str
     name: str
@@ -47,10 +55,14 @@ class ModelInfo(CamelModel):
     accuracy: int
     status: ModelStatus
     download_progress: float | None = None
+    # 下载中的阶段：component = 正在安装运行组件（download_progress 为组件进度），files = 正在下载模型文件
+    download_phase: Literal["component", "files"] | None = None
     # 上一次下载失败的原因（重新下载时清除）
     download_error: str | None = None
     # 引擎依赖缺失等原因导致不可用时的说明（前端可显示）
     unavailable_reason: str | None = None
+    # 依赖的运行组件尚未安装（可在应用内安装）：未下载的模型下载时一并安装；已下载的模型需点“安装运行组件”
+    needs_component: ComponentRef | None = None
     # asr：语音识别；llm：翻译大模型（内置 llama-server 运行）
     kind: ModelKind = "asr"
     # 翻译档案（kind="llm"）：选用该模型时自动套用的提示词格式与参数
@@ -224,7 +236,7 @@ class LlmRuntimeInfo(CamelModel):
     error: str | None = None
     # 不支持当前平台等原因
     unavailable_reason: str | None = None
-    # 随应用预装（离线包），不可卸载
+    # 随应用预装（exe 旁的 llama.cpp/），不可卸载
     bundled: bool | None = None
 
 

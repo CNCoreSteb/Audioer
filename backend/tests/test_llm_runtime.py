@@ -127,8 +127,8 @@ async def test_install_rejects_path_traversal(tmp_path):
     assert not (rt.runtimes_dir / f".extract-{LLAMA_CPP_BUILD}-evil").exists()
 
 
-def test_install_to_directory_for_offline_package(tmp_path, served_zip):
-    """离线完整包预装：装到指定目录（llama-server.exe 直接在其中），并可作为预装目录被识别。"""
+def test_install_to_directory_for_preinstall(tmp_path, served_zip):
+    """预装目录（exe 旁的 llama.cpp/）：装到指定目录（llama-server.exe 直接在其中），并可作为预装目录被识别。"""
     url, sha, size = served_zip
     target = tmp_path / "pkg" / "llama.cpp"
     seen: list[tuple[int, int]] = []

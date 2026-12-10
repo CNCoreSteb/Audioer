@@ -17,7 +17,8 @@ uv run python scripts/e2e_real.py <语音目录> [--translator-url URL --transla
 
 环境变量：`AUDIOER_PORT`（8765）、`AUDIOER_DATA_DIR`（默认为运行目录下的 `data/`，存放模型、tasks.json；桌面应用会显式传入）、
 `AUDIOER_INSTANCE`（托管实例标识，经 /v1/health 回报）、`AUDIOER_DEVICE`（auto / cuda / cpu）、`AUDIOER_MAX_LOADED_MODELS`（同时驻留显存的模型数，默认 2）、
-`AUDIOER_LLAMA_CPP_DIR`（预装的 llama.cpp 目录，离线包使用）、`AUDIOER_LLAMA_CPP_URL`（替换 llama.cpp 安装包下载地址，如镜像）。
+`AUDIOER_LLAMA_CPP_DIR`（预装的 llama.cpp 目录，桌面应用发现 exe 旁的 `llama.cpp/` 时传入）、`AUDIOER_LLAMA_CPP_URL`（替换 llama.cpp 安装包下载地址，如镜像）、
+`AUDIOER_RUNTIME_DIR` / `AUDIOER_UV` / `AUDIOER_COMPONENTS_DIR`（打包版由桌面应用传入：运行环境目录、附带的 uv、运行组件清单目录，用于按需安装运行组件）。
 
 ## 模块
 
@@ -30,14 +31,15 @@ uv run python scripts/e2e_real.py <语音目录> [--translator-url URL --transla
 | `engines/` | `faster_whisper_engine.py`（Whisper / kotoba）、`qwen_engine.py`（Qwen3-ASR + 对齐器）、`manager.py`（加载 / LRU 卸载 / GPU 优先级锁：实时优先于文件任务） |
 | `models/` | `catalog.py` 模型目录（语音识别 `CATALOG` + 精选翻译大模型 `LLM_CATALOG`，后者只下载指定的 GGUF 文件并绑定翻译档案）与必需文件规则；`store.py` 安装 / 下载 / 手动校验与导入，以及导入本地 GGUF（`gguf-` 开头的 id，原地引用，按文件名与元数据识别名称、量化方式、翻译档案）；`sources.py` 下载源（`huggingface` / `hf-mirror` / `modelscope`：文件列表接口与下载地址，魔搭缺少的条目——目录中 `modelscope_repo` 为空——改用 hf-mirror）；`downloader.py` 多线程分段下载（每段独立文件、断点续传、签名地址过期自动刷新、小文件免探测并行下载） |
 | `translate/` | `__init__.py` 翻译器：内置 llama-server（`BuiltinTranslator`，按需启动 / 切换模型）、外部 OpenAI 兼容接口（Ollama / LM Studio / vLLM / 云端）与 DeepL；`profiles.py` 翻译档案（`generic` 同声传译风格 system 提示词；`index-translate` 按官方模板的中文 user 指令、温度 0、关闭思考），外部服务按模型名自动识别，术语只带原文中出现的 |
-| `llm/` | 内置推理服务：`runtime.py` 下载并校验固定版本的 llama.cpp Windows CUDA 构建（复用 torch 自带的 CUDA 运行库，不另下 cudart 包）；`server.py` 托管 llama-server 进程（只监听 127.0.0.1 + API Key，空闲休眠释放显存，可开放给其他程序：固定端口与 Key）；`process.py` 作业对象保证后端崩溃时子进程随之结束；`gguf.py` GGUF 元数据读取；`service.py` 组合并推送 `llm` 事件；`python -m audioer_backend.llm install <目录>` 把推理程序装到指定目录（离线完整包预装用，与应用内安装同一套逻辑） |
+| `llm/` | 内置推理服务：`runtime.py` 下载并校验固定版本的 llama.cpp Windows CUDA 构建（复用 torch 自带的 CUDA 运行库，不另下 cudart 包）；`server.py` 托管 llama-server 进程（只监听 127.0.0.1 + API Key，空闲休眠释放显存，可开放给其他程序：固定端口与 Key）；`process.py` 作业对象保证后端崩溃时子进程随之结束；`gguf.py` GGUF 元数据读取；`service.py` 组合并推送 `llm` 事件；`python -m audioer_backend.llm install <目录>` 把推理程序装到指定目录（生成预装目录，与应用内安装同一套逻辑） |
+| `components.py` | 按需安装的运行组件：只有个别引擎用到、体积较大的依赖（目前为 `qwen`：Qwen3-ASR 的 57 个包，下载约 180 MB）不进基础运行环境，第一次下载用到它的模型时用附带的 uv 按带哈希的组件清单装进运行环境目录（`--no-deps` 叠加，写入 `.audioer-component-<id>.json` 记录清单哈希）；开发环境只按能否导入判断，缺失时提示 `uv sync --extra qwen` |
 | `chunking.py` | 推理块合并、断句、时间戳对齐（保证逐字 `words` 拼接后与原句完全一致） |
 | `media/` | 音视频格式兼容层：`MediaHandler`（声明 name / priority / formats，实现 decode）+ 注册表（按优先级挑选，失败自动换下一个，支持取消）；默认 `PyAVHandler`（FFmpeg，兜底处理任意文件）。挂载新格式：实现 handler 后 `register_handler(...)`，其声明的格式经 `GET /v1/media/formats` 告知前端 |
 | `audio.py` / `vad.py` | 内部音频格式（16 kHz 单声道 float32）与 PCM 工具；Silero VAD（离线 + 流式） |
 
 ## 注意
 
-- 模型下载：`POST /v1/models/{id}/download?source=huggingface|hf-mirror|modelscope&threads=8&github_proxy=`，下载源由前端全局设置解析后传入（后端不保存）；`github_proxy` 为翻译模型顺带安装推理程序时使用的 GitHub 加速代理前缀（如 `https://gh-proxy.com/`）。
+- 模型下载：`POST /v1/models/{id}/download?source=huggingface|hf-mirror|modelscope&threads=8&github_proxy=&pypi=`，下载源由前端全局设置解析后传入（后端不保存）；`github_proxy` 为翻译模型顺带安装推理程序时使用的 GitHub 加速代理前缀（如 `https://gh-proxy.com/`）；`pypi` 为模型依赖的运行组件未安装、需先安装时使用的 PyPI 索引（默认官方源）。此时模型信息的 `needsComponent` 非空，下载分两个阶段（`downloadPhase`：`component` 安装组件 → `files` 下载文件）；模型文件已在、只缺组件时同一接口只安装组件。组件装好前该模型不参与识别。
 - 手动下载：`GET /v1/models/{id}/manual` 返回仓库页面（HuggingFace、hf-mirror，魔搭有该模型时另给 `modelscopeUrl`）与目标目录，`POST .../verify` 校验，`POST .../import` 登记外部目录（写入 `.audioer-link`，删除模型时不会删除外部文件）。
 - 文件任务接口：`POST /v1/tasks/{id}/retry`（请求体可带 `options`，只改该任务的设置）、`PATCH /v1/tasks/{id}`（重命名）、`POST /v1/tasks/{id}/translate`（覆盖已有译文，进度经 `/v1/events` 推送）、`POST /v1/tasks/{id}/translate/cancel`（已翻译的句子保留）。翻译进行中保存字幕返回 409（译文逐句写入，整体替换会丢失）；退出时未完成的翻译下次启动记为已取消。
 - 内置推理服务接口：`GET /v1/llm`（推理程序与服务状态）、`POST /v1/llm/runtime/install?github_proxy=|cancel`（代理前缀 + 原始地址，内容仍校验 SHA-256；`AUDIOER_LLAMA_CPP_URL` 优先）、`DELETE /v1/llm/runtime`、`POST /v1/llm/server/start|stop`、`PUT /v1/llm/server/config`（空闲休眠秒数、是否开放给其他程序、端口）、`POST /v1/models/import-gguf`。下载精选翻译模型时若推理程序未安装会一并安装。服务设置、开放用的 Key 与上次使用的模型保存在数据目录 `llm.json`，进程输出在 `logs/llama-server.log`。

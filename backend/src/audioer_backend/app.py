@@ -2,7 +2,7 @@
 
 REST:
     GET    /v1/health
-    GET    /v1/models                    POST /v1/models/{id}/download?source=&github_proxy=   DELETE /v1/models/{id}
+    GET    /v1/models                    POST /v1/models/{id}/download?source=&github_proxy=&pypi=   DELETE /v1/models/{id}
     POST   /v1/models/{id}/cancel        POST /v1/models/import-gguf（导入本地 GGUF 翻译模型）
     GET    /v1/llm                       （内置推理服务：推理程序与服务进程状态）
     POST   /v1/llm/runtime/install?github_proxy=|cancel   DELETE /v1/llm/runtime
@@ -38,6 +38,8 @@ from .config import Settings
 from .engines.manager import EngineManager, NoModelError, engine_unavailable_reason, resolve_device
 from .events import EventHub
 from .live import LiveSession
+from . import components
+from .components import normalize_pypi_index
 from .llm.runtime import normalize_github_proxy
 from .llm.server import LlmServerError
 from .llm.service import LlmService
@@ -183,10 +185,14 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
         except Exception:  # noqa: BLE001
             pass
         info["loadedModels"] = state.engines.loaded_ids()
-        info["engines"] = {
-            e: engine_unavailable_reason(e) or "ok"
-            for e in ("faster-whisper", "qwen3-asr", "hf-transformers", "llama.cpp")
-        }
+        def engine_state(e: str) -> str:
+            reason = engine_unavailable_reason(e)
+            if reason:
+                return reason
+            comp = components.manager().missing(e)
+            return f"需安装 {comp.name} 运行组件（下载模型时自动安装）" if comp is not None else "ok"
+
+        info["engines"] = {e: engine_state(e) for e in ("faster-whisper", "qwen3-asr", "hf-transformers", "llama.cpp")}
         return info
 
     # ------------------------------------------------------------ 媒体格式
@@ -204,12 +210,17 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
 
     @app.post("/v1/models/{model_id}/download", status_code=202)
     async def download_model(
-        model_id: str, source: str = "huggingface", threads: int = 8, github_proxy: str | None = None
+        model_id: str,
+        source: str = "huggingface",
+        threads: int = 8,
+        github_proxy: str | None = None,
+        pypi: str | None = None,
     ) -> None:
-        """source：huggingface / hf-mirror / modelscope；github_proxy：翻译模型顺带安装推理程序时使用的 GitHub 代理前缀。"""
+        """source：huggingface / hf-mirror / modelscope；github_proxy：翻译模型顺带安装推理程序时使用的 GitHub 代理前缀；
+        pypi：模型依赖的运行组件（如 Qwen3-ASR）尚未安装、需先安装时使用的 PyPI 索引（默认官方源）。"""
         try:
             proxy = normalize_github_proxy(github_proxy)  # 先校验，避免下载已开始后才报错
-            await state.store.download(model_id, source, threads)
+            await state.store.download(model_id, source, threads, normalize_pypi_index(pypi))
         except KeyError:
             raise HTTPException(404, "未知模型")
         except (RuntimeError, ValueError) as exc:
