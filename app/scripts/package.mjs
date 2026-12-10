@@ -7,7 +7,7 @@
 // 运行组件（如 Qwen3-ASR 的依赖，下载 Qwen3-ASR 模型时安装，清单见 build/backend/components/）。
 // 产物位于 release/：
 //   Audioer-<版本>-win-x64-lite-portable.zip   精简便携版（数据默认在解压目录的 data/）
-//   Audioer-<版本>-win-x64-lite-setup.exe      精简安装版（数据默认在 %LOCALAPPDATA%\Audioer\data）
+//   Audioer-<版本>-win-x64-lite-setup.exe      精简安装版（全机安装，数据默认在安装目录的 data\，见 resources/installer.nsh）
 //   Audioer-<版本>-win-x64-full-portable.7z    完整便携版（仅 --full；7z 压缩，zip 会超过 2 GB）
 //   Audioer-<版本>-win-x64-full-setup.exe      完整安装版（仅 --full）
 // 网络较慢时可设置 ELECTRON_MIRROR / ELECTRON_BUILDER_BINARIES_MIRROR（如 npmmirror）。

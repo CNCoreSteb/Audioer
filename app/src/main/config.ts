@@ -45,19 +45,11 @@ export function runDir(): string {
 }
 
 /**
- * 是否为安装版（NSIS）。安装目录里会有卸载程序；卸载 / 升级会清空安装目录，
- * 所以安装版的默认数据目录不能放在运行目录下。
+ * 默认数据目录：运行目录下的 data/（便携版为解压目录，安装版为安装目录，开发时为仓库根目录）。
+ * 安装版为全机安装（默认在 Program Files 下），安装程序给 data\ 开放普通用户的写权限，
+ * 卸载与升级时保留 data\（见 resources/installer.nsh）。不使用 %LOCALAPPDATA%。
  */
-export function isInstalled(): boolean {
-  return app.isPackaged && existsSync(join(dirname(process.execPath), `Uninstall ${app.getName()}.exe`))
-}
-
-/** 默认数据目录：便携版 / 开发时为运行目录下的 data/；安装版为 %LOCALAPPDATA%\Audioer\data。 */
 export function defaultDataDir(): string {
-  if (isInstalled()) {
-    const local = process.env['LOCALAPPDATA'] || app.getPath('appData')
-    return join(local, 'Audioer', 'data')
-  }
   return join(runDir(), 'data')
 }
 
