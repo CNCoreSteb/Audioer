@@ -95,7 +95,9 @@ async def test_install_writes_marker_and_makes_module_importable(comp_env):
     marker = json.loads((runtime / MARKER.format(id="qwen")).read_text(encoding="utf-8"))
     assert marker["pypi"] == MIRROR
     assert MIRROR in (runtime / ".audioer-component-qwen.log").read_text(encoding="utf-8")
-    assert not (runtime.parent / "runtime.component-cache").exists()  # 下载缓存已删除
+    assert not (runtime / ".audioer-component-cache").exists()  # 下载缓存已删除
+    # 全机安装时运行环境旁边（安装目录根下）不可写：安装过程只能写运行环境目录本身
+    assert sorted(p.name for p in runtime.parent.iterdir()) == ["components", "fake_uv.py", "runtime"]
     assert all(0 <= p < 1 for p in progress)
     # 再次安装直接返回（已装好）
     await mgr.install(comp, MIRROR)
