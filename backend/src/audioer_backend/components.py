@@ -190,8 +190,10 @@ class ComponentManager:
     ) -> None:
         runtime: Path = self.runtime_dir  # type: ignore[assignment]
         req: Path = self.requirements(c)  # type: ignore[assignment]
-        # 下载缓存与运行环境放在同一磁盘：以硬链接安装，结束后删除缓存不影响已装的文件
-        cache = runtime.parent / f"{runtime.name}.component-cache"
+        # 下载缓存放在运行环境目录内（与日志、标记文件一样以 .audioer-component 开头，不是合法的包名，不影响导入）：
+        # 全机安装时只有运行环境目录对普通用户可写，它旁边（安装目录根下）不可写；同一磁盘还能以硬链接安装，
+        # 结束后删除缓存不影响已装的文件
+        cache = runtime / ".audioer-component-cache"
         log_path = runtime / LOG_FILE.format(id=c.id)
         cmd = [
             *self.uv,  # type: ignore[misc]

@@ -1,0 +1,21 @@
+diff --git a/templates/nsis/include/installer.nsh b/templates/nsis/include/installer.nsh
+index 300ef3dd699d0f5a081b1934fcc22dbe12025bdb..86ffb0a5f5e593e0eacf432c43503a06715f9a5e 100644
+--- a/templates/nsis/include/installer.nsh
++++ b/templates/nsis/include/installer.nsh
+@@ -86,14 +86,8 @@
+         ${endif}
+     !else
+       !insertmacro extractEmbeddedAppPackage
+-      # electron always uses per user app data
+-      ${if} $installMode == "all"
+-        SetShellVarContext current
+-      ${endif}
+-      !insertmacro copyFile "$EXEPATH" "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}"
+-      ${if} $installMode == "all"
+-        SetShellVarContext all
+-      ${endif}
++      # Audioer：不使用自动更新，不把安装程序复制到 %LOCALAPPDATA%\<应用>-updater\installer.exe
++      # （原用于 electron-updater 的差分更新；完整安装版会因此在用户目录多出 1.6 GB，卸载也不删除）
+     !endif
+   !endif
+ 

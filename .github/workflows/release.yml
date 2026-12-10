@@ -118,6 +118,7 @@ jobs:
             | `*-full-setup.exe` | **完整安装版**（约 1.6 GB）：预装运行环境，安装后直接使用 |
             | `*-full-portable.7z` | 完整便携版：Windows 11 可直接在资源管理器中解压，Windows 10 需用 7-Zip 等工具 |
 
+            安装版为全机安装（默认装到 `C:\Program Files\Audioer`，需要管理员权限），数据保存在安装目录的 `data\`，卸载 / 升级不会删除。
             两种版本都只支持 Windows 10 / 11 x64。语音识别与翻译模型、Qwen3-ASR 运行组件、llama.cpp 推理程序在应用内按需下载，可在“设置 → 下载”中切换国内镜像。
             未做代码签名，首次运行时 Windows SmartScreen 会提示“已保护你的电脑”，点击“更多信息 → 仍要运行”。
             文件的 SHA-256 见 `SHA256SUMS.txt`。
