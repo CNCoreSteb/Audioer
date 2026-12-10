@@ -38,6 +38,12 @@ jobs:
           node-version: 24
           cache: pnpm
           cache-dependency-path: app/pnpm-lock.yaml
+      # runtime.test.ts 用 uv export 导出真实的 backend/uv.lock，验证打包时的依赖清单拆分
+      # （只读锁文件，不安装依赖、不需要 Python 环境）
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: 0.12.19
+          enable-cache: false
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
