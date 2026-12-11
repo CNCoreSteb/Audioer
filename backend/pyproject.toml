@@ -1,6 +1,6 @@
 [project]
 name = "audioer-backend"
-version = "1.0.0"
+version = "1.0.1"
 description = "Audioer 推理后端：文件转写、实时转写与翻译（FastAPI）"
 readme = "README.md"
 license = "GPL-3.0-only"
