@@ -17,7 +17,10 @@ from audioer_backend.translate.profiles import GlossaryTerm
 FAKE = Path(__file__).with_name("fake_llama_server.py")
 
 
-def make_server(tmp_path: Path, monkeypatch, **env) -> tuple[LlamaServer, list[str]]:
+def make_server(
+    tmp_path: Path, monkeypatch, *, free_vram: int | None = None, startup_timeout: float = 20, **env
+) -> tuple[LlamaServer, list[str]]:
+    """free_vram：假装的空闲显存（MB），None 表示没有 CUDA（测试不依赖真实显卡）。"""
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     models = {
@@ -38,7 +41,8 @@ def make_server(tmp_path: Path, monkeypatch, **env) -> tuple[LlamaServer, list[s
         tmp_path,
         lambda: changes.append("x"),
         command=lambda: [sys.executable, str(FAKE)],
-        startup_timeout=20,
+        startup_timeout=startup_timeout,
+        free_vram_mb=lambda: free_vram,
     )
     return server, changes
 
@@ -57,6 +61,9 @@ async def test_ensure_starts_server_and_builtin_translator_uses_model_profile(tm
         argv = req["argv"]
         assert argv[argv.index("--host") + 1] == "127.0.0.1"
         assert "--reasoning" in argv and argv[argv.index("--sleep-idle-seconds") + 1] == "600"
+        # 放到 GPU 的层数交给 llama.cpp 按空闲显存决定
+        assert argv[argv.index("-ngl") + 1] == "auto"
+        assert info.low_vram is None  # 没有 CUDA 时不检查显存
         # 模型绑定 index-translate 档案：单条中文指令、温度 0
         assert [m["role"] for m in req["body"]["messages"]] == ["user"]
         assert req["body"]["temperature"] == 0.0
@@ -116,6 +123,41 @@ async def test_startup_failure_reports_log_tail(tmp_path, monkeypatch):
     # 经翻译器调用时转为 TranslationError（实时翻译只提示一次）
     with pytest.raises(TranslationError):
         await BuiltinTranslator(server, "a").translate("x", source="zh", target="en", context=[])
+
+
+async def test_low_vram_is_reported_while_running(tmp_path, monkeypatch):
+    """空闲显存不够把模型全部放进显存：照常启动（llama.cpp 会把部分层留在 CPU 上），状态里带上 low_vram 提示界面。"""
+    (tmp_path / "a.gguf").write_bytes(b"\0" * (3 * 2**20))  # 3 MB
+    server, _ = make_server(tmp_path, monkeypatch, free_vram=1000)
+    try:
+        await server.ensure("a")
+        low = server.info().low_vram
+        assert low is not None and low.free_mb == 1000 and low.need_mb == 3 + 512 + 1024
+        assert server.info().model_dump(by_alias=True)["lowVram"] == {"needMB": 3 + 512 + 1024, "freeMB": 1000}
+        await server.stop()
+        assert server.info().low_vram is None  # 停止后不再提示
+    finally:
+        await server.shutdown()
+
+    roomy, _ = make_server(tmp_path, monkeypatch, free_vram=20000)
+    try:
+        await roomy.ensure("a")
+        assert roomy.info().low_vram is None
+    finally:
+        await roomy.shutdown()
+
+
+async def test_startup_timeout_suggests_low_vram_and_skips_unused_tensor_noise(tmp_path, monkeypatch):
+    server, _ = make_server(
+        tmp_path, monkeypatch, free_vram=6144, startup_timeout=1.5, FAKE_LLAMA_LOAD_SECONDS="60", FAKE_LLAMA_NOISE="1"
+    )
+    with pytest.raises(LlmServerError) as exc:
+        await server.ensure("a")
+    msg = str(exc.value)
+    assert "显存不足" in msg and "6.0 GB" in msg
+    assert "threadpool init" in msg and "unused tensor" not in msg
+    assert server.info().status == "error"
+    await server.shutdown()
 
 
 async def test_crash_is_detected_and_next_ensure_restarts(tmp_path, monkeypatch):

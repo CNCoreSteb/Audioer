@@ -43,7 +43,7 @@ uv run python scripts/e2e_real.py <语音目录> [--translator-url URL --transla
 - 手动下载：`GET /v1/models/{id}/manual` 返回仓库页面（HuggingFace、hf-mirror，魔搭有该模型时另给 `modelscopeUrl`）与目标目录，`POST .../verify` 校验，`POST .../import` 登记外部目录（写入 `.audioer-link`，删除模型时不会删除外部文件）。
 - 文件任务接口：`POST /v1/tasks/{id}/retry`（请求体可带 `options`，只改该任务的设置）、`PATCH /v1/tasks/{id}`（重命名）、`POST /v1/tasks/{id}/translate`（覆盖已有译文，进度经 `/v1/events` 推送）、`POST /v1/tasks/{id}/translate/cancel`（已翻译的句子保留）。翻译进行中保存字幕返回 409（译文逐句写入，整体替换会丢失）；退出时未完成的翻译下次启动记为已取消。
 - 内置推理服务接口：`GET /v1/llm`（推理程序与服务状态）、`POST /v1/llm/runtime/install?github_proxy=|cancel`（代理前缀 + 原始地址，内容仍校验 SHA-256；`AUDIOER_LLAMA_CPP_URL` 优先）、`DELETE /v1/llm/runtime`、`POST /v1/llm/server/start|stop`、`PUT /v1/llm/server/config`（空闲休眠秒数、是否开放给其他程序、端口）、`POST /v1/models/import-gguf`。下载精选翻译模型时若推理程序未安装会一并安装。服务设置、开放用的 Key 与上次使用的模型保存在数据目录 `llm.json`，进程输出在 `logs/llama-server.log`。
-- 内置服务固定启动参数：`-ngl 99 -c 4096 --parallel 4 --reasoning off`（翻译不需要思考过程）；开放模式下后端启动时自动加载上次使用的模型。实测（RTX 4090）：Index-Translate 9B Q4_K_M 显存约 5.5 GB、每句约 0.2 s；2B 约 1.7 GB、每句约 0.08 s。
+- 内置服务固定启动参数：`-ngl auto -c 4096 --parallel 4 --reasoning off`（翻译不需要思考过程）；放到 GPU 的层数由 llama.cpp 按空闲显存决定（`--fit` 默认留 1 GB 余量）：写死全部放进显存时，显存被占用会让驱动把放不下的部分挪到共享系统内存，预热慢到启动超时；启动前按“模型文件 + 512 MB 运行开销 + 1 GB 余量”检查空闲显存，不足时状态带 `lowVram`，界面提示翻译会变慢；开放模式下后端启动时自动加载上次使用的模型。实测（RTX 4090）：Index-Translate 9B Q4_K_M 显存约 5.5 GB、每句约 0.2 s；2B 约 1.7 GB、每句约 0.08 s。
 - HTTPS 校验使用系统证书库（`truststore`），以兼容做 HTTPS 检查的代理 / 安全软件。
 - `faster_whisper.audio.decode_audio` 与 PyAV 19 不兼容，解码由 `audio.decode_file` 自行实现。
 - Whisper 无上文时容易输出无标点小写文本，引擎会按语种加入风格提示（自动模式先检测语种）。

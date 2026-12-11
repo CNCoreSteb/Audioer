@@ -290,6 +290,8 @@ const ja: Messages = {
     serverStarting: '{{model}} を読み込み中…',
     serverRunning: '実行中 · {{model}}',
     serverError: 'エラー：{{error}}',
+    lowVramTitle: 'GPU メモリ不足のため翻訳が遅くなります',
+    lowVram: '翻訳モデルには約 {{need}} GB の空き GPU メモリが必要ですが、読み込み時の空きは {{free}} GB だったため、入りきらない部分は CPU で実行されます。GPU メモリを使っているプログラムを閉じて再読み込みするか、より小さい翻訳モデルに切り替えてください。',
     start: '読み込む',
     stop: '停止',
     idle: 'アイドル時に VRAM を解放',

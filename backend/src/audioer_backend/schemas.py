@@ -250,10 +250,19 @@ class LlmServerConfig(CamelModel):
     port: int = Field(default=8766, ge=1024, le=65535)
 
 
+class LowVram(CamelModel):
+    """启动翻译模型时空闲显存不足：部分层留在 CPU 上运行，翻译会变慢。"""
+
+    need_mb: int = Field(alias="needMB")  # 全部放进显存约需的空闲显存（含 llama.cpp 留出的余量）
+    free_mb: int = Field(alias="freeMB")  # 启动时的空闲显存
+
+
 class LlmServerInfo(CamelModel):
     status: Literal["stopped", "starting", "running", "error"]
     model_id: str | None = None
     error: str | None = None
+    # 加载中 / 运行中且启动时空闲显存不足（界面提示翻译会变慢）
+    low_vram: LowVram | None = None
     config: LlmServerConfig
     # 仅在允许其他程序使用时返回（供界面显示与复制）
     base_url: str | None = None

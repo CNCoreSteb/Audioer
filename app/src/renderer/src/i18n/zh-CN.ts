@@ -286,6 +286,8 @@ const zhCN = {
     serverStarting: '正在加载 {{model}}…',
     serverRunning: '运行中 · {{model}}',
     serverError: '出错：{{error}}',
+    lowVramTitle: '显存不足，翻译会变慢',
+    lowVram: '翻译模型约需 {{need}} GB 空闲显存，加载时只有 {{free}} GB，放不下的部分在 CPU 上运行。可关闭占用显存的程序后重新加载，或改用更小的翻译模型',
     start: '加载',
     stop: '停止',
     idle: '空闲后释放显存',

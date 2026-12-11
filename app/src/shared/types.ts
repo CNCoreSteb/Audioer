@@ -80,6 +80,11 @@ export interface LlmServerInfo {
   status: 'stopped' | 'starting' | 'running' | 'error'
   modelId?: string
   error?: string
+  /**
+   * 加载中 / 运行中且启动时空闲显存不够把模型全部放进显存：部分层留在 CPU 上运行，翻译会变慢。
+   * needMB 为全部放进显存约需的空闲显存，freeMB 为启动时的空闲显存
+   */
+  lowVram?: { needMB: number; freeMB: number }
   config: LlmServerConfig
   /** 仅在允许其他程序使用时返回 */
   baseUrl?: string

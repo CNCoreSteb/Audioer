@@ -290,6 +290,8 @@ const en: Messages = {
     serverStarting: 'Loading {{model}}…',
     serverRunning: 'Running · {{model}}',
     serverError: 'Error: {{error}}',
+    lowVramTitle: 'Low GPU memory: translation will be slower',
+    lowVram: 'The translation model needs about {{need}} GB of free GPU memory, but only {{free}} GB was free when it loaded, so the rest runs on the CPU. Close programs using GPU memory and reload, or switch to a smaller translation model.',
     start: 'Load',
     stop: 'Stop',
     idle: 'Free VRAM when idle',
