@@ -6,9 +6,10 @@ from fastapi.testclient import TestClient
 
 from audioer_backend.app import build_state, create_app
 from audioer_backend.config import Settings
+from audioer_backend.llm.server import LlmServerError
 from audioer_backend.models.store import COMPLETE_MARKER
 
-from .fakes import EnergyVad, FakeEngine, silence, to_pcm16, tone
+from .fakes import EnergyVad, FakeEngine, FakeTranslator, silence, to_pcm16, tone
 
 
 @pytest.fixture
@@ -127,6 +128,92 @@ def test_realtime_websocket_end_to_end(env):
     finals = [e for e in events if e["type"] == "final"]
     assert len(finals) == 1 and finals[0]["segment"]["text"] == "第1句。"
     assert any(e["type"] == "stats" for e in events)
+
+
+def _speak_and_stop(ws) -> list[dict]:
+    """送入一句话（1.5 s 语音 + 1 s 停顿）后结束会话，返回收到的全部事件。"""
+    audio = np.concatenate([tone(1.5), silence(1.0)])
+    for i in range(0, len(audio), 1600):
+        ws.send_bytes(to_pcm16(audio[i : i + 1600]))
+    ws.send_json({"type": "stop"})
+    events = []
+    while True:
+        msg = ws.receive_json()
+        events.append(msg)
+        if msg["type"] == "ended":
+            return events
+
+
+def test_realtime_translation_enabled_mid_session(env):
+    """开始转写后再打开翻译：之后的句子要翻译。"""
+    client, state, *_ = env
+    translators: list[FakeTranslator] = []
+
+    def factory(cfg, secrets, timeout=None):
+        translators.append(FakeTranslator())
+        return translators[-1]
+
+    state.translator_factory = factory
+    with client.websocket_connect("/v1/realtime") as ws:
+        ws.send_json({"type": "start", "config": {"language": "zh", "endpointMs": 400, "translation": {"enabled": False}}})
+        assert ws.receive_json()["type"] == "ready"
+        assert translators == []
+        translation = {"enabled": True, "target": "en", "engine": "local"}
+        ws.send_json({"type": "update-translation", "translation": translation, "translator": {"engine": "local"}})
+        events = _speak_and_stop(ws)
+    tr = [e for e in events if e["type"] == "translation"]
+    assert [e["text"] for e in tr] == ["[en]第1句。"]
+    assert len(translators) == 1 and translators[0].closed
+
+
+def test_realtime_builtin_model_loads_when_translation_enabled_mid_session(env):
+    """内置翻译：会话中途打开翻译时立即启动翻译服务（预加载模型），而不是等到第一句定稿。"""
+    from audioer_backend.translate import BuiltinTranslator
+
+    client, state, *_ = env
+
+    class FakeServer:
+        def __init__(self) -> None:
+            self.ensured: list[str] = []
+
+        async def ensure(self, model_id: str):
+            self.ensured.append(model_id)
+            raise LlmServerError("测试中不启动服务")
+
+    server = FakeServer()
+    state.translator_factory = lambda cfg, secrets, timeout=None: BuiltinTranslator(server, cfg.model_id)
+    with client.websocket_connect("/v1/realtime") as ws:
+        ws.send_json({"type": "start", "config": {"language": "zh", "translation": {"enabled": False}}})
+        assert ws.receive_json()["type"] == "ready"
+        translator = {"engine": "builtin", "modelId": "index-translate-2b"}
+        translation = {"enabled": True, "target": "en", "engine": "builtin"}
+        ws.send_json({"type": "update-translation", "translation": translation, "translator": translator})
+        # 配置没变（只是再发一次）：不重复加载
+        ws.send_json({"type": "update-translation", "translation": translation, "translator": translator})
+        ws.send_json({"type": "stop"})
+        while ws.receive_json()["type"] != "ended":
+            pass
+    assert server.ensured == ["index-translate-2b"]
+
+
+def test_realtime_translation_error_does_not_block_start(env):
+    """翻译配置有误时照常开始转写（先 ready 再提示错误），前端不会把它当成启动失败。"""
+    from audioer_backend.translate import TranslationError
+
+    client, state, *_ = env
+
+    def factory(cfg, secrets, timeout=None):
+        raise TranslationError("未设置云端翻译 API Key")
+
+    state.translator_factory = factory
+    with client.websocket_connect("/v1/realtime") as ws:
+        ws.send_json({"type": "start", "config": {"language": "zh", "translation": {"enabled": True, "engine": "cloud"}}})
+        assert ws.receive_json()["type"] == "ready"
+        err = ws.receive_json()
+        assert err["type"] == "error" and "未设置云端翻译 API Key" in err["message"]
+        events = _speak_and_stop(ws)
+    assert [e["segment"]["text"] for e in events if e["type"] == "final"] == ["第1句。"]
+    assert not any(e["type"] == "translation" for e in events)
 
 
 def test_realtime_requires_start_message(env):

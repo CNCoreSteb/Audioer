@@ -1,9 +1,10 @@
 import { create } from 'zustand'
-import type { LiveConfig, LiveEvent, LiveSegment } from '@shared/realtime'
+import type { LiveConfig, LiveEvent, LiveSegment, LiveTranslationSettings } from '@shared/realtime'
 import { api, type LiveSession } from '@/lib/api'
 import { AudioCapture, CaptureError, type CaptureErrorCode } from '@/lib/audio/capture'
 import { meterLevel } from '@/lib/audio/pcm'
 import { fileToPicked, isElectron } from '@/lib/platform'
+import { useModels } from './models'
 import { useSettings } from './settings'
 import { useTasks } from './tasks'
 import { currentTranslator } from '@/lib/translator'
@@ -40,18 +41,54 @@ interface LiveState {
 
 let capture: AudioCapture | null = null
 let session: LiveSession | null = null
+/** 会话进行中监听翻译设置的变化（见 watchTranslation），会话结束时取消 */
+let unwatchTranslation: (() => void) | null = null
+
+/** 当前的翻译设置：开关、目标语言与翻译服务。开始会话与会话中途更新共用 */
+function translationSettings(): LiveTranslationSettings {
+  const { live, translation } = useSettings.getState()
+  return {
+    translation: { enabled: live.translate, target: live.target, engine: translation.engine },
+    // 非敏感的翻译服务配置；API Key 由主进程单独同步给后端
+    translator: currentTranslator()
+  }
+}
 
 function buildConfig(): LiveConfig {
-  const { live, translation } = useSettings.getState()
+  const { live } = useSettings.getState()
   return {
     language: live.language,
     modelId: live.modelId,
     endpointMs: live.endpointMs,
     prompt: live.prompt,
-    translation: { enabled: live.translate, target: live.target, engine: translation.engine },
-    // 非敏感的翻译服务配置；API Key 由主进程单独同步给后端
-    translator: currentTranslator()
+    ...translationSettings()
   }
+}
+
+/**
+ * 会话进行中翻译设置变了（切换翻译开关、改目标语言，或在设置页换翻译服务 / 模型）就告诉后端：
+ * 之后的句子按新设置翻译，开启内置翻译时后端随即加载翻译模型。翻译开关在转写进行中也能操作，
+ * 只在开始时随配置发送会导致中途打开翻译不生效。sent 为开始会话时发送的设置；返回取消监听的函数。
+ */
+function watchTranslation(sent: LiveTranslationSettings): () => void {
+  // 只比较翻译相关的两项（sent 可能是整份 LiveConfig），键的顺序与 translationSettings() 一致
+  let last = JSON.stringify({ translation: sent.translation, translator: sent.translator })
+  const check = (): void => {
+    const next = translationSettings()
+    const key = JSON.stringify(next)
+    if (key === last) return
+    last = key
+    session?.updateTranslation(next)
+  }
+  // 翻译服务用的内置模型取决于已安装的模型（resolveBuiltinModel），模型列表变化也要检查
+  const unsubscribe = [useSettings.subscribe(check), useModels.subscribe(check)]
+  check() // 等后端就绪期间设置可能已经变了
+  return () => unsubscribe.forEach((u) => u())
+}
+
+function stopWatchingTranslation(): void {
+  unwatchTranslation?.()
+  unwatchTranslation = null
 }
 
 function pad(n: number): string {
@@ -110,7 +147,9 @@ export const useLive = create<LiveState>()((set, get) => {
         finished: null
       })
       try {
-        session = await api.startLive(buildConfig(), onEvent)
+        const config = buildConfig()
+        session = await api.startLive(config, onEvent)
+        unwatchTranslation = watchTranslation(config)
         capture = await AudioCapture.start({
           source: live.source,
           micDeviceId: live.micDeviceId || undefined,
@@ -126,6 +165,7 @@ export const useLive = create<LiveState>()((set, get) => {
         capture.onEnded(() => void get().stop())
         set({ status: 'running', startedAt: Date.now() })
       } catch (err) {
+        stopWatchingTranslation()
         await session?.stop().catch(() => {})
         session = null
         capture = null
@@ -137,6 +177,7 @@ export const useLive = create<LiveState>()((set, get) => {
     stop: async () => {
       if (get().status !== 'running') return
       set({ status: 'stopping' })
+      stopWatchingTranslation()
       const startedAt = get().startedAt ?? Date.now()
       const recording = (await capture?.stop()) ?? null
       capture = null

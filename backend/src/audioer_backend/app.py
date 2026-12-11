@@ -53,6 +53,7 @@ from .schemas import (
     ImportModelRequest,
     LiveClientMessage,
     LiveStart,
+    LiveTranslation,
     ModelEvent,
     ModelRemovedEvent,
     RetryTaskRequest,
@@ -60,11 +61,12 @@ from .schemas import (
     SecretsPayload,
     StartLlmServerRequest,
     TranslateTaskRequest,
+    TranslatorConfig,
     UpdateLlmConfigRequest,
     UpdateTaskRequest,
 )
 from .tasks import TRANSLATE_TIMEOUT, TaskBusyError, TaskManager
-from .translate import BuiltinTranslator, TranslationError, create_translator
+from .translate import BuiltinTranslator, TranslationError, Translator, create_translator
 
 log = logging.getLogger(__name__)
 
@@ -82,7 +84,7 @@ class AppState:
     secrets: dict[str, str] = field(default_factory=dict)
     # 实时会话使用的 VAD 工厂（测试时替换为假实现）
     vad_factory: Callable = None  # type: ignore[assignment]
-    # 文件任务翻译使用的翻译器工厂（测试时替换为假实现）
+    # 文件任务翻译与实时翻译使用的翻译器工厂（测试时替换为假实现）
     translator_factory: Callable = create_translator
 
 
@@ -439,6 +441,34 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
 
         session: LiveSession | None = None
         warmup: asyncio.Task | None = None  # 内置翻译模型的预加载
+        # 当前翻译器及其配置：会话中途更新设置时配置没变就沿用（不重新创建、不重新加载模型）
+        translator: Translator | None = None
+        translator_cfg: TranslatorConfig | None = None
+
+        def prepare_translator(translation: LiveTranslation, requested: TranslatorConfig | None) -> str | None:
+            """按翻译设置准备 translator（开启翻译且用内置模型时立即开始加载模型）。配置有误时返回原因。
+
+            关闭翻译时保留现有翻译器，重新打开且配置不变时直接沿用。
+            """
+            nonlocal warmup, translator, translator_cfg
+            if not translation.enabled:
+                return None
+            cfg = requested or TranslatorConfig(engine=translation.engine)
+            if translator is not None and cfg == translator_cfg:
+                return None
+            if warmup is not None and not warmup.done() and _builtin_model(cfg) != _builtin_model(translator_cfg):
+                warmup.cancel()  # 换了翻译模型或不再用内置模型：中止上一个模型的加载
+                warmup = None
+            translator, translator_cfg = None, cfg
+            try:
+                translator = state.translator_factory(cfg, state.secrets)
+            except TranslationError as exc:
+                return str(exc)
+            if isinstance(translator, BuiltinTranslator) and (warmup is None or warmup.done()):
+                # 一开启翻译就加载翻译模型，第一句话说完时模型已就绪
+                warmup = asyncio.create_task(translator.warmup())
+            return None
+
         try:
             try:
                 first = _live_message.validate_python(await ws.receive_json())
@@ -451,23 +481,14 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
                 return
             cfg = first.config
 
-            translator = None
-            if cfg.translation.enabled:
-                try:
-                    translator = create_translator(
-                        cfg.translator or _default_translator(cfg), state.secrets, llm=state.llm
-                    )
-                except TranslationError as exc:
-                    # 翻译配置有误不阻止转写，只提示
-                    await send({"type": "error", "message": f"翻译未启用：{exc}"})
-                if isinstance(translator, BuiltinTranslator):
-                    # 会话一开始就加载翻译模型，第一句话说完时模型已就绪
-                    warmup = asyncio.create_task(translator.warmup())
-
+            translation_error = prepare_translator(cfg.translation, cfg.translator)
             session = LiveSession(cfg, state.engines, send, vad=state.vad_factory(), translator=translator)
             if not await session.start():
                 await ws.close()
                 return
+            if translation_error:
+                # 翻译配置有误不阻止转写，只提示。要在 ready 之后发送：之前的 error 会被前端当作启动失败
+                await send({"type": "error", "message": f"翻译未启用：{translation_error}"})
 
             while True:
                 msg = await ws.receive()
@@ -476,12 +497,22 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
                 if msg.get("bytes") is not None:
                     await session.feed(msg["bytes"])
                 elif msg.get("text") is not None:
-                    parsed = _live_message.validate_json(msg["text"])
+                    try:
+                        parsed = _live_message.validate_json(msg["text"])
+                    except ValidationError as exc:
+                        await send({"type": "error", "message": f"无法识别的消息：{exc.errors()[0]['msg']}"})
+                        continue
                     if parsed.type == "stop":
                         await session.stop()
                         session = None
                         await ws.close()
                         return
+                    if parsed.type == "update-translation":
+                        # 会话中途切换翻译开关 / 目标语言 / 翻译服务：之后定稿的句子按新设置翻译
+                        translation_error = prepare_translator(parsed.translation, parsed.translator)
+                        session.set_translation(parsed.translation, translator)
+                        if translation_error:
+                            await send({"type": "error", "message": f"翻译未启用：{translation_error}"})
         except WebSocketDisconnect:
             pass
         except NoModelError as exc:
@@ -495,7 +526,6 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
     return app
 
 
-def _default_translator(cfg):
-    from .schemas import TranslatorConfig
-
-    return TranslatorConfig(engine=cfg.translation.engine)
+def _builtin_model(cfg: TranslatorConfig | None) -> str | None:
+    """配置使用的内置翻译模型（不是内置引擎时为 None）。"""
+    return cfg.model_id if cfg is not None and cfg.engine == "builtin" else None

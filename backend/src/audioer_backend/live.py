@@ -22,7 +22,7 @@ import numpy as np
 
 from .audio import SAMPLE_RATE, pcm16_to_float
 from .engines.manager import EngineManager
-from .schemas import LiveConfig
+from .schemas import LiveConfig, LiveTranslation
 from .translate import TranslationError, Translator
 from .vad import WINDOW, VadFrame
 
@@ -66,6 +66,8 @@ class LiveSession:
         self._send = send
         self._vad = vad
         self._translator = translator
+        # 会话中途换下的翻译器：可能还有进行中的翻译，会话结束时统一关闭
+        self._retired: list[Translator] = []
         self.model_id: str | None = None
         self._language = None if config.language == "auto" else config.language
         self._endpoint = int(max(150, config.endpoint_ms) / 1000 * SAMPLE_RATE)
@@ -114,8 +116,7 @@ class LiveSession:
         if self._side_tasks:
             await asyncio.gather(*self._side_tasks, return_exceptions=True)
         await self._send({"type": "ended"})
-        if self._translator is not None:
-            await self._translator.aclose()
+        await self._close_translators()
 
     async def abort(self) -> None:
         """连接断开时调用：丢弃一切未完成的工作。"""
@@ -123,8 +124,27 @@ class LiveSession:
             self._final_worker.cancel()
         for t in list(self._side_tasks):
             t.cancel()
-        if self._translator is not None:
-            await self._translator.aclose()
+        await self._close_translators()
+
+    async def _close_translators(self) -> None:
+        for tr in (*self._retired, self._translator):
+            if tr is not None:
+                await tr.aclose()
+        self._retired.clear()
+        self._translator = None
+
+    def set_translation(self, translation: LiveTranslation, translator: Translator | None) -> None:
+        """会话进行中更新翻译设置（前端切换翻译开关、目标语言或翻译服务）。
+
+        之后定稿的句子按新设置翻译；已在进行中的翻译仍用原来的翻译器与目标语言完成。
+        translator 为 None 表示没有可用的翻译器（关闭翻译，或新配置有误、错误已另行提示）。
+        """
+        self.cfg = self.cfg.model_copy(update={"translation": translation})
+        if translator is not self._translator:
+            if self._translator is not None:
+                self._retired.append(self._translator)
+            self._translator = translator
+            self._translation_error_sent = False  # 新翻译器的错误要能再提示一次
 
     # ------------------------------------------------------------ 音频输入
 
@@ -264,14 +284,14 @@ class LiveSession:
         self._context.append(text)
         if not tr.enabled or self._translator is None or language == tr.target:
             return
-        self._spawn(self._translate(seg_id, text, language, context))
+        # 翻译器与目标语言在此刻确定：翻译进行中途更新设置不影响这一句
+        self._spawn(self._translate(self._translator, tr.target, seg_id, text, language, context))
 
-    async def _translate(self, seg_id: str, text: str, language: str | None, context: list[str]) -> None:
-        assert self._translator is not None
+    async def _translate(
+        self, translator: Translator, target: str, seg_id: str, text: str, language: str | None, context: list[str]
+    ) -> None:
         try:
-            out = await self._translator.translate(
-                text, source=language, target=self.cfg.translation.target, context=context
-            )
+            out = await translator.translate(text, source=language, target=target, context=context)
         except TranslationError as exc:
             # 同一会话只提示一次，避免每句都弹错误
             if not self._translation_error_sent:

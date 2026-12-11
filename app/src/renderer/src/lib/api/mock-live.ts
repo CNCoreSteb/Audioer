@@ -1,4 +1,4 @@
-import { LIVE_SAMPLE_RATE, type LiveConfig, type LiveEvent, type TargetLanguage } from '@shared/realtime'
+import { LIVE_SAMPLE_RATE, type LiveConfig, type LiveEvent, type LiveTranslationSettings, type TargetLanguage } from '@shared/realtime'
 import { uid } from '../format'
 import { rmsInt16 } from '../audio/pcm'
 import type { LiveSession } from './types'
@@ -35,12 +35,15 @@ export class MockLiveSession implements LiveSession {
   private stopped = false
   private timers = new Set<ReturnType<typeof setTimeout>>()
   private readonly lang: TargetLanguage
+  /** 翻译设置：会话进行中可经 updateTranslation 更改 */
+  private translation: LiveConfig['translation']
 
   constructor(
     private readonly config: LiveConfig,
     private readonly emit: (e: LiveEvent) => void
   ) {
     this.lang = config.language === 'auto' ? 'zh' : config.language
+    this.translation = config.translation
     this.later(() => this.emit({ type: 'ready' }), 300)
   }
 
@@ -100,12 +103,16 @@ export class MockLiveSession implements LiveSession {
       segment: { id, start: this.uttStart, end: Math.max(end, this.uttStart + 0.3), text: phrase[this.lang], language: this.lang }
     })
     this.emit({ type: 'stats', latencyMs: 280 + Math.round(Math.random() * 250) })
-    const { enabled, target } = this.config.translation
+    const { enabled, target } = this.translation
     if (enabled && target !== this.lang) {
       this.later(() => this.emit({ type: 'translation', id, text: phrase[target] }), 250 + Math.random() * 350)
     }
     this.phraseIdx++
     this.lastPartial = ''
+  }
+
+  updateTranslation(settings: LiveTranslationSettings): void {
+    this.translation = settings.translation
   }
 
   async stop(): Promise<void> {

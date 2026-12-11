@@ -68,10 +68,11 @@ class FakeEngine(AsrEngine):
 class FakeTranslator:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str | None, str, list[str]]] = []
+        self.closed = False
 
     async def translate(self, text, *, source, target, context):
         self.calls.append((text, source, target, context))
         return f"[{target}]{text}"
 
     async def aclose(self) -> None:
-        pass
+        self.closed = True

@@ -1,6 +1,6 @@
 import type { ApiEvent, LlmServerConfig, LlmState, ModelInfo, Segment, Task, TranscriptionOptions } from '@shared/types'
 import type { MediaKind } from '@shared/media'
-import type { LiveConfig, LiveEvent, LiveSegment, TargetLanguage, TranslatorConfig } from '@shared/realtime'
+import type { LiveConfig, LiveEvent, LiveSegment, LiveTranslationSettings, TargetLanguage, TranslatorConfig } from '@shared/realtime'
 
 export interface ManualEntry {
   id: string
@@ -29,6 +29,8 @@ export interface NewTaskInput {
 /** A running real-time session. Audio goes in as PCM16 mono 16 kHz chunks; events come back via the callback. */
 export interface LiveSession {
   sendAudio(pcm: Int16Array): void
+  /** 会话进行中更新翻译设置（开关、目标语言、翻译服务），只影响之后定稿的句子 */
+  updateTranslation(settings: LiveTranslationSettings): void
   /** Flushes pending audio; resolves after the backend has sent its last final segment. */
   stop(): Promise<void>
 }

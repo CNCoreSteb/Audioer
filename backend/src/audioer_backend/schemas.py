@@ -343,7 +343,15 @@ class LiveStop(CamelModel):
     type: Literal["stop"]
 
 
-LiveClientMessage = Annotated[Union[LiveStart, LiveStop], Field(discriminator="type")]
+class LiveUpdateTranslation(CamelModel):
+    """会话进行中更新翻译设置（开关、目标语言、翻译服务）：只影响之后定稿的句子。"""
+
+    type: Literal["update-translation"]
+    translation: LiveTranslation
+    translator: TranslatorConfig | None = None
+
+
+LiveClientMessage = Annotated[Union[LiveStart, LiveStop, LiveUpdateTranslation], Field(discriminator="type")]
 
 
 class SecretsPayload(CamelModel):
