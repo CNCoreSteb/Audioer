@@ -27,7 +27,7 @@ docs/       文档
 |---|---|
 | `app/src/main/` | Electron 主进程：窗口、IPC、`media://` 协议（支持 Range）、悬浮字幕窗（`overlay.ts`）、系统声音捕获 / 录音保存 / API Key 加密存储（`system-services.ts`）、后端托管（`backend.ts`）、运行环境安装（`runtime.ts`）、下载源测速（`source-probe.ts`） |
 | `app/src/preload/` | `window.audioer` 桥接（沙箱 + contextIsolation） |
-| `app/src/shared/realtime.ts` | 实时协议：WebSocket `/v1/realtime`，客户端发 `start` 配置 + PCM16 16kHz 单声道二进制帧，服务端回 `partial` / `final` / `translation` 事件 |
+| `app/src/shared/realtime.ts` | 实时协议：WebSocket `/v1/realtime`，客户端发 `start` 配置 + PCM16 16kHz 单声道二进制帧（会话中途翻译设置变化时发 `update-translation`），服务端回 `partial` / `final` / `translation` 事件 |
 | `app/src/shared/types.ts` | 前后端共享数据结构（Task / Segment / ModelInfo …） |
 | `app/src/shared/media.ts` | 音视频格式注册表：可添加的扩展名、能否在应用内播放；连上后端时合并后端声明的格式 |
 | `app/src/shared/download.ts` | 下载源（直连 / 国内镜像）登记表与解析 |

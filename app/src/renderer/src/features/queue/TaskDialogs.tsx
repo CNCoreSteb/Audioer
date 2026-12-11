@@ -18,13 +18,12 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { api } from '@/lib/api'
-import { resolveBuiltinModel } from '@/lib/models'
-import { currentTranslator, defaultTranslateTarget } from '@/lib/translator'
-import { useModels } from '@/store/models'
+import { autoTranslator, currentTranslator, defaultTranslateTarget } from '@/lib/translator'
 import { useSettings } from '@/store/settings'
 import { flushSave, hasTranslations, isActive, useTasks } from '@/store/tasks'
 import { useUi } from '@/store/ui'
 import { OptionsForm } from './OptionsForm'
+import { useTranslationServiceLabel } from './use-translation-service'
 import { deleteTask, errorMessage, todayKey } from './task-actions'
 
 const TARGETS: TargetLanguage[] = ['zh', 'en', 'ja']
@@ -142,7 +141,7 @@ function RetranscribeDialog({ task, onClose }: DialogProps): React.JSX.Element {
     setBusy(true)
     try {
       await flushSave(task.id)
-      await api.retryTask(task.id, options)
+      await api.retryTask(task.id, options, autoTranslator(options))
       useTasks.getState().select(task.id)
       onClose()
     } catch (err) {
@@ -183,24 +182,10 @@ function RetranscribeDialog({ task, onClose }: DialogProps): React.JSX.Element {
 
 function TranslateDialog({ task, onClose }: DialogProps): React.JSX.Element {
   const { t } = useTranslation()
-  const translation = useSettings((s) => s.translation)
   const [target, setTarget] = useState<TargetLanguage>(() => defaultTranslateTarget(task))
   const [busy, setBusy] = useState(false)
   const sameLanguage = target === task.detectedLanguage
-
-  const models = useModels((s) => s.models)
-  const builtinModel = resolveBuiltinModel(models, translation.builtin.modelId)
-
-  const service =
-    translation.engine === 'builtin'
-      ? builtinModel
-        ? t('task.serviceBuiltin', { model: builtinModel.name })
-        : t('task.serviceBuiltinMissing')
-      : translation.engine === 'local'
-        ? t('task.serviceLocal', { model: translation.local.model })
-        : translation.cloud.provider === 'deepl'
-          ? t('task.serviceDeepl')
-          : t('task.serviceCloud', { model: translation.cloud.model })
+  const service = useTranslationServiceLabel()
 
   const start = async (): Promise<void> => {
     setBusy(true)

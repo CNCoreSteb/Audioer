@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { api } from '@/lib/api'
 import { formatDuration } from '@/lib/format'
+import { autoTranslator } from '@/lib/translator'
 import { cn } from '@/lib/utils'
 import { isActive } from '@/store/tasks'
 import { useUi } from '@/store/ui'
@@ -102,7 +103,7 @@ export function StatusBanner({ task }: { task: Task }): React.JSX.Element | null
           <SlidersHorizontal className="size-3" />
           {t('task.editSettings')}
         </Button>
-        <Button variant="outline" size="sm" className="h-7 gap-1.5 text-xs" onClick={() => void api.retryTask(task.id)}>
+        <Button variant="outline" size="sm" className="h-7 gap-1.5 text-xs" onClick={() => void api.retryTask(task.id, undefined, autoTranslator(task.options))}>
           <RotateCcw className="size-3" />
           {t('editor.retry')}
         </Button>

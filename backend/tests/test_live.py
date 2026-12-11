@@ -83,6 +83,49 @@ async def test_no_translation_into_source_language():
     assert translator.calls == []
 
 
+async def test_translation_settings_can_change_mid_session():
+    """会话开始时没开翻译，中途打开、改目标语言、换翻译器：只影响之后定稿的句子，换下的翻译器在结束时关闭。"""
+    events: list[dict] = []
+
+    async def send(msg: dict) -> None:
+        events.append(msg)
+
+    async def utterance() -> None:
+        for c in (tone(1.0), silence(0.8)):
+            for i in range(0, len(c), 1600):
+                await session.feed(to_pcm16(c[i : i + 1600]))
+                await asyncio.sleep(0)
+        await asyncio.sleep(0.05)  # 等定稿与翻译完成
+
+    cfg = LiveConfig(language="auto", endpoint_ms=500, translation=LiveTranslation(enabled=False, target="zh"))
+    session = LiveSession(cfg, FakeManager(), send, vad=EnergyVad())
+    assert await session.start()
+    await utterance()  # 第 1 句：未开翻译
+
+    first = FakeTranslator()
+    session.set_translation(LiveTranslation(enabled=True, target="zh"), first)
+    await utterance()  # 第 2 句：译为中文
+    session.set_translation(LiveTranslation(enabled=True, target="en"), first)
+    await utterance()  # 第 3 句：同一翻译器，改译为英文
+
+    second = FakeTranslator()
+    session.set_translation(LiveTranslation(enabled=True, target="en"), second)
+    await utterance()  # 第 4 句：新翻译器
+    session.set_translation(LiveTranslation(enabled=False, target="en"), second)
+    await utterance()  # 第 5 句：关闭翻译
+    await session.stop()
+
+    finals = [e["segment"]["id"] for e in events if e["type"] == "final"]
+    translations = {e["id"]: e["text"] for e in events if e["type"] == "translation"}
+    assert len(finals) == 5
+    assert finals[0] not in translations and finals[4] not in translations
+    assert translations[finals[1]] == "[zh]第2句。"
+    assert translations[finals[2]] == "[en]第3句。"
+    assert translations[finals[3]] == "[en]第4句。"
+    assert [c[2] for c in first.calls] == ["zh", "en"] and [c[2] for c in second.calls] == ["en"]
+    assert first.closed and second.closed
+
+
 async def test_stop_flushes_unfinished_utterance():
     events, _ = await run_session([tone(1.5)])  # 没有停顿就结束
     assert len([e for e in events if e["type"] == "final"]) == 1

@@ -118,6 +118,9 @@ class TranscriptionOptions(CamelModel):
     word_timestamps: bool = True
     vad: bool = True
     prompt: str = ""
+    # 转写完成后用翻译服务把字幕翻译为该语言（None 不翻译）。原文已是该语言时跳过；
+    # task="translate"（Whisper 直接输出英文）时忽略
+    translate_to: TargetLanguage | None = None
 
 
 class MediaInfo(CamelModel):
@@ -153,6 +156,9 @@ class Task(CamelModel):
     finished_at: int | None = None
     # 未翻译过时为空；实时会话导入的任务译文直接带在片段里，这里也为空
     translation: TaskTranslation | None = None
+    # 自动翻译（options.translate_to）使用的翻译服务：加入队列 / 重新转写时由前端传入当时设置中的
+    # 翻译服务（不含 API Key，Key 由主进程单独同步给后端）
+    translator: TranslatorConfig | None = None
 
 
 class NewTaskInput(CamelModel):
@@ -165,12 +171,16 @@ class NewTaskInput(CamelModel):
 class CreateTasksRequest(CamelModel):
     inputs: list[NewTaskInput]
     options: TranscriptionOptions
+    # 当前设置中的翻译服务，供转写完成后自动翻译（options.translate_to）使用
+    translator: TranslatorConfig | None = None
 
 
 class RetryTaskRequest(CamelModel):
     """重新转写。带 options 时先更新该任务自己的转写设置（排队中的任务只更新设置）。"""
 
     options: TranscriptionOptions | None = None
+    # 当前设置中的翻译服务（自动翻译用），带上时替换任务原来记下的
+    translator: TranslatorConfig | None = None
 
 
 class UpdateTaskRequest(CamelModel):
@@ -250,10 +260,19 @@ class LlmServerConfig(CamelModel):
     port: int = Field(default=8766, ge=1024, le=65535)
 
 
+class LowVram(CamelModel):
+    """启动翻译模型时空闲显存不足：部分层留在 CPU 上运行，翻译会变慢。"""
+
+    need_mb: int = Field(alias="needMB")  # 全部放进显存约需的空闲显存（含 llama.cpp 留出的余量）
+    free_mb: int = Field(alias="freeMB")  # 启动时的空闲显存
+
+
 class LlmServerInfo(CamelModel):
     status: Literal["stopped", "starting", "running", "error"]
     model_id: str | None = None
     error: str | None = None
+    # 加载中 / 运行中且启动时空闲显存不足（界面提示翻译会变慢）
+    low_vram: LowVram | None = None
     config: LlmServerConfig
     # 仅在允许其他程序使用时返回（供界面显示与复制）
     base_url: str | None = None
@@ -343,7 +362,15 @@ class LiveStop(CamelModel):
     type: Literal["stop"]
 
 
-LiveClientMessage = Annotated[Union[LiveStart, LiveStop], Field(discriminator="type")]
+class LiveUpdateTranslation(CamelModel):
+    """会话进行中更新翻译设置（开关、目标语言、翻译服务）：只影响之后定稿的句子。"""
+
+    type: Literal["update-translation"]
+    translation: LiveTranslation
+    translator: TranslatorConfig | None = None
+
+
+LiveClientMessage = Annotated[Union[LiveStart, LiveStop, LiveUpdateTranslation], Field(discriminator="type")]
 
 
 class SecretsPayload(CamelModel):

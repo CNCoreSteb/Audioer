@@ -3,7 +3,8 @@
 执行流程：解码 -> VAD 切块（≤28 秒）-> 逐块识别（低优先级占用 GPU，实时请求可插队）-> 合并结果。
 
 每个任务可以单独：修改设置后重新转写、重命名、整份翻译（在事件循环中并发请求翻译服务，
-不占用 GPU 推理锁，与其它任务的转写互不阻塞）。
+不占用 GPU 推理锁，与其它任务的转写互不阻塞）。设置了 options.translate_to 的任务转写完成后
+自动开始翻译，使用加入队列 / 重新转写时前端传来的翻译服务（task.translator）。
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from .schemas import (
     TaskRemovedEvent,
     TaskTranslation,
     TranscriptionOptions,
+    TranslatorConfig,
     Word,
 )
 from .translate import TranslationError, Translator
@@ -107,12 +109,15 @@ class TaskManager:
         # decoder(path, should_stop=...) -> 16 kHz 单声道 float32（默认经 media 注册表挑选格式处理器）
         decoder: Callable[..., np.ndarray] = decode_file,
         vad: Callable = speech_regions,
+        # 自动翻译时按配置创建翻译器（构造后由 build_state 设置；为空时自动翻译报错）
+        translator_factory: Callable[[TranslatorConfig], Translator] | None = None,
     ) -> None:
         self._file = tasks_file
         self._engines = engines
         self._publish_raw = publish
         self._decode = decoder
         self._vad = vad
+        self.translator_factory = translator_factory
         self._tasks: dict[str, Task] = {}
         self._wake = asyncio.Event()
         self._cancel: dict[str, threading.Event] = {}
@@ -176,7 +181,10 @@ class TaskManager:
     def _emit(self, task: Task) -> None:
         self._publish_raw(TaskEvent(task=task.model_copy(deep=True)).dump())
 
-    def create(self, inputs: list[NewTaskInput], options: TranscriptionOptions) -> list[Task]:
+    def create(
+        self, inputs: list[NewTaskInput], options: TranscriptionOptions, translator: TranslatorConfig | None = None
+    ) -> list[Task]:
+        """加入队列。translator 为当前设置中的翻译服务，转写完成后自动翻译（options.translate_to）时使用。"""
         created = []
         for inp in inputs:
             task = Task(
@@ -186,6 +194,7 @@ class TaskManager:
                 media={"kind": inp.kind, "duration": inp.duration},
                 status="queued",
                 options=options.model_copy(),
+                translator=translator.model_copy(deep=True) if translator is not None else None,
                 created_at=_now_ms(),
             )
             with self._lock:
@@ -219,9 +228,11 @@ class TaskManager:
                 return
         self._emit(task)
 
-    def retry(self, task_id: str, options: TranscriptionOptions | None = None) -> None:
+    def retry(
+        self, task_id: str, options: TranscriptionOptions | None = None, translator: TranslatorConfig | None = None
+    ) -> None:
         """重新转写（丢弃现有结果与译文）。options 不为空时先更新该任务的转写设置；
-        排队中的任务只更新设置，仍在原位置排队。"""
+        排队中的任务只更新设置，仍在原位置排队。translator 不为空时替换自动翻译使用的翻译服务。"""
         task = self._tasks[task_id]
         if task.status in ACTIVE:
             raise TaskBusyError("任务正在处理，请先取消再重新转写")
@@ -229,6 +240,8 @@ class TaskManager:
         with self._lock:
             if options is not None:
                 task.options = options.model_copy()
+            if translator is not None:
+                task.translator = translator.model_copy(deep=True)
             task.status = "queued"
             task.progress = 0
             task.speed = None
@@ -440,6 +453,44 @@ class TaskManager:
                 finally:
                     self._cancel.pop(nxt.id, None)
                     self._save()
+                await self._auto_translate(nxt)
+
+    async def _auto_translate(self, task: Task) -> None:
+        """转写完成后按 options.translate_to 自动翻译（事件循环中调用，翻译与下一个任务的转写并行）。
+
+        原文已是目标语言、没有内容、Whisper 直接输出了英文（task="translate" 且模型支持）时不翻译；
+        无法创建翻译器（如未下载翻译模型、缺少 API Key）时记为翻译失败，界面显示原因，可手动重新翻译。
+        """
+        target = task.options.translate_to
+        # 模型不支持直接翻译时 task="translate" 按普通转写处理（见 _process），这时仍要翻译
+        direct_english = task.options.task == "translate" and self._engines.can_translate(task.resolved_model_id or "")
+        if (
+            target is None
+            or direct_english
+            or task.status != "done"
+            or task.id not in self._tasks  # 转写期间被删除
+            or not task.segments
+            or target == task.detected_language
+        ):
+            return
+        error = "未指定翻译服务"
+        if self.translator_factory is not None and task.translator is not None:
+            try:
+                translator = self.translator_factory(task.translator)
+            except TranslationError as exc:
+                error = str(exc)
+            else:
+                try:
+                    self.start_translation(task.id, target, translator)
+                    return
+                except TaskBusyError as exc:  # 已在翻译（例如用户刚手动开始）：不重复翻译
+                    await translator.aclose()
+                    log.info("任务 %s 跳过自动翻译：%s", task.id, exc)
+                    return
+        with self._lock:
+            task.translation = TaskTranslation(status="failed", target=target, error=error)
+        self._emit(task)
+        await asyncio.to_thread(self._save)
 
     def _process(self, task: Task, cancel: threading.Event) -> None:
         """在工作线程中执行一个任务。"""

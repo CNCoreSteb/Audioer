@@ -4,6 +4,8 @@
  * Client -> server
  *   1. JSON  {type:'start', config: LiveConfig}
  *   2. binary frames: PCM16 little-endian, mono, 16 kHz (≈100 ms each)
+ *      JSON  {type:'update-translation', translation, translator}   (any time after 'ready': 会话进行中切换翻译开关、
+ *            目标语言或翻译服务，只影响之后定稿的句子；开启内置翻译时后端立即加载翻译模型)
  *   3. JSON  {type:'stop'}             (server flushes, sends remaining finals, then 'ended')
  *
  * Server -> client: LiveEvent JSON messages.
@@ -35,6 +37,9 @@ export interface LiveConfig {
   /** Non-secret translator settings; API keys reach the backend separately via the main process */
   translator?: TranslatorConfig
 }
+
+/** 会话的翻译设置：开始时随 LiveConfig 发送，会话进行中变化时经 update-translation 消息更新 */
+export type LiveTranslationSettings = Pick<LiveConfig, 'translation' | 'translator'>
 
 /** 术语：原文中出现 source 时固定译为 target（只发送原文中出现的术语；DeepL 不支持） */
 export interface GlossaryEntry {

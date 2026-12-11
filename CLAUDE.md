@@ -132,14 +132,14 @@ uv run python scripts/e2e_real.py <语音目录> [--translator-url ...]   # 真�
 ## 架构要点
 
 - **前后端契约在 `app/src/shared/`**：`types.ts`（Task / Segment / ModelInfo）与 `realtime.ts`（实时协议）。后端 Pydantic 模型必须与之一一对应，改契约时两端同时改
-- **实时协议**：WebSocket `/v1/realtime`。客户端先发 `{type:'start', config}`，再发 PCM16 / 16kHz / 单声道二进制帧（约 100ms 一帧），最后发 `{type:'stop'}`；服务端回 `partial`（可变假设，覆盖上一条）/ `final`（定稿）/ `translation`（按 id 关联）/ `stats` / `error` / `ended`
+- **实时协议**：WebSocket `/v1/realtime`。客户端先发 `{type:'start', config}`，再发 PCM16 / 16kHz / 单声道二进制帧（约 100ms 一帧），最后发 `{type:'stop'}`；会话进行中翻译开关 / 目标语言 / 翻译服务变化时发 `{type:'update-translation', translation, translator}`（前端 `store/live.ts` 的 `watchTranslation` 监听设置变化，只影响之后定稿的句子，开启内置翻译时后端立即加载模型）；翻译配置有误不阻止转写，错误在 `ready` 之后发送（之前的 `error` 会被前端当作启动失败）；服务端回 `partial`（可变假设，覆盖上一条）/ `final`（定稿）/ `translation`（按 id 关联）/ `stats` / `error` / `ended`
 - **后端结构**：见 `backend/README.md`。实时会话 `live.py`（VAD 断句 + 中间结果 + 定稿 + 异步翻译）；GPU 推理经 `EngineManager` 的优先级锁串行化，实时请求优先，文件任务按 ≤28 s 的块逐块让行
 - **仅限本机访问**：后端暂无鉴权，监听地址强制为回环地址（非回环的 AUDIOER_HOST 拒绝启动），`net.LocalOnlyMiddleware` 再按连接来源拒绝非本机请求；修改网络相关代码时不得放开这两层限制
 - **后端托管**：`src/main/backend.ts`（`BackendManager`）用 `uv run --project backend --extra qwen audioer-backend` 启动，经环境变量传入数据目录、端口与实例标识；端口上已有他人启动的后端则复用（external），是本应用遗留的（health.instance 相同）则先结束；退出时 `taskkill /T /F` 结束进程树。主进程配置（数据目录、端口、实例标识）存于 userData/audioer-config.json（`src/main/config.ts`）
 - **启动页**：桌面版（非演示模式）启动时显示 `features/launch/LaunchScreen.tsx`，直到首次连上后端（`useBackend.launched`）；启动失败可重试、查看日志或先进入应用。之后后端重启 / 出错只在标题栏提示，不再回到启动页
 - **音视频格式兼容**：解码在后端 `media/`（`MediaHandler` + 注册表，默认 PyAV 兜底），新格式实现 handler 并 `register_handler` 即可；前端 `app/src/shared/media.ts` 是格式注册表（主进程文件对话框 / `media://` 白名单与 MIME、渲染进程拖放与选择、编辑器能否播放都以它为准），连上后端时经 `/v1/media/formats` 合并后端声明的格式。不能在应用内播放的格式（`playable: false`）不加载播放器与波形、不探测时长，但可正常转写
 - **取消任务**：前端统一用 `task-actions.ts` 的 `cancelTask`（立即本地置 `cancelRequested` 显示“正在取消…”，结束时 toast 提示结果）；后端处理中的任务置 `cancelRequested` 并立即推送，在解码中、模型加载后、等待 GPU、推理块之间检查取消（最多跑完当前块）
-- **任务操作**：每个任务可单独取消 / 重试 / 改设置重新转写 / 翻译（及取消）/ 重命名 / 删除，菜单项在 `features/queue/TaskMenu.tsx`（侧边栏与编辑器标题栏共用），对话框统一由 `TaskDialogs.tsx` 按 `useUi.taskDialog` 渲染。从下拉菜单打开对话框必须用 `task-actions.ts` 的 `openDialogFromMenu` + `handleMenuCloseAutoFocus`（等菜单退出动画结束再打开，否则焦点被抢）。翻译进行中字幕只读（`isEditable`）；重新转写 / 开始翻译时丢弃该任务的撤销记录；会让后端推送整个任务的操作前先 `flushSave`
+- **任务操作**：每个任务可单独取消 / 重试 / 改设置重新转写 / 翻译（及取消）/ 重命名 / 删除，菜单项在 `features/queue/TaskMenu.tsx`（侧边栏与编辑器标题栏共用），对话框统一由 `TaskDialogs.tsx` 按 `useUi.taskDialog` 渲染。从下拉菜单打开对话框必须用 `task-actions.ts` 的 `openDialogFromMenu` + `handleMenuCloseAutoFocus`（等菜单退出动画结束再打开，否则焦点被抢）。转写后自动翻译：`TranscriptionOptions.translateTo` + 加入队列 / 重新转写请求带上当前翻译服务（`lib/translator.ts` 的 `autoTranslator`，后端存为 `task.translator`），转写完成后由后端 `TaskManager._auto_translate` 开始翻译（原文已是目标语言、Whisper 已直接输出英文时跳过，无法创建翻译器时记为翻译失败）；翻译进行中字幕只读（`isEditable`）；重新转写 / 开始翻译时丢弃该任务的撤销记录；会让后端推送整个任务的操作前先 `flushSave`
 - **API 抽象**：`app/src/renderer/src/lib/api/types.ts` 的 `AudioerApi`。`lib/api/index.ts` 导出的 `api` 是可切换实现的代理：桌面版先用 `OfflineApi`，`store/backend.ts` 收到主进程“后端就绪”后切换为 `HttpApi`（`http.ts`），并通过 `apiVersion` 触发重新订阅与刷新；演示模式与无后端的浏览器调试用 `MockApi`；UI 层不感知差异
 - **Electron 进程划分**：
   - `src/main/`：窗口、IPC、`media://` 协议（支持 HTTP Range，只放行媒体扩展名）、悬浮窗（`overlay.ts`）、系统声音捕获 / 录音落盘 / API Key（`system-services.ts`）

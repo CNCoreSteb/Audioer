@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { canPlayInApp } from '@shared/media'
 import { api } from '@/lib/api'
 import { fileToPicked, mediaUrl, pickMediaFiles, probeDuration, type PickedFile } from '@/lib/platform'
+import { autoTranslator } from '@/lib/translator'
 import { useSettings } from '@/store/settings'
 import { useTasks } from '@/store/tasks'
 import { useUi, type PendingFile } from '@/store/ui'
@@ -37,7 +38,8 @@ export function useAddFiles(): {
       if (skipNewTaskDialog) {
         const created = await api.createTasks(
           withMeta.map((f) => ({ filePath: f.path, fileName: f.name, kind: f.kind, duration: f.duration })),
-          defaults
+          defaults,
+          autoTranslator(defaults)
         )
         if (created[0]) useTasks.getState().select(created[0].id)
       } else {

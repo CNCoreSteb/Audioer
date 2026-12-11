@@ -1,6 +1,6 @@
 import type { ApiEvent, LlmServerConfig, LlmState, ModelInfo, Segment, Task, TranscriptionOptions } from '@shared/types'
 import type { MediaKind } from '@shared/media'
-import type { LiveConfig, LiveEvent, LiveSegment, TargetLanguage, TranslatorConfig } from '@shared/realtime'
+import type { LiveConfig, LiveEvent, LiveSegment, LiveTranslationSettings, TargetLanguage, TranslatorConfig } from '@shared/realtime'
 
 export interface ManualEntry {
   id: string
@@ -29,6 +29,8 @@ export interface NewTaskInput {
 /** A running real-time session. Audio goes in as PCM16 mono 16 kHz chunks; events come back via the callback. */
 export interface LiveSession {
   sendAudio(pcm: Int16Array): void
+  /** 会话进行中更新翻译设置（开关、目标语言、翻译服务），只影响之后定稿的句子 */
+  updateTranslation(settings: LiveTranslationSettings): void
   /** Flushes pending audio; resolves after the backend has sent its last final segment. */
   stop(): Promise<void>
 }
@@ -62,10 +64,14 @@ export interface AudioerApi {
   deleteModel(id: string): Promise<void>
 
   listTasks(): Promise<Task[]>
-  createTasks(inputs: NewTaskInput[], options: TranscriptionOptions): Promise<Task[]>
+  /** translator：当前设置中的翻译服务，转写完成后自动翻译（options.translateTo）时使用（见 autoTranslator） */
+  createTasks(inputs: NewTaskInput[], options: TranscriptionOptions, translator?: TranslatorConfig): Promise<Task[]>
   cancelTask(id: string): Promise<void>
-  /** 重新转写（丢弃现有结果与译文）；传入 options 时先更新该任务自己的设置，排队中的任务只更新设置 */
-  retryTask(id: string, options?: TranscriptionOptions): Promise<void>
+  /**
+   * 重新转写（丢弃现有结果与译文）；传入 options 时先更新该任务自己的设置，排队中的任务只更新设置。
+   * 传入 translator 时替换自动翻译使用的翻译服务
+   */
+  retryTask(id: string, options?: TranscriptionOptions, translator?: TranslatorConfig): Promise<void>
   /** 修改任务显示名称（不改动原始文件） */
   renameTask(id: string, fileName: string): Promise<void>
   removeTask(id: string): Promise<void>

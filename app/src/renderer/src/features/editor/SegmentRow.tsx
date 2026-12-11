@@ -82,6 +82,11 @@ export const SegmentRow = memo(function SegmentRow(props: Props) {
             className={cn('text-[15px] leading-relaxed break-words whitespace-pre-wrap', editable && 'cursor-text')}
             onClick={() => editable && !editing && actions.onStartEdit(s, 'text')}
           >
+            {editable && (
+              // 悬停工具条（绝对定位在右上角）的占位：长句第一行在它左侧换行，不会被盖住。
+              // 始终占位而不是悬停时才占，避免鼠标移入时文字重排跳动；宽度对应 3 个 / 最后一行 2 个按钮
+              <span aria-hidden className={cn('float-right h-6', isLast ? 'w-[58px]' : 'w-[84px]')} />
+            )}
             {matches.length > 0 ? (
               <HighlightedText text={s.text} matches={matches} current={currentMatch} />
             ) : active && s.words?.length ? (

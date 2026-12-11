@@ -21,7 +21,7 @@ A desktop speech-to-text app that runs entirely on your PC: live captions, live 
 
 - **Live transcription** — capture whatever your PC is playing (lectures, meetings, videos, streams) or your microphone, with captions as people speak; record at the same time and save the session as a task to edit later
 - **Live translation** — translate each sentence into Chinese / English / Japanese; an always-on-top caption overlay with adjustable font size, opacity and line count, click-through when locked
-- **File transcription** — drop in audio or video files to queue them; cancel, retry or re-run with different settings at any time; word-level timestamps
+- **File transcription** — drop in audio or video files to queue them; cancel, retry or re-run with different settings at any time; word-level timestamps; optionally translate into Chinese / English / Japanese automatically once transcription finishes
 - **Subtitle editor** — edit source text and translation side by side with the player and waveform: split, merge, retime, find & replace, undo / redo
 - **Export** — SRT, bilingual SRT, WebVTT, plain text (optionally timed), JSON with word timestamps
 - **Fully local** — recognition and the built-in translator run on your machine; audio never leaves it, and the backend only accepts local connections
@@ -61,7 +61,7 @@ Get the latest version from [Releases](https://github.com/CNCoreSteb/Audioer/rel
 1. Launch Audioer. On first launch the Lite version shows a setup wizard that tests the download sources and recommends the faster one — click Install and wait
 2. Open **Models** and download a speech recognition model (suggested: Qwen3-ASR for Chinese, kotoba-whisper for Japanese, Whisper turbo for English)
 3. **Live**: pick a source (system audio / microphone / both) and press Start; turn on live translation and the caption overlay if you need them
-4. **Files**: drop audio or video files on the Transcribe page, then edit the subtitles and export
+4. **Files**: drop audio or video files on the Transcribe page, then edit the subtitles and export; to get a translation, pick a language under “Then translate to” (or use Translate… in the task menu later)
 5. **Translation**: download Index-Translate under Models → Translation (the inference program is installed automatically), or connect another service in Settings → Translation
 
 ## Models
@@ -118,7 +118,7 @@ With mirrors, each kind of download can use its own mirror, and a speed test can
 Switch to China mirrors in Settings → Downloads if you are in mainland China, run the speed test and pick the fastest mirror.
 
 **Out of GPU memory, or recognition is slow?**
-Use a smaller model (Qwen3-ASR 0.6B, Whisper turbo); the Models page lists the VRAM each model needs. Without an NVIDIA GPU, models run on the CPU.
+Use a smaller model (Qwen3-ASR 0.6B, Whisper turbo); the Models page lists the VRAM each model needs. Without an NVIDIA GPU, models run on the CPU. If there isn't enough free GPU memory when the translation model loads, the part that doesn't fit runs on the CPU (you'll see “Low GPU memory: translation will be slower”); close programs using GPU memory, then stop and reload the translation model on the Models page, or switch to Index-Translate 2B.
 
 **Where are models and recordings stored?**
 In the data folder — `data\` inside the install folder for the installer, `data\` next to the app for the portable versions. You can change it in Settings → Backend. After uninstalling, delete the remaining `data\` in the install folder if you no longer need it.

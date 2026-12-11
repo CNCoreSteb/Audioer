@@ -3,6 +3,7 @@ import { FolderOpen, Languages, Pencil, RotateCcw, SlidersHorizontal, Trash2, XC
 import type { Task } from '@shared/types'
 import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { api } from '@/lib/api'
+import { autoTranslator } from '@/lib/translator'
 import { canShowInFolder, showItemInFolder } from '@/lib/platform'
 import { hasTranslations, isActive, isTranslating } from '@/store/tasks'
 import { cancelTask, openDialogFromMenu as open, requestDeleteTask } from './task-actions'
@@ -27,7 +28,7 @@ export function TaskMenuItems({ task }: { task: Task }): React.JSX.Element {
         </DropdownMenuItem>
       )}
       {(task.status === 'failed' || task.status === 'cancelled') && (
-        <DropdownMenuItem onSelect={() => void api.retryTask(task.id)}>
+        <DropdownMenuItem onSelect={() => void api.retryTask(task.id, undefined, autoTranslator(task.options))}>
           <RotateCcw /> {t('queue.retry')}
         </DropdownMenuItem>
       )}

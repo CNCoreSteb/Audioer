@@ -20,10 +20,13 @@ class LlmService:
         runtime: LlamaRuntime | None = None,  # 测试注入
         server_command: Callable[[], list[str]] | None = None,  # 测试注入
         startup_timeout: float | None = None,
+        free_vram_mb: Callable[[], int | None] | None = None,  # 测试注入：空闲显存（测试不依赖真实显卡）
     ) -> None:
         self._publish = publish
         self.runtime = runtime or LlamaRuntime(data_dir / "runtimes", self.notify)
-        kw = {} if startup_timeout is None else {"startup_timeout": startup_timeout}
+        kw: dict = {} if startup_timeout is None else {"startup_timeout": startup_timeout}
+        if free_vram_mb is not None:
+            kw["free_vram_mb"] = free_vram_mb
         self.server = LlamaServer(self.runtime, resolve_model, data_dir, self.notify, command=server_command, **kw)
 
     def state(self) -> LlmState:

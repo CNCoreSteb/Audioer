@@ -4,6 +4,7 @@
     FAKE_LLAMA_FAIL=1       打印错误后以退出码 3 退出（模拟模型加载失败）
     FAKE_LLAMA_LOAD_SECONDS 启动后这么多秒内 /health 返回 503（模拟加载中）
     FAKE_LLAMA_RECORD       把每次请求体与命令行参数追加写入该文件（JSON Lines），供测试断言
+    FAKE_LLAMA_NOISE=1      启动时打印几行“unused tensor”警告（真实程序加载带多 token 预测层的模型时会这样）
 """
 
 from __future__ import annotations
@@ -23,11 +24,22 @@ def main() -> None:
     parser.add_argument("--port", type=int)
     parser.add_argument("--api-key", default="")
     parser.add_argument("--alias", default="model")
-    args, _unknown = parser.parse_known_args()
+    # 真实 llama-server 把选项后的下一个参数原样当作取值；argparse 却会把以 "-" 开头的取值当成选项而报错，
+    # 随机生成的 Key（token_urlsafe 的字符集含 "-"）偶尔就以 "-" 开头，这里先合并成 "--api-key=<值>"
+    argv = sys.argv[1:]
+    if "--api-key" in argv[:-1]:
+        i = argv.index("--api-key")
+        argv[i : i + 2] = [f"--api-key={argv[i + 1]}"]
+    args, _unknown = parser.parse_known_args(argv)
 
     if os.environ.get("FAKE_LLAMA_FAIL"):
         print("error: failed to load model '%s'" % args.m, flush=True)
         sys.exit(3)
+
+    if os.environ.get("FAKE_LLAMA_NOISE"):
+        print("I cmn init: llama threadpool init, n_threads = 16", flush=True)
+        for i in range(8):
+            print(f"W model has unused tensor blk.32.nextn.t{i}.weight (size = 16384 bytes) -- ignoring", flush=True)
 
     record = os.environ.get("FAKE_LLAMA_RECORD")
     ready_at = time.monotonic() + float(os.environ.get("FAKE_LLAMA_LOAD_SECONDS", "0"))

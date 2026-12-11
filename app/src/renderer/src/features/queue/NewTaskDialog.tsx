@@ -14,6 +14,7 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { api } from '@/lib/api'
 import { formatDuration } from '@/lib/format'
+import { autoTranslator } from '@/lib/translator'
 import { useSettings } from '@/store/settings'
 import { useTasks } from '@/store/tasks'
 import { useUi } from '@/store/ui'
@@ -43,7 +44,8 @@ export function NewTaskDialog(): React.JSX.Element {
     if (remember) useSettings.getState().set({ skipNewTaskDialog: true })
     const created = await api.createTasks(
       files.map((f) => ({ filePath: f.path, fileName: f.name, kind: f.kind, duration: f.duration })),
-      options
+      options,
+      autoTranslator(options)
     )
     if (created[0]) useTasks.getState().select(created[0].id)
   }

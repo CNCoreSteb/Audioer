@@ -7,6 +7,9 @@
   - 用户开启“允许其他程序使用”后改为固定端口 + 持久保存的 Key，界面显示地址与 Key 供复制；
     此时后端启动时会自动加载上次使用的模型。仍只限本机访问，不对局域网开放。
 - 进程加入“关闭即结束”的作业对象（process.py），后端崩溃时不会残留占用显存。
+- 显存：放到 GPU 的层数交给 llama.cpp 按空闲显存决定（-ngl auto + 默认开启的 --fit）。写死全部放进显存时，
+  一旦显存被其他程序占用，Windows 显卡驱动会把放不下的部分挪到共享的系统内存，预热慢到启动超时；
+  自动决定后放不下的层留在 CPU 上运行（变慢但可用）。启动前检查空闲显存，不足时经 low_vram 提示界面。
 - 进程输出（含加载失败的原因）写入 <数据目录>/logs/llama-server.log，启动失败时取末尾几行作为错误信息。
 - 配置（空闲时间、开放设置、Key、上次使用的模型）保存在 <数据目录>/llm.json。
 """
@@ -28,7 +31,7 @@ from typing import IO, Callable
 
 import httpx
 
-from ..schemas import LlmServerConfig, LlmServerInfo
+from ..schemas import LlmServerConfig, LlmServerInfo, LowVram
 from .process import KillOnCloseJob
 from .runtime import LlamaRuntime, cuda_library_dirs
 
@@ -40,10 +43,29 @@ STARTUP_TIMEOUT = 180.0  # 首次从机械硬盘加载大模型可能较慢
 HEALTH_POLL = 0.25
 WATCH_INTERVAL = 1.0
 LOG_TAIL_LINES = 6
+# 除权重外运行时还要的显存：KV 缓存、循环状态、计算缓冲与 CUDA 上下文
+# （Index-Translate 9B 在上面的上下文与槽位设置下实测约 450 MB，取整）
+RUNTIME_OVERHEAD_MB = 512
+# llama.cpp --fit 默认在每张显卡上留出的余量（llama-server --help 的 --fit-target）：空闲显存少于
+# 模型所需 + 余量时，它会把部分层留在 CPU 上
+FIT_MARGIN_MB = 1024
 
 
 class LlmServerError(RuntimeError):
     pass
+
+
+def cuda_free_mb() -> int | None:
+    """第一张显卡当前的空闲显存（MB）；没有可用的 CUDA 时为 None。"""
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return None
+        free, _total = torch.cuda.mem_get_info()
+        return int(free // 2**20)
+    except Exception:  # noqa: BLE001 - 查询失败只是不做检查
+        return None
 
 
 @dataclass(frozen=True)
@@ -79,6 +101,7 @@ class LlamaServer:
         *,
         command: Callable[[], list[str]] | None = None,  # 测试注入：替代 llama-server.exe 的命令
         startup_timeout: float = STARTUP_TIMEOUT,
+        free_vram_mb: Callable[[], int | None] = cuda_free_mb,  # 测试注入：空闲显存
     ) -> None:
         self._runtime = runtime
         self._resolve = resolve_model
@@ -87,6 +110,9 @@ class LlamaServer:
         self._on_change = on_change
         self._command = command
         self._startup_timeout = startup_timeout
+        self._free_vram_mb = free_vram_mb
+        self._low_vram: LowVram | None = None  # 本次启动时空闲显存不足
+        self._free_at_start: int | None = None  # 本次启动时的空闲显存（MB），启动超时的提示用
 
         self._config = LlmServerConfig()
         self._api_key = ""  # 开放模式下持久保存的 Key
@@ -163,6 +189,7 @@ class LlamaServer:
             config=self._config,
             base_url=f"http://127.0.0.1:{self._config.port}/v1" if exposed else None,
             api_key=self._api_key if exposed else None,
+            low_vram=self._low_vram if self._status in ("starting", "running") else None,
         )
 
     def check(self, model_id: str) -> ServedModel:
@@ -196,6 +223,7 @@ class LlamaServer:
         await self._stop_process()
         self._model_id = model_id
         self._status, self._error = "starting", None
+        self._check_vram(model)
         self._on_change()
 
         if self._config.expose:
@@ -208,7 +236,8 @@ class LlamaServer:
             "--port", str(port),
             "--api-key", key,
             "--alias", model.id,
-            "-ngl", "99",
+            # 放到 GPU 的层数由 llama.cpp 按空闲显存决定（见模块说明）；不要写死成全部，否则显存不足时启动超时
+            "-ngl", "auto",
             "-c", str(CTX_SIZE),
             "--parallel", str(PARALLEL),
             "--no-webui",
@@ -259,6 +288,29 @@ class LlamaServer:
         log.info("llama-server 已就绪：%s", model.id)
         self._on_change()
 
+    def _check_vram(self, model: ServedModel) -> None:
+        """启动前检查空闲显存：不够把模型全部放进显存时记录 low_vram（llama.cpp 会把部分层留在 CPU 上，翻译变慢）。"""
+        self._low_vram = None
+        self._free_at_start = self._free_vram_mb()
+        try:
+            size_mb = model.path.stat().st_size // 2**20
+        except OSError:
+            return  # 文件问题由 llama-server 自己报告
+        if self._free_at_start is None:
+            return  # 没有 CUDA：本来就在 CPU 上运行
+        need = size_mb + RUNTIME_OVERHEAD_MB + FIT_MARGIN_MB
+        if self._free_at_start < need:
+            self._low_vram = LowVram(need_mb=need, free_mb=self._free_at_start)
+            log.warning("空闲显存不足：%s 约需 %d MB，当前 %d MB，部分层将在 CPU 上运行", model.id, need, self._free_at_start)
+
+    def _timeout_message(self) -> str:
+        """启动超时的说明：最常见的原因是显存被其他程序占用。"""
+        free = f"，启动时空闲显存 {self._free_at_start / 1024:.1f} GB" if self._free_at_start is not None else ""
+        return (
+            f"llama-server 在 {self._startup_timeout:.0f} 秒内未就绪（可能是显存不足{free}："
+            f"请关闭占用显存的程序后重试，或改用更小的翻译模型）{self._log_tail()}"
+        )
+
     async def _wait_healthy(self, port: int) -> None:
         """等待 /health 返回 200（加载中为 503）；进程提前退出或超时则报错。"""
         deadline = time.monotonic() + self._startup_timeout
@@ -276,7 +328,7 @@ class LlamaServer:
                 except httpx.HTTPError:
                     pass
                 if time.monotonic() > deadline:
-                    raise LlmServerError(f"llama-server 在 {self._startup_timeout:.0f} 秒内未就绪{self._log_tail()}")
+                    raise LlmServerError(self._timeout_message())
                 await asyncio.sleep(HEALTH_POLL)
 
     async def _watch(self, proc: subprocess.Popen) -> None:
@@ -298,7 +350,8 @@ class LlamaServer:
             lines = self._log_file.read_text(encoding="utf-8", errors="replace").strip().splitlines()
         except OSError:
             return ""
-        tail = [ln for ln in lines if ln.strip()][-LOG_TAIL_LINES:]
+        # 模型里 llama.cpp 用不到的张量（如多 token 预测层）每个都会打印一行警告，不是失败原因，略去
+        tail = [ln for ln in lines if ln.strip() and "unused tensor" not in ln][-LOG_TAIL_LINES:]
         return ("：\n" + "\n".join(tail)) if tail else ""
 
     def _close_log(self) -> None:

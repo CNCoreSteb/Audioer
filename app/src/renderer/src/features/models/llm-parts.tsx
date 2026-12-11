@@ -8,7 +8,7 @@ import { api } from '@/lib/api'
 import { formatSize } from '@/lib/format'
 import { resolveBuiltinModel } from '@/lib/models'
 import { cn } from '@/lib/utils'
-import { useLlm } from '@/store/llm'
+import { lowVramText, useLlm } from '@/store/llm'
 import { useModels } from '@/store/models'
 import { useSettings } from '@/store/settings'
 
@@ -132,6 +132,12 @@ export function ServerStatus({ state }: { state: LlmState | null }): React.JSX.E
       <div className="min-w-0 flex-1">
         <span className="text-muted-foreground">{t('llm.server')} · </span>
         <span className={cn('break-all whitespace-pre-line', s.status === 'error' && 'text-destructive')}>{label}</span>
+        {s.lowVram && (s.status === 'running' || s.status === 'starting') && (
+          // 启动时空闲显存不足：部分层在 CPU 上运行
+          <p className="mt-0.5 text-amber-600 dark:text-amber-500" data-testid="llm-low-vram">
+            {lowVramText(s.lowVram)}
+          </p>
+        )}
       </div>
       {s.status === 'running' || s.status === 'starting' ? (
         <Button variant="ghost" size="sm" className="-my-1 h-6 gap-1 text-xs" onClick={() => void runAction(() => api.stopLlmServer())}>

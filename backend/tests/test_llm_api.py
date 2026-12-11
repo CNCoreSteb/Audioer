@@ -27,7 +27,7 @@ def api(tmp_path, monkeypatch):
         Settings(),
         engine_loader=lambda model_id: FakeEngine(language="zh"),
         vad_factory=EnergyVad,
-        llm_kwargs={"server_command": lambda: [sys.executable, str(FAKE)], "startup_timeout": 60},
+        llm_kwargs={"server_command": lambda: [sys.executable, str(FAKE)], "startup_timeout": 60, "free_vram_mb": lambda: None},
     )
     with TestClient(create_app(state, extra_allowed_clients=frozenset({"testclient"}))) as client:
         yield client, state
