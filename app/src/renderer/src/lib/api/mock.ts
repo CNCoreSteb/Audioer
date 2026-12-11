@@ -1,7 +1,7 @@
 import type { ApiEvent, LanguageCode, LlmServerConfig, LlmState, ModelInfo, Segment, Task, TranscriptionOptions, Word } from '@shared/types'
-import { MODEL_CATALOG, recommendedModel } from '../models'
+import { MODEL_CATALOG, recommendedModel, supportsTranslate } from '../models'
 import { uid } from '../format'
-import type { LiveConfig, LiveEvent } from '@shared/realtime'
+import type { LiveConfig, LiveEvent, TranslatorConfig } from '@shared/realtime'
 import type { AudioerApi, ImportLiveInput, LiveSession, ManualEntry, NewTaskInput, TranslateTaskInput } from './types'
 import { MockLiveSession } from './mock-live'
 
@@ -307,7 +307,7 @@ export class MockApi implements AudioerApi {
     return [...this.tasks.values()].map(clone)
   }
 
-  async createTasks(inputs: NewTaskInput[], options: TranscriptionOptions): Promise<Task[]> {
+  async createTasks(inputs: NewTaskInput[], options: TranscriptionOptions, translator?: TranslatorConfig): Promise<Task[]> {
     const created = inputs.map<Task>((input) => ({
       id: uid('t'),
       filePath: input.filePath,
@@ -316,6 +316,7 @@ export class MockApi implements AudioerApi {
       status: 'queued',
       progress: 0,
       options: clone(options),
+      translator: translator && clone(translator),
       segments: [],
       createdAt: Date.now()
     }))
@@ -388,6 +389,7 @@ export class MockApi implements AudioerApi {
           Object.assign(task, { status: 'done', progress: 1, segments: all, finishedAt: Date.now() })
         }
         this.emitTask(task)
+        this.autoTranslate(task)
         this.pump()
         return
       }
@@ -417,12 +419,13 @@ export class MockApi implements AudioerApi {
     this.pump()
   }
 
-  async retryTask(id: string, options?: TranscriptionOptions): Promise<void> {
+  async retryTask(id: string, options?: TranscriptionOptions, translator?: TranslatorConfig): Promise<void> {
     const task = this.tasks.get(id)
     if (!task) return
     if (['preparing', 'transcribing', 'aligning'].includes(task.status)) throw new Error('任务正在处理，请先取消再重新转写')
     this.stopTranslation(id)
     if (options) task.options = clone(options)
+    if (translator) task.translator = clone(translator)
     Object.assign(task, {
       status: 'queued',
       progress: 0,
@@ -473,6 +476,15 @@ export class MockApi implements AudioerApi {
       this.emitTask(task)
     }, 250)
     this.translationTimers.set(id, timer)
+  }
+
+  /** 与后端一致：转写完成后按 options.translateTo 自动翻译（原文已是目标语言、Whisper 已直接输出英文时跳过） */
+  private autoTranslate(task: Task): void {
+    const target = task.options.translateTo
+    const model = this.models.find((m) => m.id === task.resolvedModelId)
+    const directEnglish = task.options.task === 'translate' && supportsTranslate(model)
+    if (task.status !== 'done' || !target || directEnglish || target === task.detectedLanguage || !task.segments.length) return
+    void this.translateTask(task.id, { target, translator: task.translator ?? { engine: 'builtin' } })
   }
 
   async cancelTranslation(id: string): Promise<void> {

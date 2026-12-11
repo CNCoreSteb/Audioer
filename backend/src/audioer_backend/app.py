@@ -120,7 +120,7 @@ def build_state(
         from .vad import StreamingVad
 
         vad_factory = StreamingVad
-    return AppState(
+    state = AppState(
         settings=settings,
         hub=hub,
         store=store,
@@ -130,6 +130,9 @@ def build_state(
         vad_factory=vad_factory,
         translator_factory=functools.partial(create_translator, llm=llm),
     )
+    # 转写完成后自动翻译：经 state 取工厂与密钥（测试会替换 state.translator_factory，密钥随时由主进程更新）
+    tasks.translator_factory = lambda cfg: state.translator_factory(cfg, state.secrets, timeout=TRANSLATE_TIMEOUT)
+    return state
 
 
 def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozenset()) -> FastAPI:
@@ -351,7 +354,7 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
 
     @app.post("/v1/tasks", status_code=201)
     def create_tasks(body: CreateTasksRequest) -> list[dict]:
-        return [t.dump() for t in state.tasks.create(body.inputs, body.options)]
+        return [t.dump() for t in state.tasks.create(body.inputs, body.options, body.translator)]
 
     @app.post("/v1/tasks/import", status_code=201)
     def import_live(body: ImportLiveInput) -> dict:
@@ -367,7 +370,7 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
         """重新转写；请求体可带新的转写设置（只作用于该任务）。"""
         _task_or_404(task_id)
         try:
-            state.tasks.retry(task_id, body.options if body else None)
+            state.tasks.retry(task_id, body.options if body else None, body.translator if body else None)
         except TaskBusyError as exc:
             raise HTTPException(409, str(exc))
 

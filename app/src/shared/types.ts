@@ -4,6 +4,7 @@
  */
 
 import type { MediaKind } from './media'
+import type { TranslatorConfig } from './realtime'
 
 export type LanguageCode = 'auto' | 'zh' | 'en' | 'ja'
 export type EngineId = 'faster-whisper' | 'qwen3-asr' | 'hf-transformers' | 'llama.cpp'
@@ -128,6 +129,11 @@ export interface TranscriptionOptions {
   vad: boolean
   /** Hotwords / glossary / context prompt */
   prompt: string
+  /**
+   * 转写完成后用设置中的翻译服务把字幕翻译为该语言（不设置则不翻译）。原文已是该语言时跳过；
+   * Whisper 直接输出了英文（task = 'translate' 且模型支持）时忽略
+   */
+  translateTo?: Exclude<LanguageCode, 'auto'>
 }
 
 export interface MediaInfo {
@@ -167,6 +173,8 @@ export interface Task {
   finishedAt?: number
   /** 未翻译过时为空（实时会话导入的任务译文直接带在片段里，这里也为空） */
   translation?: TaskTranslation
+  /** 自动翻译（options.translateTo）使用的翻译服务：加入队列 / 重新转写时传入的设置（不含 API Key） */
+  translator?: TranslatorConfig
 }
 
 export type ApiEvent =

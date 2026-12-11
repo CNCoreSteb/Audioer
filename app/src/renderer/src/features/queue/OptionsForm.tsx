@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronRight, Sparkles } from 'lucide-react'
+import type { TargetLanguage } from '@shared/realtime'
 import type { LanguageCode, TranscriptionOptions } from '@shared/types'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -10,8 +11,12 @@ import { formatSize } from '@/lib/format'
 import { recommendedModel, supportsTranslate } from '@/lib/models'
 import { cn } from '@/lib/utils'
 import { useAsrModels } from '@/store/models'
+import { useTranslationServiceLabel } from './use-translation-service'
 
 const LANGS: LanguageCode[] = ['auto', 'zh', 'en', 'ja']
+const TARGETS: TargetLanguage[] = ['zh', 'en', 'ja']
+/** “转写后翻译”选择框中“不翻译”的取值（选项的值不能为空字符串） */
+const NO_TRANSLATION = 'none'
 
 interface Props {
   value: TranscriptionOptions
@@ -28,6 +33,9 @@ export function OptionsForm({ value, onChange, advancedOpen = false }: Props): R
   const auto = recommendedModel(value.language, models)
   const effective = value.modelId === 'auto' ? auto : models.find((m) => m.id === value.modelId)
   const canTranslate = supportsTranslate(effective)
+  // Whisper 直接输出英文：结果已是译文，不再用翻译服务翻译（后端同样跳过）
+  const directEnglish = canTranslate && value.task === 'translate'
+  const service = useTranslationServiceLabel()
   // Language-specific models (kotoba) only make sense for their language
   const usable = models.filter((m) => value.language === 'auto' || m.languages.includes(value.language))
 
@@ -102,6 +110,33 @@ export function OptionsForm({ value, onChange, advancedOpen = false }: Props): R
             ))}
           </SelectContent>
         </Select>
+      </div>
+
+      <div className="grid gap-1.5">
+        <Label>{t('newTask.translateTo')}</Label>
+        <Select
+          value={directEnglish ? NO_TRANSLATION : (value.translateTo ?? NO_TRANSLATION)}
+          disabled={directEnglish}
+          onValueChange={(v) => onChange({ translateTo: v === NO_TRANSLATION ? undefined : (v as TargetLanguage) })}
+        >
+          <SelectTrigger className="w-full" aria-label={t('newTask.translateTo')}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={NO_TRANSLATION}>{t('newTask.translateNone')}</SelectItem>
+            {TARGETS.map((l) => (
+              // 指定了原文语言时不能翻译成同一种语言（自动检测时由后端按识别结果跳过）
+              <SelectItem key={l} value={l} disabled={l === value.language}>
+                {t(`lang.${l}`)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {directEnglish ? (
+          <p className="text-muted-foreground text-xs">{t('newTask.translateDirect')}</p>
+        ) : (
+          value.translateTo && <p className="text-muted-foreground text-xs">{t('newTask.translateVia', { service })}</p>
+        )}
       </div>
 
       <div>

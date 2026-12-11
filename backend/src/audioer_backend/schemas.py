@@ -118,6 +118,9 @@ class TranscriptionOptions(CamelModel):
     word_timestamps: bool = True
     vad: bool = True
     prompt: str = ""
+    # 转写完成后用翻译服务把字幕翻译为该语言（None 不翻译）。原文已是该语言时跳过；
+    # task="translate"（Whisper 直接输出英文）时忽略
+    translate_to: TargetLanguage | None = None
 
 
 class MediaInfo(CamelModel):
@@ -153,6 +156,9 @@ class Task(CamelModel):
     finished_at: int | None = None
     # 未翻译过时为空；实时会话导入的任务译文直接带在片段里，这里也为空
     translation: TaskTranslation | None = None
+    # 自动翻译（options.translate_to）使用的翻译服务：加入队列 / 重新转写时由前端传入当时设置中的
+    # 翻译服务（不含 API Key，Key 由主进程单独同步给后端）
+    translator: TranslatorConfig | None = None
 
 
 class NewTaskInput(CamelModel):
@@ -165,12 +171,16 @@ class NewTaskInput(CamelModel):
 class CreateTasksRequest(CamelModel):
     inputs: list[NewTaskInput]
     options: TranscriptionOptions
+    # 当前设置中的翻译服务，供转写完成后自动翻译（options.translate_to）使用
+    translator: TranslatorConfig | None = None
 
 
 class RetryTaskRequest(CamelModel):
     """重新转写。带 options 时先更新该任务自己的转写设置（排队中的任务只更新设置）。"""
 
     options: TranscriptionOptions | None = None
+    # 当前设置中的翻译服务（自动翻译用），带上时替换任务原来记下的
+    translator: TranslatorConfig | None = None
 
 
 class UpdateTaskRequest(CamelModel):

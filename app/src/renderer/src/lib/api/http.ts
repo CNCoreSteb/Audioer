@@ -1,5 +1,5 @@
 import type { ApiEvent, LlmServerConfig, LlmState, ModelInfo, Segment, Task, TranscriptionOptions } from '@shared/types'
-import type { LiveConfig, LiveEvent, LiveTranslationSettings } from '@shared/realtime'
+import type { LiveConfig, LiveEvent, LiveTranslationSettings, TranslatorConfig } from '@shared/realtime'
 import type { MediaKind } from '@shared/media'
 import { resolveSources } from '@shared/download'
 import { useSettings } from '@/store/settings'
@@ -143,16 +143,16 @@ export class HttpApi implements AudioerApi {
     return this.request('GET', '/v1/tasks')
   }
 
-  createTasks(inputs: NewTaskInput[], options: TranscriptionOptions): Promise<Task[]> {
-    return this.request('POST', '/v1/tasks', { inputs, options })
+  createTasks(inputs: NewTaskInput[], options: TranscriptionOptions, translator?: TranslatorConfig): Promise<Task[]> {
+    return this.request('POST', '/v1/tasks', { inputs, options, translator })
   }
 
   async cancelTask(id: string): Promise<void> {
     await this.request('POST', `/v1/tasks/${id}/cancel`)
   }
 
-  async retryTask(id: string, options?: TranscriptionOptions): Promise<void> {
-    await this.request('POST', `/v1/tasks/${id}/retry`, options ? { options } : undefined)
+  async retryTask(id: string, options?: TranscriptionOptions, translator?: TranslatorConfig): Promise<void> {
+    await this.request('POST', `/v1/tasks/${id}/retry`, options || translator ? { options, translator } : undefined)
   }
 
   async renameTask(id: string, fileName: string): Promise<void> {

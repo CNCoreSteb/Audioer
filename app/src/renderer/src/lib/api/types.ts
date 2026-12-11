@@ -64,10 +64,14 @@ export interface AudioerApi {
   deleteModel(id: string): Promise<void>
 
   listTasks(): Promise<Task[]>
-  createTasks(inputs: NewTaskInput[], options: TranscriptionOptions): Promise<Task[]>
+  /** translator：当前设置中的翻译服务，转写完成后自动翻译（options.translateTo）时使用（见 autoTranslator） */
+  createTasks(inputs: NewTaskInput[], options: TranscriptionOptions, translator?: TranslatorConfig): Promise<Task[]>
   cancelTask(id: string): Promise<void>
-  /** 重新转写（丢弃现有结果与译文）；传入 options 时先更新该任务自己的设置，排队中的任务只更新设置 */
-  retryTask(id: string, options?: TranscriptionOptions): Promise<void>
+  /**
+   * 重新转写（丢弃现有结果与译文）；传入 options 时先更新该任务自己的设置，排队中的任务只更新设置。
+   * 传入 translator 时替换自动翻译使用的翻译服务
+   */
+  retryTask(id: string, options?: TranscriptionOptions, translator?: TranslatorConfig): Promise<void>
   /** 修改任务显示名称（不改动原始文件） */
   renameTask(id: string, fileName: string): Promise<void>
   removeTask(id: string): Promise<void>

@@ -8,6 +8,7 @@ import time
 import pytest
 
 from audioer_backend import tasks as tasks_mod
+from audioer_backend.models.store import COMPLETE_MARKER
 from audioer_backend.schemas import Task, TranscriptionOptions
 from audioer_backend.tasks import TaskManager
 from audioer_backend.translate import TranslationError
@@ -261,3 +262,97 @@ def test_interrupted_translation_is_marked_cancelled_on_load(tmp_path):
     loaded = tm.get("t1")
     assert loaded.translation.status == "cancelled"
     assert loaded.segments[0].translation == "嗨"
+
+
+# ---------------------------------------------------------------- 转写后自动翻译
+
+
+def queue_task(client, media, options, translator=TRANSLATOR):
+    body = {"inputs": [{"filePath": str(media), "fileName": media.name, "kind": "audio"}], "options": options}
+    if translator is not None:
+        body["translator"] = translator
+    return client.post("/v1/tasks", json=body).json()[0]
+
+
+def test_auto_translate_after_transcription_uses_translator_from_request(env):
+    client, state, _engine, media = env
+    translator = FakeTranslator()
+    configs = []
+
+    def factory(cfg, secrets, timeout=None):
+        configs.append(cfg)
+        return translator
+
+    state.translator_factory = factory
+    task = queue_task(client, media, {"language": "zh", "translateTo": "ja"})
+    assert task["options"]["translateTo"] == "ja"
+    assert task["translator"]["baseUrl"] == TRANSLATOR["baseUrl"]  # 记下加入队列时的翻译服务
+    done = wait_translation(client, task["id"], "done")
+    assert done["translation"]["target"] == "ja"
+    assert [s["translation"] for s in done["segments"]] == ["[ja]第1句。", "[ja]第2句。"]
+    assert configs[0].base_url == TRANSLATOR["baseUrl"]
+    assert translator.closed
+
+
+def test_auto_translate_skips_same_language_and_no_target(env):
+    client, state, _engine, media = env
+    translator = FakeTranslator()
+    use_translator(state, translator)
+    same = queue_task(client, media, {"language": "zh", "translateTo": "zh"})  # 识别结果已是中文
+    plain = queue_task(client, media, {"language": "zh"})
+    for t in (same, plain):
+        assert "translation" not in wait_for(client, t["id"], "done")
+    time.sleep(0.1)
+    assert translator.calls == []
+
+
+def test_auto_translate_skipped_only_when_whisper_output_english(env):
+    client, state, engine, media = env
+    translator = FakeTranslator()
+    use_translator(state, translator)
+    # 不支持直接翻译的模型（turbo）：task="translate" 按普通转写处理，仍自动翻译
+    opts = {"language": "zh", "task": "translate"}
+    fallback = queue_task(client, media, opts | {"modelId": "whisper-large-v3-turbo", "translateTo": "en"})
+    assert wait_translation(client, fallback["id"], "done")["translation"]["target"] == "en"
+    # 支持直接翻译的模型已输出英文：不再翻译
+    d = state.store.dir_for("whisper-large-v3")
+    d.mkdir(parents=True)
+    (d / COMPLETE_MARKER).write_text("ok")
+    direct = queue_task(client, media, opts | {"modelId": "whisper-large-v3", "translateTo": "ja"})
+    assert "translation" not in wait_for(client, direct["id"], "done")
+    assert engine.calls[-1]["task"] == "translate"
+
+
+def test_auto_translate_reports_translator_error(env):
+    client, state, _engine, media = env
+
+    def factory(cfg, secrets, timeout=None):
+        raise TranslationError("尚未下载翻译模型")
+
+    state.translator_factory = factory
+    task = queue_task(client, media, {"language": "zh", "translateTo": "en"})
+    failed = wait_translation(client, task["id"], "failed")
+    assert failed["translation"]["error"] == "尚未下载翻译模型"
+    assert failed["status"] == "done"  # 转写结果不受影响
+    # 没有传翻译服务（旧客户端）
+    missing = queue_task(client, media, {"language": "zh", "translateTo": "en"}, translator=None)
+    assert wait_translation(client, missing["id"], "failed")["translation"]["error"] == "未指定翻译服务"
+
+
+def test_retry_updates_translator_for_auto_translate(env):
+    client, state, _engine, media = env
+    configs = []
+
+    def factory(cfg, secrets, timeout=None):
+        configs.append(cfg)
+        return FakeTranslator()
+
+    state.translator_factory = factory
+    task = queue_task(client, media, {"language": "zh", "translateTo": "en"})
+    wait_translation(client, task["id"], "done")
+    other = TRANSLATOR | {"model": "other"}
+    assert client.post(f"/v1/tasks/{task['id']}/retry", json={"translator": other}).status_code == 204
+    wait_for(client, task["id"], "done")
+    again = wait_translation(client, task["id"], "done")
+    assert again["translator"]["model"] == "other"
+    assert configs[-1].model == "other"

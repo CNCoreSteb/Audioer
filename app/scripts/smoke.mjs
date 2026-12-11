@@ -170,6 +170,20 @@ await win.waitForTimeout(300)
 check((await item('采访（英文）').innerText()).includes('日本語'), 'retranscribed with the new language')
 check(!(await win.getByText('译文：').isVisible()), 'old translation discarded')
 
+// 转写后自动翻译：选了目标语言的任务转写完成后即用设置中的翻译服务翻译（演示模式由 MockApi 模拟）
+await win.getByRole('button', { name: '更多操作' }).click()
+await win.getByRole('menuitem', { name: '重新转写…' }).click()
+const translateAfter = optionsDialog.getByRole('combobox', { name: '转写后翻译' })
+check(await appears(translateAfter), 'options offer translating after transcription')
+await translateAfter.click()
+check(await win.getByRole('option', { name: '日本語' }).isDisabled(), 'cannot translate into the source language')
+await win.getByRole('option', { name: '中文' }).click()
+check(await appears(optionsDialog.getByText(/转写完成后自动翻译 · 翻译服务：/)), 'translate-after names the translation service')
+await shot('13b-translate-after')
+await optionsDialog.getByRole('button', { name: '开始转写' }).click()
+await win.waitForFunction(() => document.body.innerText.includes('译文：中文'), null, { timeout: 60000 })
+check((await win.locator('p.text-primary\\/90').count()) >= 3, 'translated automatically after transcription')
+
 // 侧边栏拖动调整宽度（保存到设置），双击恢复默认
 const handle = win.getByRole('separator', { name: /拖动调整宽度/ })
 const hb = await handle.boundingBox()
