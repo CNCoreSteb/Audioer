@@ -115,6 +115,20 @@ async def test_expose_uses_fixed_port_and_persisted_key(tmp_path, monkeypatch):
         await again.shutdown()
 
 
+async def test_api_key_starting_with_dash_is_passed_as_value(tmp_path, monkeypatch):
+    """随机生成的 Key 可能以 "-" 开头：仍作为 --api-key 的取值传给 llama-server，服务正常启动"""
+    from audioer_backend.llm import server as server_mod
+
+    monkeypatch.setattr(server_mod.secrets, "token_urlsafe", lambda n=None: "-leading-dash-key")
+    server, _ = make_server(tmp_path, monkeypatch)
+    try:
+        await server.update_config(idle_seconds=0, expose=True, port=server_mod._free_port())
+        ep = await server.ensure("a")
+        assert server.info().status == "running" and ep.api_key == "-leading-dash-key"
+    finally:
+        await server.shutdown()
+
+
 async def test_startup_failure_reports_log_tail(tmp_path, monkeypatch):
     server, _ = make_server(tmp_path, monkeypatch, FAKE_LLAMA_FAIL="1")
     with pytest.raises(LlmServerError, match="failed to load model"):

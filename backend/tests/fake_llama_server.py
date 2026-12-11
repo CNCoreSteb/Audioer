@@ -24,7 +24,13 @@ def main() -> None:
     parser.add_argument("--port", type=int)
     parser.add_argument("--api-key", default="")
     parser.add_argument("--alias", default="model")
-    args, _unknown = parser.parse_known_args()
+    # 真实 llama-server 把选项后的下一个参数原样当作取值；argparse 却会把以 "-" 开头的取值当成选项而报错，
+    # 随机生成的 Key（token_urlsafe 的字符集含 "-"）偶尔就以 "-" 开头，这里先合并成 "--api-key=<值>"
+    argv = sys.argv[1:]
+    if "--api-key" in argv[:-1]:
+        i = argv.index("--api-key")
+        argv[i : i + 2] = [f"--api-key={argv[i + 1]}"]
+    args, _unknown = parser.parse_known_args(argv)
 
     if os.environ.get("FAKE_LLAMA_FAIL"):
         print("error: failed to load model '%s'" % args.m, flush=True)
