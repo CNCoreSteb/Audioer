@@ -125,7 +125,8 @@ function MainApp(): React.JSX.Element {
       <NewTaskDialog />
       <TaskDialogs />
       <ErrorDetailsDialog />
-      <Toaster position="bottom-right" />
+      {/* 转写页底部是播放控制栏：提示框上移到它上方，不遮住右下角的缩放与跟随按钮 */}
+      <Toaster position="bottom-right" offset={view === 'transcribe' && !needsSetup ? { bottom: 64 } : undefined} />
     </TooltipProvider>
   )
 }

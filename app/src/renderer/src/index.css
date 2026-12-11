@@ -159,11 +159,16 @@ html.overlay body {
 .waveform ::part(region-content) {
   font-size: 11px;
   line-height: 1.2;
-  padding: 2px 4px;
+  /* 标签带半透明底色：文字直接画在波形条上时难以辨认 */
+  margin: 0 0 0 2px;
+  padding: 1px 4px;
+  border-radius: 0 0 3px 3px;
+  background: color-mix(in oklch, var(--sidebar) 82%, transparent);
+  width: fit-content;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 100%;
+  max-width: calc(100% - 4px);
   color: var(--muted-foreground);
   pointer-events: none;
 }

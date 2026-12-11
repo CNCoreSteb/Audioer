@@ -165,7 +165,11 @@ export function TaskSidebar(): React.JSX.Element {
         </Button>
       </div>
 
-      <ScrollArea className="min-h-0 flex-1">
+      {/*
+        Radix ScrollArea 给内容容器加了 display: table（行内样式），宽度随内容增长：长文件名会把列表撑得比侧边栏宽，
+        截断失效，点击任务时视口还会横向滚动，整列任务向左错位。改为 block，宽度固定为侧边栏宽度
+      */}
+      <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!">
         <div className="flex flex-col gap-0.5 px-2 pb-2">
           {order.map((id) => (
             <TaskItem key={id} task={tasks[id]} selected={id === selectedId} />
