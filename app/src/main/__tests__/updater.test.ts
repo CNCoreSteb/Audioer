@@ -4,7 +4,24 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installerAssetName, type UpdateSnapshot } from '../../shared/update'
-import { consumePendingNotice, installerCommand, Updater, type FetchLike, type UpdaterOptions } from '../updater'
+import { CLEANUP_RETRY_INTERVAL, consumePendingNotice, installerCommand, Updater, type FetchLike, type UpdaterOptions } from '../updater'
+
+// 模拟删除失败：安装程序以 --force-run 重新打开应用时自己还没退出，下载目录里的安装程序仍被占用。
+// 只对 locked.path 生效，按 locked.failures 次数抛出 EBUSY，其余调用照常执行
+const locked = vi.hoisted(() => ({ path: '', failures: 0 }))
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>()
+  return {
+    ...fs,
+    rmSync: (...args: Parameters<typeof fs.rmSync>): void => {
+      if (locked.failures > 0 && String(args[0]) === locked.path) {
+        locked.failures--
+        throw Object.assign(new Error(`EBUSY: resource busy or locked, rm '${locked.path}'`), { code: 'EBUSY' })
+      }
+      fs.rmSync(...args)
+    }
+  }
+})
 
 const FEED = 'https://api.example/releases/latest'
 const DL = 'https://github.com/CNCoreSteb/Audioer/releases/download/v1.0.2'
@@ -227,6 +244,27 @@ describe('Updater.install', () => {
     expect(next.snapshot().notice).toEqual({ kind: 'updated', version: '1.0.2' })
     expect(existsSync(opts.downloadDir)).toBe(false)
     expect(existsSync(opts.pendingFile)).toBe(false)
+  })
+
+  it('still starts when the installer is locked after the update, and removes it later', async () => {
+    const { updater, opts } = await downloaded()
+    await updater.install()
+    vi.useFakeTimers()
+    try {
+      locked.path = opts.downloadDir
+      locked.failures = 2
+      // 构造时不能抛出（实机升级中曾因此不再创建窗口），记录照常读取
+      const { updater: next } = makeUpdater(fakeFetch({}), { current: '1.0.2' })
+      expect(next.snapshot().notice).toEqual({ kind: 'updated', version: '1.0.2' })
+      expect(existsSync(opts.downloadDir)).toBe(true)
+      vi.advanceTimersByTime(CLEANUP_RETRY_INTERVAL)
+      expect(existsSync(opts.downloadDir)).toBe(true)
+      vi.advanceTimersByTime(CLEANUP_RETRY_INTERVAL)
+      expect(existsSync(opts.downloadDir)).toBe(false)
+    } finally {
+      locked.failures = 0
+      vi.useRealTimers()
+    }
   })
 
   it('restores the backend and waits again when the installer does not start', async () => {

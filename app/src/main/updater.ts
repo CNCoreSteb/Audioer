@@ -62,6 +62,9 @@ const PROGRESS_INTERVAL = 250
 /** 自动检查：启动后稍等（不与后端启动抢网络），之后每 6 小时一次 */
 export const AUTO_CHECK_DELAY = 8_000
 export const AUTO_CHECK_INTERVAL = 6 * 3600_000
+/** 更新成功后删除下载目录失败（安装程序还没退出，文件被占用）时的重试间隔与次数：共约 1 分钟 */
+export const CLEANUP_RETRY_INTERVAL = 5_000
+const CLEANUP_RETRIES = 12
 
 const userAgent = (version: string): string => `Audioer/${version}`
 
@@ -81,7 +84,20 @@ export class Updater {
     this.now = opts.now ?? Date.now
     this.notice = consumePendingNotice(opts.pendingFile, opts.current)
     // 更新成功后不再需要下载的安装程序；其余情况保留（下次下载同一版本时校验通过即可直接使用）
-    if (this.notice?.kind === 'updated') rmSync(opts.downloadDir, { recursive: true, force: true })
+    if (this.notice?.kind === 'updated') this.removeDownloads(CLEANUP_RETRIES)
+  }
+
+  /**
+   * 删除下载目录。安装程序以 --force-run 重新打开应用时自己往往还没退出，安装程序文件仍被占用（EBUSY / EPERM）：
+   * 这里绝不能抛出（构造时抛出会中断主进程的启动流程，应用不再创建窗口），改为稍后重试；
+   * 始终删不掉时留在原处，下次下载时一并清理。
+   */
+  private removeDownloads(retries: number): void {
+    try {
+      rmSync(this.opts.downloadDir, { recursive: true, force: true })
+    } catch {
+      if (retries > 0) setTimeout(() => this.removeDownloads(retries - 1), CLEANUP_RETRY_INTERVAL).unref()
+    }
   }
 
   snapshot(): UpdateSnapshot {

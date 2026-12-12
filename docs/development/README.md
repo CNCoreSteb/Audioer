@@ -152,9 +152,13 @@ pnpm dist:full --mirror=china      # 预装时使用国内镜像；auto（默认
 - **下载**：安装版（含完整版）都用 `Audioer-<版本>-win-x64-lite-setup.exe` 升级，按同一 Release 的 `SHA256SUMS.txt` 校验；两者都经“设置 → 下载”的 GitHub 下载源（代理只用于 github.com 地址）。
   **改动 `release.yml` 的产物文件名时同步修改 `installerAssetName`**。安装程序下载到 userData 的 `updates\`：数据目录对所有用户开放写权限，放在那里会给其他本机用户在管理员确认前替换安装程序的机会；也不能用 `%TEMP%`（在 `%LOCALAPPDATA%` 下）
 - **安装**：再次校验 → 结束后端（附带的 Python 与 llama-server 会占用程序文件）→ 用 PowerShell `Start-Process -Verb RunAs` 以 `--updated /S --force-run` 运行安装程序（弹出管理员确认；拒绝时恢复后端）→ 退出应用；
-  安装程序装完重新打开应用。启动安装程序前在 userData 写入 `update-pending.json`，重新打开后据此提示“已更新”或“更新没有完成”（静默安装失败时没有其他界面）
+  安装程序装完重新打开应用。确认安装程序启动后、退出前在 userData 写入 `update-pending.json`，重新打开后据此提示“已更新”或“更新没有完成”（静默安装失败时没有其他界面）。
+  提示已更新后删除 `updates\`：安装程序以 `--force-run` 重新打开应用时自己往往还没退出，文件仍被占用，删除失败时每 5 秒重试，约 1 分钟后放弃（下次下载时清理）；
+  这一步在主进程启动流程中，**不得抛出**（曾因此导致更新后重新打开的应用没有窗口）
 - **测试**：`AUDIOER_UPDATE_FEED` 指定检查接口，`AUDIOER_UPDATE_MODE=installer|portable`（仅开发环境）模拟安装版 / 便携版，见 `scripts/smoke-update.mjs`；
-  `scripts/test-profile.mjs` 生成的测试配置默认关闭自动检查，其他测试不会访问 GitHub。安装程序的实际运行没有自动化测试（会写系统注册表与 Program Files），`installer.nsh` 的保留逻辑可用独立 NSIS 程序在临时目录验证
+  `scripts/test-profile.mjs` 生成的测试配置默认关闭自动检查，其他测试不会访问 GitHub。安装程序的实际运行没有自动化测试（会写系统注册表与 Program Files），`installer.nsh` 的保留逻辑可用独立 NSIS 程序在临时目录验证。
+  实机升级测试（手动，本机不能装有其他 Audioer 安装版）：打包当前版本与临时改高版本号的精简安装程序 → 先把 `%APPDATA%\Audioer` 改名备份（安装版与便携版 / 开发版共用它，重新打开的应用无法指定临时配置目录）→ 静默安装旧版本，在安装目录的 `runtime\`、`data\` 放标记文件 →
+  本地 HTTP 服务模拟 `releases/latest` 提供新版本安装程序与 `SHA256SUMS.txt`，以 `AUDIOER_UPDATE_FEED` 启动已安装的应用走自动更新 → 确认新版本重新打开且有窗口、提示已更新、`updates\` 已删除、两个标记仍在 → 卸载（`"Uninstall Audioer.exe" /S _?=<安装目录>`）、删除安装目录、还原 `%APPDATA%\Audioer`
 
 ## 应用图标
 
