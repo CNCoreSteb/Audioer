@@ -1,14 +1,17 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, protocol, shell } from 'electron'
-import { join } from 'node:path'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, net, protocol, shell } from 'electron'
+import { dirname, join } from 'node:path'
 import { existsSync, mkdirSync, statSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { mediaExtensions } from '../shared/media'
 import { handleMediaRequest, MEDIA_SCHEME } from './media-protocol'
 import { BackendManager } from './backend'
-import { installMainErrorHandlers, watchWindow } from './errors'
+import { installMainErrorHandlers, sendErrorToRenderer, watchWindow } from './errors'
+import { makeReport } from '../shared/errors'
 import { describeRuntimeSources, measureMirrors, RuntimeInstaller } from './runtime'
 import { probeSource } from './source-probe'
-import { DEFAULT_MIRRORS, probeTarget, resolveSources, type DownloadSources, type SourceCategory } from '../shared/download'
+import { DEFAULT_MIRRORS, normalizeProxyPrefix, probeTarget, resolveSources, type DownloadSources, type SourceCategory } from '../shared/download'
+import { RELEASES_PAGE, UPDATE_FEED, type UpdateMode } from '../shared/update'
+import { launchInstallerElevated, Updater } from './updater'
 import { dataDir, defaultDataDir, getConfig, saveConfig } from './config'
 import { closeOverlay, registerOverlayIpc } from './overlay'
 import { registerRecordingIpc, registerSecretsIpc, registerSystemAudioCapture } from './system-services'
@@ -160,7 +163,7 @@ function registerBackendIpc(): void {
   ipcMain.handle('backend:get-logs', () => backend.getLogs())
   ipcMain.handle('backend:restart', () => backend.restart())
   // 下载源由渲染进程的全局设置传入，主进程只按登记的镜像解析（见 shared/download.ts）
-  ipcMain.handle('backend:install-runtime', (_e, sources: DownloadSources) => backend.installRuntime(sources))
+  ipcMain.handle('backend:install-runtime', (_e, sources: DownloadSources, full?: boolean) => backend.installRuntime(sources, full === true))
   ipcMain.handle('backend:cancel-install', () => backend.cancelInstall())
   ipcMain.handle('backend:measure-mirrors', (_e, sources: DownloadSources) => measureMirrors(sources))
   // 设置页逐个镜像测速；id 为 'direct'（官方源）或镜像 id，自定义 GitHub 代理无效时直接返回不可用
@@ -176,6 +179,61 @@ function registerBackendIpc(): void {
     if (backend.getState().managed) await backend.restart()
     return backend.getState()
   })
+}
+
+/**
+ * 当前程序的更新方式：打包版 exe 旁有卸载程序（Uninstall Audioer.exe）即安装版，否则为便携版；未打包为开发环境。
+ * AUDIOER_UPDATE_MODE（仅开发环境）可指定 installer / portable，供端到端测试走对应的界面与下载流程。
+ */
+function updateMode(): UpdateMode {
+  if (!app.isPackaged) {
+    const forced = process.env['AUDIOER_UPDATE_MODE']
+    return forced === 'installer' || forced === 'portable' ? forced : 'dev'
+  }
+  return existsSync(join(dirname(process.execPath), 'Uninstall Audioer.exe')) ? 'installer' : 'portable'
+}
+
+/** 应用更新（检查 / 下载 / 安装，见 updater.ts）；状态变化推送给主窗口 */
+function registerUpdateIpc(): void {
+  const userData = app.getPath('userData')
+  const updater = new Updater({
+    current: app.getVersion(),
+    mode: updateMode(),
+    // AUDIOER_UPDATE_FEED：检查新版本的接口地址（端到端测试指向本地模拟服务）
+    feedUrl: process.env['AUDIOER_UPDATE_FEED'] || UPDATE_FEED,
+    // Chromium 网络栈：与浏览器一致地使用系统代理与证书；不读写 HTTP 缓存，每次都取最新信息
+    fetch: (url, init) => net.fetch(url, { ...init, cache: 'no-store' }),
+    downloadDir: join(userData, 'updates'),
+    pendingFile: join(userData, 'update-pending.json'),
+    autoCheck: getConfig().autoCheckUpdates !== false,
+    saveAutoCheck: (enabled) => saveConfig({ autoCheckUpdates: enabled }),
+    launchInstaller: launchInstallerElevated,
+    // 安装程序会替换程序文件：先结束后端（附带的 Python 与 llama-server 会占用文件）
+    beforeInstall: async () => {
+      closeOverlay()
+      await backend.stop()
+    },
+    afterInstallCancelled: async () => {
+      if (!demoMode) await backend.start()
+    },
+    quit: () => app.quit()
+  })
+  updater.onChange((snapshot) => mainWindow?.webContents.send('update:state', snapshot))
+  ipcMain.handle('update:get', () => updater.snapshot())
+  ipcMain.handle('update:check', () => updater.check({ manual: true }))
+  ipcMain.handle('update:set-auto-check', (_e, enabled: unknown) => updater.setAutoCheck(enabled === true))
+  // 渲染进程传入按下载源设置解析出的 GitHub 代理前缀（null 为直连），这里再校验一次
+  ipcMain.handle('update:download', (_e, proxy: unknown) =>
+    updater.download(typeof proxy === 'string' ? normalizeProxyPrefix(proxy) : null)
+  )
+  ipcMain.handle('update:cancel-download', () => updater.cancelDownload())
+  ipcMain.handle('update:install', () => updater.install())
+  ipcMain.handle('update:ack-notice', () => updater.ackNotice())
+  // 只打开本项目的 Release 页面
+  ipcMain.handle('update:open-page', (_e, url: unknown) =>
+    shell.openExternal(typeof url === 'string' && url.startsWith(`${RELEASES_PAGE}/`) ? url : RELEASES_PAGE)
+  )
+  updater.startAutoCheck()
 }
 
 /**
@@ -208,21 +266,43 @@ if (installArg) {
       app.exit(1)
     }
   })
-} else app.whenReady().then(() => {
-  protocol.handle(MEDIA_SCHEME, handleMediaRequest)
-  registerIpc()
-  registerOverlayIpc(() => mainWindow)
-  registerRecordingIpc()
-  registerSecretsIpc()
-  registerSystemAudioCapture()
-  registerBackendIpc()
-  createWindow()
-  if (!demoMode) void backend.start()
+} else {
+  app
+    .whenReady()
+    .then(() => {
+      // 启动步骤逐个兜底：任何一步抛出都不能阻止创建主窗口，否则应用只剩进程、没有窗口，用户以为没有打开
+      // （更新后重新打开时曾因此出错）。错误先缓存，主窗口加载完成后弹出提示（见 errors.ts）
+      const step = (name: string, fn: () => void): void => {
+        try {
+          fn()
+        } catch (err) {
+          sendErrorToRenderer(makeReport('main', err, `启动步骤 ${name} 失败，相关功能可能不可用`))
+        }
+      }
+      step('registerMediaProtocol', () => protocol.handle(MEDIA_SCHEME, handleMediaRequest))
+      step('registerIpc', registerIpc)
+      step('registerOverlayIpc', () => registerOverlayIpc(() => mainWindow))
+      step('registerRecordingIpc', registerRecordingIpc)
+      step('registerSecretsIpc', registerSecretsIpc)
+      step('registerSystemAudioCapture', registerSystemAudioCapture)
+      step('registerBackendIpc', registerBackendIpc)
+      step('registerUpdateIpc', registerUpdateIpc)
+      createWindow()
+      if (!demoMode) void backend.start()
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
-  })
-})
+      app.on('activate', () => {
+        if (BrowserWindow.getAllWindows().length === 0) createWindow()
+      })
+    })
+    .catch((err: unknown) => {
+      const report = makeReport('main', err)
+      if (mainWindow) return sendErrorToRenderer(report)
+      // 连主窗口都没能创建：没有界面可以提示，用原生对话框说明后退出，不留下没有窗口的进程
+      console.error(report.detail)
+      dialog.showErrorBox('Audioer', `启动失败：\n\n${report.detail}`)
+      app.exit(1)
+    })
+}
 
 // 退出时结束托管的后端（含其下载子进程）
 app.on('before-quit', () => backend.stopSync())

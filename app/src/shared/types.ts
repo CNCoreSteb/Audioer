@@ -67,6 +67,8 @@ export interface LlmRuntimeInfo {
   unavailableReason?: string
   /** 随应用预装（exe 旁的 llama.cpp/），不可卸载 */
   bundled?: boolean
+  /** 当前版本未安装、但装过旧版本（应用升级改了推理程序版本）：前端据此自动安装新版本 */
+  previousVersion?: string
 }
 
 export interface LlmServerConfig {

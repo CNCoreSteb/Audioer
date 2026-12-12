@@ -31,13 +31,14 @@ nsis:
   oneClick: false
   # 全机安装（默认 C:\Program Files\Audioer，安装 / 卸载需管理员权限），不往 %LOCALAPPDATA% 写任何东西：
   # 数据默认在安装目录下的 data\（src/main/config.ts）；electron-builder 会把安装程序复制到
-  # %LOCALAPPDATA%\audioer-updater 供自动更新使用，本项目不用自动更新，已由 patches/app-builder-lib@*.patch 去掉
+  # %LOCALAPPDATA%\audioer-updater 供 electron-updater 使用，本项目的应用内更新（src/main/updater.ts）不用它，
+  # 已由 patches/app-builder-lib@*.patch 去掉
   perMachine: true
   allowToChangeInstallationDirectory: true
   deleteAppDataOnUninstall: false
-  # 安装时给 data\ 与 runtime\ 开放普通用户的写权限；卸载 / 升级时保留 data\
+  # 安装时给 data\ 与 runtime\ 开放普通用户的写权限；卸载 / 升级时保留 data\，升级时另外保留 runtime\
   include: resources/installer.nsh
-  # 不使用自动更新，关闭差分包：差分包为便于增量更新改用 1 MB 字典的非固实压缩，
+  # 关闭差分包（应用内更新下载完整的精简安装程序，不做增量更新）：差分包为便于增量更新改用 1 MB 字典的非固实压缩，
   # 完整安装版会因此从约 1.6 GB 涨到约 2.0 GB，逼近 NSIS 与 GitHub Release 的 2 GB 上限
   differentialPackage: false
   # 精简安装版；完整安装版由 scripts/package.mjs 以 --prepackaged 另行生成（覆盖 artifactName）

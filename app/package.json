@@ -1,7 +1,7 @@
 {
   "name": "audioer",
   "productName": "Audioer",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Speech-to-text desktop app (Whisper / Qwen3-ASR / kotoba-whisper)",
   "private": true,
   "license": "GPL-3.0-only",

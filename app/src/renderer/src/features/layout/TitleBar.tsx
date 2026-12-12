@@ -4,7 +4,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { api } from '@/lib/api'
 import { isElectron, platform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
-import { useBackend } from '@/store/backend'
+import { backendStatusText, useBackend } from '@/store/backend'
 import { useLive } from '@/store/live'
 import { useUi, type View } from '@/store/ui'
 // 与应用图标同一份源文件（体积小，构建时内联为 data URL）
@@ -101,7 +101,7 @@ function BackendBadge(): React.JSX.Element | null {
           )}
         >
           {failed ? <AlertCircle className="size-3" /> : <Loader2 className="size-3 animate-spin" />}
-          {t(`backend.status.${state.status}`)}
+          {backendStatusText(state)}
         </button>
       </TooltipTrigger>
       <TooltipContent className="max-w-80 break-all">{state.error ?? t('backend.startingHint')}</TooltipContent>

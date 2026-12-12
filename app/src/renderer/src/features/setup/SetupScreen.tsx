@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertCircle, Check, Gauge, Globe, Loader2, MapPin, PackageOpen, ScrollText } from 'lucide-react'
+import { AlertCircle, Check, Gauge, Globe, Loader2, MapPin, PackageOpen, RefreshCw, ScrollText } from 'lucide-react'
 import type { BackendState } from '@shared/backend'
 import { MIRROR_CHOICES, type DownloadMode, type SourceSpeed } from '@shared/download'
 import { Button } from '@/components/ui/button'
@@ -17,6 +17,9 @@ const EXPECTED_MB = { 1: 4300, 2: 1000 } as const
  * 打包版首次运行：安装 Python 运行环境（PyTorch 等，约 3 GB 下载 / 5 GB 磁盘）。
  * 选择下载源后开始（与“设置 → 下载”的全局下载源是同一个设置，在这里的选择会保存下来）；
  * 完成后主进程自动启动后端，本界面随之消失。
+ *
+ * 应用升级改了依赖时（install.update）：不需要用户操作，按全局下载源自动增量更新原有的运行环境，
+ * 只显示进度；更新失败时才显示下载源选择，可重试更新或整体重新安装。
  */
 export function SetupScreen({ state }: { state: BackendState }): React.JSX.Element {
   const { t } = useTranslation()
@@ -26,6 +29,15 @@ export function SetupScreen({ state }: { state: BackendState }): React.JSX.Eleme
   const [mode, setMode] = useState<DownloadMode>(download.mode)
   const installing = state.status === 'installing'
   const install = state.install
+  const update = install?.update === true
+  // 增量更新：进入 setup 状态后立即自动开始（每次进入只自动开始一次；失败后由用户重试）
+  const autoStarted = useRef(false)
+  useEffect(() => {
+    if (state.status !== 'setup' || !update || install?.error || autoStarted.current) return
+    autoStarted.current = true
+    void window.audioer?.backend.installRuntime(useSettings.getState().download)
+  }, [state.status, update, install?.error])
+  const showProgress = installing || (update && !install?.error)
 
   const [speeds, setSpeeds] = useState<Partial<Record<DownloadMode, SourceSpeed>> | null>(null)
   const [recommended, setRecommended] = useState<DownloadMode | null>(null)
@@ -46,7 +58,8 @@ export function SetupScreen({ state }: { state: BackendState }): React.JSX.Eleme
     }
   }
   useEffect(() => {
-    if (!installing) void measure()
+    // 增量更新自动开始，不需要先测速（失败后可手动“重新测速”）
+    if (!installing && !update) void measure()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -66,10 +79,11 @@ export function SetupScreen({ state }: { state: BackendState }): React.JSX.Eleme
     setSpeeds((prev) => (prev ? { ...prev, mirror: undefined } : prev))
     if (recommended === 'mirror') setRecommended(null)
   }
-  const start = (): void => {
+  /** full：增量更新失败后整体重新安装 */
+  const start = (full = false): void => {
     // 保存为全局下载源：之后的模型、推理程序下载也按此进行
     setDownload({ mode })
-    void window.audioer?.backend.installRuntime({ ...useSettings.getState().download, mode })
+    void window.audioer?.backend.installRuntime({ ...useSettings.getState().download, mode }, full)
   }
 
   return (
@@ -78,15 +92,15 @@ export function SetupScreen({ state }: { state: BackendState }): React.JSX.Eleme
         <div className="bg-primary/10 text-primary mb-4 grid size-12 place-items-center rounded-2xl">
           <PackageOpen className="size-6" />
         </div>
-        <h1 className="text-2xl font-semibold tracking-tight">{t('setup.title')}</h1>
-        <p className="text-muted-foreground mt-2 text-sm">{t('setup.desc')}</p>
+        <h1 className="text-2xl font-semibold tracking-tight">{t(update ? 'setup.updateTitle' : 'setup.title')}</h1>
+        <p className="text-muted-foreground mt-2 text-sm">{t(update ? 'setup.updateDesc' : 'setup.desc')}</p>
         {install?.target && (
           <p className="text-muted-foreground mt-1 truncate font-mono text-xs" title={install.target}>
             {t('setup.target', { path: install.target })}
           </p>
         )}
 
-        {!installing ? (
+        {!showProgress ? (
           <>
             <div className="mt-6 grid gap-2">
               {sources.map(({ value, icon: Icon, title, desc }) => (
@@ -147,12 +161,21 @@ export function SetupScreen({ state }: { state: BackendState }): React.JSX.Eleme
             {install?.error && (
               <p className="text-destructive mt-4 flex items-start gap-1.5 text-xs break-all">
                 <AlertCircle className="mt-px size-3.5 shrink-0" />
-                {t('setup.failed', { error: install.error })}
+                {t(update ? 'setup.updateFailed' : 'setup.failed', { error: install.error })}
               </p>
             )}
-            <Button className="mt-6 w-full" size="lg" onClick={start}>
-              {install?.error ? t('setup.retry') : t('setup.start')}
+            <Button className="mt-6 w-full" size="lg" onClick={() => start()}>
+              {update ? t('setup.retryUpdate') : install?.error ? t('setup.retry') : t('setup.start')}
             </Button>
+            {update && (
+              <div className="mt-3 flex items-center justify-between gap-3">
+                <p className="text-muted-foreground text-xs">{t('setup.reinstallHint')}</p>
+                <Button variant="outline" size="sm" className="shrink-0 gap-1.5" onClick={() => start(true)}>
+                  <RefreshCw className="size-3.5" />
+                  {t('setup.reinstall')}
+                </Button>
+              </div>
+            )}
           </>
         ) : (
           <Installing state={state} />
@@ -199,19 +222,28 @@ function Installing({ state }: { state: BackendState }): React.JSX.Element {
       : install.stage === 2
         ? 0.8 + Math.min(0.18, (Math.max(0, install.downloadedMB - EXPECTED_MB[1]) / EXPECTED_MB[2]) * 0.18)
         : 0.98
-  const elapsed = (Date.now() - install.startedAt) / 1000
+  // 自动开始增量更新前（setup 状态）还没有开始时间
+  const elapsed = install.startedAt ? (Date.now() - install.startedAt) / 1000 : 0
+  const update = install.update === true
 
   return (
-    <div className="mt-6 grid gap-3">
+    <div className="mt-6 grid gap-3" data-testid="setup-progress">
       <div className="flex items-center gap-2 text-sm">
         <Loader2 className="text-primary size-4 animate-spin" />
-        <span className="font-medium">{t(`setup.stage${install.stage}`)}</span>
+        <span className="font-medium">{t(update ? `setup.updateStage${install.stage}` : `setup.stage${install.stage}`)}</span>
         <span className="text-muted-foreground ml-auto font-mono text-xs tabular-nums">
           {(install.downloadedMB / 1024).toFixed(2)} GB · {formatDuration(elapsed)}
         </span>
       </div>
-      <Progress value={stagePercent * 100} className="h-2" />
-      <p className="text-muted-foreground text-xs">{t('setup.hint')}</p>
+      {update ? (
+        // 增量更新的下载量事先不知道（取决于哪些包有变化），显示不定进度
+        <div className="bg-primary/20 relative h-2 overflow-hidden rounded-full">
+          <div className="bg-primary absolute inset-y-0 w-[35%] animate-[indeterminate_1.6s_ease-in-out_infinite] rounded-full" />
+        </div>
+      ) : (
+        <Progress value={stagePercent * 100} className="h-2" />
+      )}
+      <p className="text-muted-foreground text-xs">{t(update ? 'setup.updateHint' : 'setup.hint')}</p>
       <LogTail />
       <div>
         <Button variant="ghost" size="sm" className="text-muted-foreground h-7 text-xs" onClick={() => void window.audioer?.backend.cancelInstall()}>

@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { BackendState } from '@shared/backend'
+import i18n from '@/i18n'
 import { connectBackend, goOffline } from '@/lib/api'
 import { reportError } from '@/lib/errors'
 
@@ -52,6 +53,13 @@ export const useBackend = create<BackendStore>()((set, get) => ({
 }))
 
 /** 桌面版：跟随主进程的后端状态（启动 / 重启 / 退出 / 出错）。 */
+/** 后端状态的文字（标题栏、设置共用）：运行环境增量更新时显示“更新”而不是“安装” */
+export function backendStatusText(state: BackendState): string {
+  if (state.install?.update && state.status === 'setup') return i18n.t('backend.status.setupUpdate')
+  if (state.install?.update && state.status === 'installing') return i18n.t('backend.status.installingUpdate')
+  return i18n.t(`backend.status.${state.status}`)
+}
+
 export function initBackend(): () => void {
   const bridge = window.audioer
   if (!bridge || bridge.demo) return () => {}

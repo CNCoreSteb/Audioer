@@ -70,7 +70,9 @@ COMPONENTS: tuple[Component, ...] = (
     Component(id="qwen", name="Qwen3-ASR", module="qwen_asr", engines=("qwen3-asr",), download_mb=180),
 )
 
-# 安装完成后写入运行环境目录，记录组件清单的哈希：清单变化（应用升级改了依赖）视为未安装，下次使用时重装
+# 安装完成后写入运行环境目录，记录组件清单的哈希：清单变化（应用升级改了依赖）视为未安装。
+# 打包版启动时主进程会把装过的组件随运行环境一并增量更新并按同一格式改写标记（app/src/main/runtime-update.ts），
+# 这里的检查是兜底：仍不一致时下次使用时重装
 MARKER = ".audioer-component-{id}.json"
 # 安装输出写入的日志（失败时取末尾几行作为原因）
 LOG_FILE = ".audioer-component-{id}.log"

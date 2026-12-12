@@ -1,6 +1,5 @@
 import { app } from 'electron'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import {
@@ -11,6 +10,20 @@ import {
   type SourceSpeed
 } from '../shared/download'
 import { dataDir } from './config'
+import {
+  componentManifests,
+  componentMarker,
+  fileHash,
+  inspectRuntimes,
+  installedComponents,
+  parseRequirements,
+  planUpdate,
+  RUNTIME_MARKER,
+  UPDATE_CACHE,
+  UPDATING_FLAG,
+  type RuntimeCheck,
+  type RuntimeUpdate
+} from './runtime-update'
 import { FULL_PROBE, probeSource } from './source-probe'
 
 /**
@@ -27,10 +40,9 @@ import { FULL_PROBE, probeSource } from './source-probe'
  * 基础依赖（约 4.5 GB，主要是 torch）安装到 site-packages 目录，查找顺序：
  *   1. <exe 所在目录>/runtime/   完整版预装的位置
  *   2. <数据目录>/runtime/       精简版首次运行时安装的位置（应用升级不受影响）
- * 每个 runtime 目录带 .audioer-runtime.json，记录基础清单的哈希；清单变化（应用升级改了依赖）需重新安装。
+ * 每个 runtime 目录带 .audioer-runtime.json，记录基础清单的哈希；清单变化（应用升级改了依赖）时
+ * 在原位置增量更新（只下载有变化的包，装过的运行组件一并更新，见 runtime-update.ts），不再整体重装。
  */
-
-const MARKER = '.audioer-runtime.json'
 
 export interface RuntimePaths {
   python: string
@@ -81,10 +93,6 @@ export function bundledPaths(): RuntimePaths {
   }
 }
 
-function requirementsHash(path: string): string {
-  return createHash('sha256').update(readFileSync(path)).digest('hex').slice(0, 16)
-}
-
 /** 完整版预装位置（exe 旁边）。 */
 export function offlineRuntimeDir(): string {
   return join(dirname(process.execPath), 'runtime')
@@ -99,24 +107,14 @@ export function installedRuntimeDir(): string {
   return join(dataDir(), 'runtime')
 }
 
-function isValidRuntime(dir: string, hash: string): boolean {
-  try {
-    const marker = JSON.parse(readFileSync(join(dir, MARKER), 'utf8')) as { requirements?: string }
-    return marker.requirements === hash
-  } catch {
-    return false
-  }
-}
-
-/** 返回可用的 site-packages 目录；需要安装时返回 null。 */
-export function findRuntime(): string | null {
-  const { requirements } = bundledPaths()
-  if (!existsSync(requirements)) return null
-  const hash = requirementsHash(requirements)
-  for (const dir of [offlineRuntimeDir(), installedRuntimeDir()]) {
-    if (isValidRuntime(dir, hash)) return dir
-  }
-  return null
+/**
+ * 查找运行环境：ready 为可用的 site-packages 目录；没有可用的时，update 为可增量更新的目录
+ * （应用升级改了依赖），两者都没有则需要首次安装。
+ */
+export function inspectRuntime(): RuntimeCheck {
+  const { requirements, components } = bundledPaths()
+  if (!existsSync(requirements)) return { ready: null, update: null }
+  return inspectRuntimes([offlineRuntimeDir(), installedRuntimeDir()], requirements, components)
 }
 
 /** 启动后端的命令与环境变量（打包版）。 */
@@ -230,8 +228,8 @@ export class RuntimeInstaller {
       await this.run(p.uv, [...common, '--index-url', sources.pypi, '-r', restReq], cache, onLog)
       onProgress({ stage: 3, downloadedMB: dirSizeMB(cache) })
       writeFileSync(
-        join(staging, MARKER),
-        JSON.stringify({ requirements: requirementsHash(p.requirements), sources, installedAt: new Date().toISOString() })
+        join(staging, RUNTIME_MARKER),
+        JSON.stringify({ requirements: fileHash(p.requirements), sources, installedAt: new Date().toISOString() })
       )
       rmSync(target, { recursive: true, force: true })
       renameSync(staging, target)
@@ -240,6 +238,102 @@ export class RuntimeInstaller {
       clearInterval(timer)
       rmSync(cache, { recursive: true, force: true })
       if (existsSync(staging)) rmSync(staging, { recursive: true, force: true })
+    }
+  }
+
+  /**
+   * 增量更新已有的运行环境（应用升级改了依赖）：卸载新清单中没有的包，安装新增或版本变化的包，
+   * 装过的运行组件按新清单一并更新。下载缓存放在运行环境目录内，结束后删除。
+   * 失败或取消时保留 UPDATING_FLAG，运行环境仍视为需要更新（可重试，每一步都可重复执行）。
+   */
+  async update(
+    update: RuntimeUpdate,
+    sources: RuntimeSources,
+    onLog: (line: string) => void,
+    onProgress: (p: InstallProgress) => void
+  ): Promise<void> {
+    this.cancelled = false
+    const p = bundledPaths()
+    const target = update.dir
+    const cache = join(target, UPDATE_CACHE)
+    try {
+      writeFileSync(join(target, UPDATING_FLAG), new Date().toISOString())
+    } catch (err) {
+      throw new Error(`运行环境目录不可写（${target}）：${(err as Error).message}`)
+    }
+    mkdirSync(cache, { recursive: true })
+
+    // 新的完整依赖集合：基础清单 + 装过的运行组件的清单
+    const manifests = componentManifests(p.components)
+    const wanted = parseRequirements(readFileSync(p.requirements, 'utf8'))
+    for (const id of update.components) wanted.push(...parseRequirements(readFileSync(manifests.get(id)!, 'utf8')))
+
+    const listed: string[] = []
+    await this.run(p.uv, ['pip', 'list', '--python', p.python, '--target', target, '--format', 'json'], cache, onLog, listed)
+    const installed = JSON.parse(listed.join('').trim() || '[]') as { name: string; version: string }[]
+    const plan = planUpdate(installed, wanted)
+    const torch = plan.install.filter((r) => r.name === 'torch')
+    const rest = plan.install.filter((r) => r.name !== 'torch')
+    onLog(
+      `[audioer] 增量更新运行环境 ${target}：安装 ${plan.install.length} 个包${torch.length ? '（含 PyTorch）' : ''}，` +
+        `卸载 ${plan.remove.length} 个包${update.components.length ? `；运行组件：${update.components.join('、')}` : ''}`
+    )
+
+    const common = ['pip', 'install', '--python', p.python, '--target', target, '--no-deps', '--require-hashes']
+    let stage: 1 | 2 = torch.length ? 1 : 2
+    const timer = setInterval(() => onProgress({ stage, downloadedMB: dirSizeMB(cache) }), 1000)
+    try {
+      onProgress({ stage, downloadedMB: 0 })
+      if (plan.remove.length) {
+        onLog(`[audioer] 卸载不再需要的包：${plan.remove.join(' ')}`)
+        await this.run(p.uv, ['pip', 'uninstall', '--python', p.python, '--target', target, ...plan.remove], cache, onLog)
+      }
+      if (torch.length) {
+        const req = join(cache, 'requirements-torch.txt')
+        writeFileSync(req, torch.map((r) => r.block).join('\n') + '\n')
+        const torchArgs =
+          sources.torch.kind === 'index'
+            ? ['--index-url', sources.torch.url]
+            : ['--no-index', '--find-links', sources.torch.url]
+        onLog(`[audioer] 更新 PyTorch…`)
+        await this.run(p.uv, [...common, ...torchArgs, '-r', req], cache, onLog)
+      }
+      stage = 2
+      if (rest.length) {
+        const req = join(cache, 'requirements-rest.txt')
+        writeFileSync(req, rest.map((r) => r.block).join('\n') + '\n')
+        onLog(`[audioer] 更新其余依赖…`)
+        await this.run(p.uv, [...common, '--index-url', sources.pypi, '-r', req], cache, onLog)
+      }
+      onProgress({ stage: 3, downloadedMB: dirSizeMB(cache) })
+
+      // 全部完成后才写新的标记：组件标记格式与后端 components.py 一致（它只比较 requirements）
+      const now = new Date()
+      for (const id of update.components) {
+        writeFileSync(
+          join(target, componentMarker(id)),
+          JSON.stringify({ requirements: fileHash(manifests.get(id)!), pypi: sources.pypi, installedAt: Math.floor(now.getTime() / 1000) })
+        )
+      }
+      // 新版本已没有清单的组件：包已在上面卸载，去掉标记
+      for (const id of installedComponents(target)) {
+        if (!manifests.has(id)) rmSync(join(target, componentMarker(id)), { force: true })
+      }
+      let previous: Record<string, unknown> = {}
+      try {
+        previous = JSON.parse(readFileSync(join(target, RUNTIME_MARKER), 'utf8')) as Record<string, unknown>
+      } catch {
+        /* 标记损坏：按新写入 */
+      }
+      writeFileSync(
+        join(target, RUNTIME_MARKER),
+        JSON.stringify({ ...previous, requirements: fileHash(p.requirements), sources, updatedAt: now.toISOString() })
+      )
+      rmSync(join(target, UPDATING_FLAG), { force: true })
+      onLog(`[audioer] 运行环境已更新：${target}`)
+    } finally {
+      clearInterval(timer)
+      rmSync(cache, { recursive: true, force: true })
     }
   }
 
@@ -254,7 +348,8 @@ export class RuntimeInstaller {
     }
   }
 
-  private run(cmd: string, args: string[], cache: string, onLog: (line: string) => void): Promise<void> {
+  /** 运行 uv；给出 stdout 时收集标准输出（不转发到日志），否则标准输出与错误输出都逐行转发到日志。 */
+  private run(cmd: string, args: string[], cache: string, onLog: (line: string) => void, stdout?: string[]): Promise<void> {
     return new Promise((resolve, reject) => {
       const child = spawn(cmd, args, {
         windowsHide: true,
@@ -275,7 +370,8 @@ export class RuntimeInstaller {
       const forward = (d: Buffer): void => {
         for (const line of d.toString('utf8').split(/\r?\n/)) if (line.trim()) onLog(line)
       }
-      child.stdout?.on('data', forward)
+      if (stdout) child.stdout?.on('data', (d: Buffer) => stdout.push(d.toString('utf8')))
+      else child.stdout?.on('data', forward)
       child.stderr?.on('data', forward)
       child.on('error', reject)
       child.on('exit', (code) => {

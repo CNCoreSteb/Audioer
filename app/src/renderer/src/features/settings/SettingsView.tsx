@@ -9,6 +9,7 @@ import { LiveSettingsSection, OverlaySettingsSection, TranslationSettingsSection
 import { BackendSettingsSection } from './BackendSettings'
 import { DownloadSettingsSection } from './DownloadSettings'
 import { LlmSettingsSection } from './LlmSettings'
+import { UpdateSettingsSection } from './UpdateSettings'
 import { Field, Section } from './parts'
 
 const SHORTCUTS: [string, string][] = [
@@ -104,6 +105,8 @@ export function SettingsView(): React.JSX.Element {
         <DownloadSettingsSection />
 
         <BackendSettingsSection />
+
+        <UpdateSettingsSection />
 
         <Section title={t('settings.shortcuts')}>
           <dl className="grid gap-2 text-sm">

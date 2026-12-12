@@ -4,7 +4,8 @@ import { app } from 'electron'
 import type { BackendState } from '../shared/backend'
 import { resolveSources, type DownloadSources } from '../shared/download'
 import { backendDir, dataDir, getConfig } from './config'
-import { backendCommand, describeRuntimeSources, findRuntime, installedRuntimeDir, RuntimeInstaller } from './runtime'
+import { backendCommand, describeRuntimeSources, inspectRuntime, installedRuntimeDir, RuntimeInstaller } from './runtime'
+import type { RuntimeUpdate } from './runtime-update'
 
 export type { BackendState }
 
@@ -14,7 +15,8 @@ export type { BackendState }
  * - 端口上已有其他人启动的后端（例如开发时手动 `uv run audioer-backend`）：直接复用，状态为 external
  * - 端口上是本应用上次没能正常结束的后端（health.instance 相同）：先结束它再重新启动
  * - 开发时用 `uv run` 启动（首次会自动同步依赖）；打包版用附带的 Python 启动，
- *   运行环境未安装时进入 setup 状态，由界面引导用户选择下载源后调用 installRuntime()
+ *   运行环境未安装时进入 setup 状态，由界面引导用户选择下载源后调用 installRuntime()；
+ *   应用升级改了依赖时同样进入 setup 状态（install.update），界面随即按当前下载源自动调用 installRuntime() 增量更新
  */
 
 interface Health {
@@ -58,6 +60,8 @@ export class BackendManager {
   private listeners = new Set<(s: BackendState) => void>()
   private state: BackendState
   private installer = new RuntimeInstaller()
+  /** 待增量更新的运行环境（setup 状态下有效） */
+  private pendingUpdate: RuntimeUpdate | null = null
 
   constructor() {
     this.state = { status: 'stopped', url: this.url, managed: true, dataDir: dataDir() }
@@ -125,9 +129,17 @@ export class BackendManager {
     let cwd: string
     let extraEnv: Record<string, string> = {}
     if (app.isPackaged) {
-      const runtime = findRuntime()
+      const { ready: runtime, update } = inspectRuntime()
       if (!runtime) {
-        this.set({ status: 'setup', install: { stage: 1, downloadedMB: 0, startedAt: 0, target: installedRuntimeDir() } })
+        this.pendingUpdate = update
+        if (update) {
+          const what = [update.base && '基础依赖', ...update.outdatedComponents.map((id) => `运行组件 ${id}`)].filter(Boolean)
+          this.appendLog(`[audioer] 运行环境需要更新（${what.join('、') || '上次更新未完成'}有变化）：${update.dir}`)
+        }
+        this.set({
+          status: 'setup',
+          install: { stage: 1, downloadedMB: 0, startedAt: 0, target: update?.dir ?? installedRuntimeDir(), update: update ? true : undefined }
+        })
         return
       }
       const cmd = backendCommand(runtime)
@@ -197,31 +209,38 @@ export class BackendManager {
     }
   }
 
-  /** 打包版首次运行：安装 Python 运行环境，成功后自动启动后端。 */
-  async installRuntime(settings: DownloadSources): Promise<void> {
+  /**
+   * 打包版：安装 Python 运行环境（首次运行），或增量更新已有的运行环境（应用升级改了依赖），成功后自动启动后端。
+   * full 为 true 时不做增量更新，整体重新安装到数据目录（增量更新反复失败时由用户选择）。
+   */
+  async installRuntime(settings: DownloadSources, full = false): Promise<void> {
     if (this.state.status !== 'setup') return
-    const target = installedRuntimeDir()
+    const update = full ? null : this.pendingUpdate
+    const target = update?.dir ?? installedRuntimeDir()
+    const flag = update ? true : undefined
     const startedAt = Date.now()
-    this.set({ status: 'installing', install: { stage: 1, downloadedMB: 0, startedAt, target } })
+    this.set({ status: 'installing', install: { stage: update ? 2 : 1, downloadedMB: 0, startedAt, target, update: flag } })
     const sources = resolveSources(settings)
     const mode = settings.mode === 'direct' ? '直连官方源' : '国内镜像'
-    this.appendLog(`[audioer] 开始安装运行环境（下载源：${mode}，${describeRuntimeSources(sources)}）`)
+    this.appendLog(
+      `[audioer] 开始${update ? '更新' : '安装'}运行环境（下载源：${mode}，${describeRuntimeSources(sources)}）`
+    )
+    const onLog = (line: string): void => this.appendLog(line)
+    const onProgress = (p: { stage: 1 | 2 | 3; downloadedMB: number }): void =>
+      this.set({ install: { ...p, startedAt, target, update: flag } })
     try {
-      await this.installer.install(
-        sources,
-        (line) => this.appendLog(line),
-        (p) => this.set({ install: { ...p, startedAt, target } }),
-        target
-      )
+      if (update) await this.installer.update(update, sources, onLog, onProgress)
+      else await this.installer.install(sources, onLog, onProgress, target)
     } catch (err) {
       const message = (err as Error).message
       const detail = this.log.slice(-2).join(' / ')
       this.set({
         status: 'setup',
-        install: { stage: 1, downloadedMB: 0, startedAt: 0, target, error: `${message}${detail ? `：${detail}` : ''}` }
+        install: { stage: 1, downloadedMB: 0, startedAt: 0, target, update: flag, error: `${message}${detail ? `：${detail}` : ''}` }
       })
       return
     }
+    this.pendingUpdate = null
     this.set({ status: 'stopped', install: undefined })
     await this.start()
   }
