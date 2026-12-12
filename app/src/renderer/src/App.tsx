@@ -14,6 +14,7 @@ import { useLlm } from '@/store/llm'
 import { useModels } from '@/store/models'
 import { useTasks } from '@/store/tasks'
 import { useUi } from '@/store/ui'
+import { useUpdate } from '@/store/update'
 import { TitleBar } from '@/features/layout/TitleBar'
 import { DropOverlay } from '@/features/layout/DropOverlay'
 import { TaskSidebar } from '@/features/queue/TaskSidebar'
@@ -26,6 +27,7 @@ import { ModelsView } from '@/features/models/ModelsView'
 import { OverlayApp } from '@/features/overlay/OverlayApp'
 import { SettingsView } from '@/features/settings/SettingsView'
 import { SetupScreen } from '@/features/setup/SetupScreen'
+import { UpdateDialog, useUpdateNotices } from '@/features/update/UpdateDialog'
 
 function useBackendSync(): void {
   // 后端实现切换（如托管后端启动完成）时重新订阅并刷新列表
@@ -82,6 +84,9 @@ function MainApp(): React.JSX.Element {
   useOverlaySync()
   const { browse } = useAddFiles()
   useGlobalShortcuts(browse)
+  // 应用更新：同步主进程的检查 / 下载状态，提示上次自动更新的结果（启动页期间也提示）
+  useEffect(() => useUpdate.getState().init(), [])
+  useUpdateNotices()
   const view = useUi((s) => s.view)
   // 打包版首次运行（或运行环境需要重装）时显示安装向导，代替其它页面
   const backendState = useBackend((s) => s.state)
@@ -124,6 +129,8 @@ function MainApp(): React.JSX.Element {
       <DropOverlay />
       <NewTaskDialog />
       <TaskDialogs />
+      {/* 检查到新版本时弹出（启动页期间不弹出，进入主界面后再提示） */}
+      <UpdateDialog />
       <ErrorDetailsDialog />
       {/* 转写页底部是播放控制栏：提示框上移到它上方，不遮住右下角的缩放与跟随按钮 */}
       <Toaster position="bottom-right" offset={view === 'transcribe' && !needsSetup ? { bottom: 64 } : undefined} />

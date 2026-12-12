@@ -50,6 +50,19 @@ Get the latest version from [Releases](https://github.com/CNCoreSteb/Audioer/rel
 - Neither version includes models; the llama.cpp inference program and the Qwen3-ASR runtime component are also downloaded the first time they are needed
 - The packages are not code-signed, so Windows SmartScreen will warn on first launch: click "More info → Run anyway"
 
+### Updates
+
+Audioer checks for a new version at startup and every 6 hours (turn this off or check manually in Settings → Updates).
+When one is out, it first shows the version, release date and what's new, then lets you choose:
+
+- **Update automatically** (installer version): downloads the Lite installer (about 130 MB, through the GitHub source in Settings → Downloads) and verifies its SHA-256;
+  once you confirm, Audioer closes, asks for administrator permission, installs the update and reopens. Your data folder and the runtime bundled with the Full version are kept.
+- **Update manually**: opens the download page in your browser
+- **Later**: no more reminders until the next launch; Settings → Updates still shows the new version
+
+The portable versions cannot update themselves: extract the new version to a new folder, then move `data\` (and `runtime\` for the Full version) over from the old one.
+The downloaded installer is kept in `%APPDATA%\Audioer\updates` and deleted after a successful update. In-app updates are available from 1.0.2; for older versions, download and install the new version manually.
+
 ### System requirements
 
 - Windows 10 / 11 x64
@@ -87,7 +100,7 @@ The Qwen3-ASR dependencies (about 180 MB) are not part of the runtime; they are 
 ## Download sources
 
 Settings → Downloads switches between **Direct** (official sources: Hugging Face, PyPI, PyTorch, GitHub) and **China mirrors** (the default for the Chinese UI) with one click.
-The choice applies to model downloads, the first-run runtime installation, the Qwen3-ASR runtime component and the llama.cpp inference program.
+The choice applies to model downloads, the first-run runtime installation, the Qwen3-ASR runtime component, the llama.cpp inference program and app updates.
 With mirrors, each kind of download can use its own mirror, and a speed test can switch everything to the fastest:
 
 | Download | Mirrors |
@@ -95,7 +108,7 @@ With mirrors, each kind of download can use its own mirror, and a speed test can
 | Models | ModelScope (default; models it lacks — Whisper large-v3 turbo, kotoba — fall back to hf-mirror), hf-mirror.com |
 | Python packages | TUNA (default), Aliyun, Tencent Cloud, Huawei Cloud, USTC, BFSU, NJU, SJTU |
 | PyTorch | Aliyun (default), NJU, SJTU |
-| GitHub (inference program) | gh-proxy.com (default), ghfast.top, ghproxy.net, or a custom proxy prefix (third-party services; the download is still SHA-256 verified) |
+| GitHub (inference program, app updates) | gh-proxy.com (default), ghfast.top, ghproxy.net, or a custom proxy prefix (third-party services; the download is still SHA-256 verified) |
 
 ## Keyboard shortcuts
 

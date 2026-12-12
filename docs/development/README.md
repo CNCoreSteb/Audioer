@@ -70,6 +70,7 @@ cd app
 pnpm typecheck
 pnpm test                                    # 单元测试（vitest）
 pnpm test:e2e <媒体目录> <截图目录>            # 构建后以演示模式驱动 Electron 走一遍界面流程并截图
+node scripts/smoke-update.mjs <截图目录>       # 应用更新：本地模拟 GitHub Release，检查提示、下载校验、安装版 / 便携版（先 pnpm build）
 
 cd backend
 uv run pytest                                # 假引擎 / 假 VAD，不需要 GPU
@@ -115,7 +116,9 @@ pnpm dist:full --mirror=china      # 预装时使用国内镜像；auto（默认
 - **安装版为全机安装，不使用 `%LOCALAPPDATA%`**（`electron-builder.yml` 的 `perMachine: true`）：
   - 数据默认在安装目录的 `data\`（与便携版相同，见 `app/src/main/config.ts`）；
   - `app/resources/installer.nsh`：安装时给 `data\` 与完整版的 `runtime\` 开放普通用户的修改权限（Program Files 下默认只读；运行组件装进 `runtime\`，下载缓存也在其中）；卸载与升级时删除安装目录中除 `data\` 以外的内容；
-  - electron-builder 默认会把安装程序复制到 `%LOCALAPPDATA%\audioer-updater\installer.exe`（供 electron-updater 差分更新，本项目不用），由 `app/patches/app-builder-lib@<版本>.patch` 去掉。升级 electron-builder 后若补丁无法应用，`pnpm install` 会报错，需按新版模板重新生成补丁（`pnpm patch app-builder-lib@<版本>` → 修改 `templates/nsis/include/installer.nsh` → `pnpm patch-commit <目录>`）；
+    升级（新版本安装程序以 `--updated` 运行旧版本的卸载程序）时另外保留 `runtime\`：先改名为 `runtime.keep`，新版本装好后放回，新安装包自带运行环境（完整版）时以新的为准。
+    保留逻辑由**旧版本**的卸载程序执行，所以 1.0.2 之前的版本升级时仍会删除 `runtime\`；
+  - electron-builder 默认会把安装程序复制到 `%LOCALAPPDATA%\audioer-updater\installer.exe`（供 electron-updater 差分更新；本项目的应用内更新不用 electron-updater，见下文），由 `app/patches/app-builder-lib@<版本>.patch` 去掉。升级 electron-builder 后若补丁无法应用，`pnpm install` 会报错，需按新版模板重新生成补丁（`pnpm patch app-builder-lib@<版本>` → 修改 `templates/nsis/include/installer.nsh` → `pnpm patch-commit <目录>`）；
   - 安装过程中安装程序会把安装包临时解到 `%TEMP%`，装完即删，这是 NSIS 安装程序的固有行为。
 - 依赖变更后需重新 `uv lock`；清单哈希变化会让已安装的运行环境失效并提示重装。
 - 未配置代码签名证书，Windows 首次运行会出现 SmartScreen 提示。
@@ -128,9 +131,23 @@ pnpm dist:full --mirror=china      # 预装时使用国内镜像；auto（默认
 1. 同时修改 `app/package.json` 与 `backend/pyproject.toml` 的 `version`
 2. 推送 tag：`git tag v<版本> && git push origin v<版本>`（带 `-` 的版本号如 `v0.2.0-beta.1` 标记为预发布）
 3. 流程校验 tag 与版本号一致，运行类型检查与单元测试，构建四种安装包并生成 `SHA256SUMS.txt`，创建**草稿** Release
-4. 在 Releases 页面检查草稿后手动发布
+4. 在 Releases 页面检查草稿后手动发布：发布后，1.0.2 及以上版本的应用会在下次检查时（启动时或 6 小时内）提示更新
 
 也可在 Actions 页面手动运行该流程检查打包（只作为构件上传，保留 3 天；勾选“full”才构建完整版）。
+
+### 应用内更新
+
+主进程 `app/src/main/updater.ts`（类型与纯逻辑在 `app/src/shared/update.ts`），界面为更新对话框与“设置 → 更新”：
+
+- **检查**：启动 8 秒后与每 6 小时请求 `https://api.github.com/repos/CNCoreSteb/Audioer/releases/latest`（只返回已发布的正式版，草稿与预发布不会提示给用户）；
+  版本号、更新说明（Release 正文，应用内隐藏“下载哪个？”与 New Contributors 小节）、发布时间、安装程序大小都取得后才弹出对话框。可在设置中关闭自动检查（存于 userData 的 `audioer-config.json`）
+- **更新方式**：exe 旁有 `Uninstall Audioer.exe` 为安装版，可自动更新；便携版与开发环境只提示并打开 Release 页面
+- **下载**：安装版（含完整版）都用 `Audioer-<版本>-win-x64-lite-setup.exe` 升级，按同一 Release 的 `SHA256SUMS.txt` 校验；两者都经“设置 → 下载”的 GitHub 下载源（代理只用于 github.com 地址）。
+  **改动 `release.yml` 的产物文件名时同步修改 `installerAssetName`**。安装程序下载到 userData 的 `updates\`：数据目录对所有用户开放写权限，放在那里会给其他本机用户在管理员确认前替换安装程序的机会；也不能用 `%TEMP%`（在 `%LOCALAPPDATA%` 下）
+- **安装**：再次校验 → 结束后端（附带的 Python 与 llama-server 会占用程序文件）→ 用 PowerShell `Start-Process -Verb RunAs` 以 `--updated /S --force-run` 运行安装程序（弹出管理员确认；拒绝时恢复后端）→ 退出应用；
+  安装程序装完重新打开应用。启动安装程序前在 userData 写入 `update-pending.json`，重新打开后据此提示“已更新”或“更新没有完成”（静默安装失败时没有其他界面）
+- **测试**：`AUDIOER_UPDATE_FEED` 指定检查接口，`AUDIOER_UPDATE_MODE=installer|portable`（仅开发环境）模拟安装版 / 便携版，见 `scripts/smoke-update.mjs`；
+  `scripts/test-profile.mjs` 生成的测试配置默认关闭自动检查，其他测试不会访问 GitHub。安装程序的实际运行没有自动化测试（会写系统注册表与 Program Files），`installer.nsh` 的保留逻辑可用独立 NSIS 程序在临时目录验证
 
 ## 应用图标
 

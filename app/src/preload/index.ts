@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { OverlayState } from '../shared/realtime'
 import type { BackendState } from '../shared/backend'
 import type { ErrorReport } from '../shared/errors'
+import type { UpdateSnapshot } from '../shared/update'
 import type { AudioerBridge } from './bridge'
 
 function listen<T>(channel: string, cb: (value: T) => void): () => void {
@@ -42,6 +43,17 @@ const bridge: AudioerBridge = {
   },
   downloads: {
     probe: (category, id, githubCustom) => ipcRenderer.invoke('downloads:probe', category, id, githubCustom)
+  },
+  update: {
+    get: () => ipcRenderer.invoke('update:get'),
+    onState: (cb) => listen<UpdateSnapshot>('update:state', cb),
+    check: () => ipcRenderer.invoke('update:check'),
+    setAutoCheck: (enabled) => ipcRenderer.invoke('update:set-auto-check', enabled),
+    download: (githubProxy) => ipcRenderer.invoke('update:download', githubProxy),
+    cancelDownload: () => ipcRenderer.invoke('update:cancel-download'),
+    install: () => ipcRenderer.invoke('update:install'),
+    ackNotice: () => ipcRenderer.invoke('update:ack-notice'),
+    openPage: (url) => ipcRenderer.invoke('update:open-page', url)
   },
   reportError: (report) => ipcRenderer.send('error:report', report),
   onError: (cb) => listen<ErrorReport>('error:show', cb),

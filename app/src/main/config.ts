@@ -14,6 +14,8 @@ interface AppConfig {
   port: number
   /** 本应用启动的后端实例标识，用于识别上次未正常退出时遗留的后端进程 */
   instance: string
+  /** 自动检查更新（默认开启；测试配置中关闭，见 scripts/test-profile.mjs） */
+  autoCheckUpdates?: boolean
 }
 
 const file = (): string => join(app.getPath('userData'), 'audioer-config.json')
