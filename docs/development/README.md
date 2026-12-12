@@ -71,6 +71,7 @@ pnpm typecheck
 pnpm test                                    # 单元测试（vitest）
 pnpm test:e2e <媒体目录> <截图目录>            # 构建后以演示模式驱动 Electron 走一遍界面流程并截图
 node scripts/smoke-update.mjs <截图目录>       # 应用更新：本地模拟 GitHub Release，检查提示、下载校验、安装版 / 便携版（先 pnpm build）
+node scripts/smoke-runtime-update.mjs <截图目录>   # 运行环境增量更新：伪造旧版本运行环境，检查自动更新、失败重试（先 pnpm dist）
 
 cd backend
 uv run pytest                                # 假引擎 / 假 VAD，不需要 GPU
@@ -105,7 +106,7 @@ pnpm dist:full --mirror=china      # 预装时使用国内镜像；auto（默认
 | `Audioer-<版本>-win-x64-full-portable.7z` | 约 1.6 GB | 完整便携版（zip 会超过 GitHub Release 单个文件 2 GB 的上限，改用 7z） |
 
 - 安装包附带独立 Python 3.12、uv 与后端源码；依赖清单由 `backend/uv.lock` 导出（带哈希校验），打包版用附带的 Python 以 `python -m audioer_backend` 启动后端。
-- **精简版**首次运行时显示安装向导：测速官方源与国内镜像并推荐更快的一个，把 PyTorch 等基础依赖安装到 `<数据目录>/runtime/`，之后可离线使用，应用升级也无需重装（依赖变化时会提示重装）。
+- **精简版**首次运行时显示安装向导：测速官方源与国内镜像并推荐更快的一个，把 PyTorch 等基础依赖安装到 `<数据目录>/runtime/`，之后可离线使用，应用升级也无需重装（依赖变化时自动增量更新，见下文）。
 - **完整版**预装同一套基础依赖，安装后直接使用。
 - 两种版本都**不预装**按需下载的部分，以控制体积：
   - 语音识别 / 翻译模型；
@@ -120,7 +121,13 @@ pnpm dist:full --mirror=china      # 预装时使用国内镜像；auto（默认
     保留逻辑由**旧版本**的卸载程序执行，所以 1.0.2 之前的版本升级时仍会删除 `runtime\`；
   - electron-builder 默认会把安装程序复制到 `%LOCALAPPDATA%\audioer-updater\installer.exe`（供 electron-updater 差分更新；本项目的应用内更新不用 electron-updater，见下文），由 `app/patches/app-builder-lib@<版本>.patch` 去掉。升级 electron-builder 后若补丁无法应用，`pnpm install` 会报错，需按新版模板重新生成补丁（`pnpm patch app-builder-lib@<版本>` → 修改 `templates/nsis/include/installer.nsh` → `pnpm patch-commit <目录>`）；
   - 安装过程中安装程序会把安装包临时解到 `%TEMP%`，装完即删，这是 NSIS 安装程序的固有行为。
-- 依赖变更后需重新 `uv lock`；清单哈希变化会让已安装的运行环境失效并提示重装。
+- 依赖变更后需重新 `uv lock`。应用升级后**依赖自动处理**：
+  - 基础清单或装过的运行组件清单哈希变化时，启动后自动在原位置增量更新运行环境（主进程 `app/src/main/runtime-update.ts` 与 `RuntimeInstaller.update`）：
+    用 `uv pip list` 比较已装版本，卸载新清单中没有的包，只下载安装新增或版本变化的包，装过的运行组件一并更新。
+    完整版就地更新 exe 旁的 `runtime\`（安装时已开放普通用户的修改权限），不会在数据目录另装一份。
+    进行中写 `.audioer-runtime-updating` 标记，中断或失败后下次启动继续；反复失败时可在界面中选择“完整重新安装”（装到数据目录）；
+  - 附带的 Python 若换了小版本（如 3.12 → 3.13），已装的二进制包不能沿用，届时需改为整体重装；
+  - llama.cpp 推理程序换了版本（`LLAMA_CPP_BUILD`）时，装过旧版本的用户启动后自动安装新版本，装好后删除旧版本。
 - 未配置代码签名证书，Windows 首次运行会出现 SmartScreen 提示。
 - 网络较慢时可设置 `ELECTRON_MIRROR` / `ELECTRON_BUILDER_BINARIES_MIRROR`（如 npmmirror）。
 

@@ -94,6 +94,7 @@ node scripts/smoke.mjs <媒体目录> <截图目录>   # 先 pnpm build；驱动
 - 启动真实后端的测试用 `makeTestProfile({ port })` 换一个端口：用户自己的后端可能正在 8765 上运行，应用会直接复用它而读到用户的任务
 - `scripts/smoke-backend.mjs <语音目录> <工作目录> [翻译地址] [翻译模型]`：由应用托管真实后端的端到端检查，覆盖自动启动、多线程下载、转写、实时翻译、手动导入、数据目录切换、退出结束后端（需 8765 端口空闲；会下载 Whisper turbo，结束时删除）
 - `scripts/smoke-llm.mjs <gguf 文件> <工作目录> [--llama-zip <zip> | --llama-dir <目录>]`：内置翻译模型的端到端检查（真实后端，端口 8771，数据目录结束时删除）：安装推理程序（`--llama-zip` 在本机提供官方安装包，免从 GitHub 下载；`--llama-dir` 模拟 exe 旁预装的 llama.cpp/）、导入 GGUF、加载、翻译任务与术语表、开放接口与 Key、移除模型、退出后无残留 llama-server
+- `scripts/smoke-runtime-update.mjs <截图目录> [--app=<打包目录>]`：运行环境增量更新的端到端检查（先 `pnpm dist`，用 `release/win-unpacked`）：在临时数据目录伪造“旧版本”运行环境（按新清单写假的 dist-info，免下载 3 GB，一个小包版本落后、一个多余的包、组件标记为旧哈希），离线启动确认失败提示与重试 / 完整重新安装，联网启动确认只装变化的包、卸载多余的包并改写标记；更新后后端启动失败属预期
 - `scripts/smoke-update.mjs <截图目录>`：应用更新的端到端检查（演示模式；本地 HTTP 服务模拟 GitHub Release，经 `AUDIOER_UPDATE_FEED` 指向它，`AUDIOER_UPDATE_MODE` 在开发环境下模拟安装版 / 便携版）：自动检查弹窗、以后再说、手动检查与手动更新、下载进度与校验、校验失败、便携版、已是最新、重新打开后的结果提示；不点“立即安装”（会弹管理员确认并运行安装程序）
 - pnpm 12 默认拦截依赖的构建脚本，允许列表在 `app/pnpm-workspace.yaml` 的 `allowBuilds`（electron 需要下载二进制）
 
@@ -113,7 +114,10 @@ pnpm icons               # 由 resources/icon.svg 与 icon-small.svg 重新生�
 - **安装版为全机安装，严禁写入 `%LOCALAPPDATA%`**（用户要求）：`electron-builder.yml` 的 `perMachine: true`（默认 Program Files，需管理员）；数据默认在安装目录的 `data\`（`config.ts` 的 `defaultDataDir`，与便携版相同）；`resources/installer.nsh` 安装时给 `data\` 与完整版的 `runtime\` 开放 Users 修改权限，卸载 / 升级时保留 `data\`，升级（`--updated`）时把 `runtime\` 改名为 `runtime.keep` 保留、新版本装好后放回（新安装包自带运行环境时以新的为准；改动后用独立 NSIS 程序在临时目录验证各种情况）；electron-builder 默认把安装程序复制到 `%LOCALAPPDATA%\audioer-updater` 的步骤由 `patches/app-builder-lib@*.patch`（pnpm `patchedDependencies`）去掉，升级 electron-builder 时需按新模板重做补丁。应用运行时只能写数据目录、运行环境目录（运行组件的下载缓存也在其中）与 userData（`%APPDATA%`），新增写入位置时不得用 `%LOCALAPPDATA%`
 - **运行组件**（后端 `components.py`）：只有个别引擎用到、体积大的依赖不进基础运行环境，第一次下载用到它的模型时由后端用附带的 uv 装进同一 runtime 目录（目前只有 `qwen`：Qwen3-ASR 的依赖，约 180 MB）。打包时 `package.mjs` 把带可选组导出的清单减去基础清单得到 `resources/backend/components/<id>.txt`；主进程经 `AUDIOER_RUNTIME_DIR` / `AUDIOER_UV` / `AUDIOER_COMPONENTS_DIR` 告知后端。模型的 `needsComponent` 表示需装组件，下载接口的 `pypi` 参数为其 PyPI 索引，`downloadPhase` 区分装组件与下载文件；组件未装时 `EngineManager.usable` 为 false。开发环境（`uv run --extra qwen`）组件随环境安装，没有这些环境变量。新增可选依赖组要按需安装时，在 `components.py` 的 `COMPONENTS` 与 `package.mjs` 的 `COMPONENTS` 同时登记
 - llama.cpp 推理程序的安装逻辑也只有一份（后端 `llm/runtime.py`）：应用内安装（下载翻译模型时顺带安装）；`-m audioer_backend.llm install <目录>` 可生成预装目录，主进程发现 exe 旁的 `llama.cpp/llama-server.exe` 时经 `AUDIOER_LLAMA_CPP_DIR` 告知后端（显示为预装、不可卸载）
-- 依赖变更后需重新 `uv lock`；打包时由 `uv export` 生成带哈希的 requirements，清单哈希变化会让已安装的运行环境失效并提示重装（组件清单变化则组件视为未安装，下次使用时重装）
+- 依赖变更后需重新 `uv lock`；打包时由 `uv export` 生成带哈希的 requirements。**依赖自动处理**（应用升级后）：
+  - 基础清单或装过的运行组件清单哈希变化时，主进程不再要求整体重装，而是进入 setup 状态（`install.update`），界面按当前下载源自动在原位置增量更新（`runtime-update.ts` 计划 + `RuntimeInstaller.update`：`uv pip list` 比较已装版本，卸载新清单中没有的包，只安装新增 / 版本变化的包，装过的组件一并更新并改写其标记）；进行中写 `.audioer-runtime-updating`，中断后下次启动继续；失败可重试或“完整重新安装”（装到数据目录）。附带的 Python 换小版本时已装的二进制包不能沿用，需改为整体重装
+  - 组件标记格式由后端 `components.py` 定义（主进程更新后按同一格式写入），两边改动时同步
+  - llama.cpp 版本（`LLAMA_CPP_BUILD`）变化：后端在 `LlmRuntimeInfo.previousVersion` 报告装过的旧版本，前端 `store/llm.ts` 每次运行自动安装一次新版本并提示结果，装好后后端删除旧版本
 - **CI / 发布**：`.github/workflows/ci.yml` 在推送 dev / main 与 PR 时于 Windows 上跑前端 typecheck + test 与后端 pytest（不装 qwen 可选组）；`release.yml` 在推送 `v*` tag 时校验 tag 与 `app/package.json`、`backend/pyproject.toml` 的版本一致，构建四种产物与 SHA256SUMS.txt 并创建草稿 Release（手动运行只上传构件）。Actions 中的 pnpm / uv 版本固定，升级本地工具链时同步修改
 - 许可证 GPL-3.0（根目录 `LICENSE`）；用户文档是根目录 `README.md`（中文）与 `README.en.md`（英文），两份同步修改，截图在 `docs/images/`；开发文档在 `docs/development/`
 

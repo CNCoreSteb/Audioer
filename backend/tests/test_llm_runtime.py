@@ -91,6 +91,23 @@ async def test_install_downloads_verifies_and_extracts(tmp_path, served_zip):
     assert rt.info().status == "missing"
 
 
+async def test_previous_version_is_reported_and_removed_after_upgrade(tmp_path, served_zip):
+    url, sha, size = served_zip
+    rt, _ = make_runtime(tmp_path, url, sha, size)
+    old = rt.runtimes_dir / "llama.cpp-b100"
+    old.mkdir(parents=True)
+    (old / SERVER_EXE).write_bytes(b"old exe")
+    assert rt.info().previous_version is None  # 没有完成标记：不是完整安装过的版本
+    (old / COMPLETE_MARKER).write_text("b100", encoding="utf-8")
+    info = rt.info()
+    assert info.status == "missing" and info.previous_version == "b100"
+    await rt.install()
+    assert rt.info().previous_version is None  # 安装中不再提示
+    await rt._task  # type: ignore[misc]
+    assert rt.info().status == "installed" and rt.info().previous_version is None
+    assert not old.exists()  # 新版本装好后删除旧版本
+
+
 async def test_install_rejects_checksum_mismatch(tmp_path, served_zip):
     url, _sha, size = served_zip
     rt, _ = make_runtime(tmp_path, url, "0" * 64, size)

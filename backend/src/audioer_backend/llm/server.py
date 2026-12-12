@@ -195,8 +195,10 @@ class LlamaServer:
     def check(self, model_id: str) -> ServedModel:
         """确认模型可以运行（推理程序已安装、模型已安装），否则抛出 LlmServerError（中文原因）。"""
         if self._command is None and self._runtime.executable() is None:
-            reason = self._runtime.info().unavailable_reason
-            raise LlmServerError(reason or "内置推理程序未安装，请在“模型”页面安装")
+            info = self._runtime.info()
+            if info.status == "installing":
+                raise LlmServerError("内置推理程序正在安装，完成后即可使用")
+            raise LlmServerError(info.unavailable_reason or "内置推理程序未安装，请在“模型”页面安装")
         try:
             return self._resolve(model_id)
         except KeyError:

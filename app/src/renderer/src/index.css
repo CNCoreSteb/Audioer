@@ -148,6 +148,16 @@ html.overlay body {
   -webkit-app-region: no-drag;
 }
 
+/* 不定进度条（运行环境增量更新：下载量事先不知道）：色块从左到右循环移动 */
+@keyframes indeterminate {
+  from {
+    left: -35%;
+  }
+  to {
+    left: 100%;
+  }
+}
+
 /* wavesurfer regions live in a shadow-less wrapper; style through part selectors */
 .waveform ::part(region) {
   border-left: 1px solid oklch(0.55 0.1 268 / 0.35);

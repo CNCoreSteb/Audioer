@@ -248,6 +248,8 @@ class LlmRuntimeInfo(CamelModel):
     unavailable_reason: str | None = None
     # 随应用预装（exe 旁的 llama.cpp/），不可卸载
     bundled: bool | None = None
+    # 当前版本未安装、但装过旧版本（应用升级改了推理程序版本）：前端据此自动安装新版本
+    previous_version: str | None = None
 
 
 class LlmServerConfig(CamelModel):

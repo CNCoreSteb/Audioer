@@ -295,6 +295,9 @@ const en: Messages = {
     serverRunning: 'Running · {{model}}',
     serverError: 'Error: {{error}}',
     lowVramTitle: 'Low GPU memory: translation will be slower',
+    runtimeAutoUpdate: 'A new version of the inference program is being downloaded and installed ({{size}}); the old version will be removed afterwards',
+    runtimeAutoUpdateFailed: 'Could not update the inference program automatically; retry on the Models page',
+    runtimeAutoUpdated: 'Inference program updated to {{version}}',
     lowVram: 'The translation model needs about {{need}} GB of free GPU memory, but only {{free}} GB was free when it loaded, so the rest runs on the CPU. Close programs using GPU memory and reload, or switch to a smaller translation model.',
     start: 'Load',
     stop: 'Stop',
@@ -331,6 +334,8 @@ const en: Messages = {
     status: {
       setup: 'Runtime not installed',
       installing: 'Installing runtime…',
+      setupUpdate: 'Runtime needs updating',
+      installingUpdate: 'Updating runtime…',
       starting: 'Starting backend…',
       running: 'Running',
       external: 'External backend',
@@ -425,7 +430,17 @@ const en: Messages = {
     stage1: 'Downloading and installing PyTorch (1/2)',
     stage2: 'Installing remaining dependencies (2/2)',
     stage3: 'Finishing…',
-    hint: 'The app starts automatically when done. Closing it midway is safe; you can install again next time.'
+    hint: 'The app starts automatically when done. Closing it midway is safe; you can install again next time.',
+    updateTitle: 'Updating the runtime',
+    updateDesc: 'The new version changed some dependencies. Your runtime (and any runtime components you installed) is updated in place, downloading only what changed.',
+    updateStage1: 'Updating PyTorch',
+    updateStage2: 'Updating dependencies',
+    updateStage3: 'Finishing the update…',
+    updateHint: 'The app starts automatically when done. Closing it midway is safe; the update continues next time.',
+    updateFailed: 'Update failed: {{error}}',
+    retryUpdate: 'Retry update',
+    reinstall: 'Reinstall from scratch',
+    reinstallHint: 'If the update keeps failing, download the whole runtime again (about 3 GB)'
   },
   errors: {
     title: 'An error occurred',

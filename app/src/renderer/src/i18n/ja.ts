@@ -295,6 +295,9 @@ const ja: Messages = {
     serverRunning: '実行中 · {{model}}',
     serverError: 'エラー：{{error}}',
     lowVramTitle: 'GPU メモリ不足のため翻訳が遅くなります',
+    runtimeAutoUpdate: '推論エンジンの新しいバージョンを自動でダウンロード・インストールしています（{{size}}）。完了後、古いバージョンは削除されます',
+    runtimeAutoUpdateFailed: '推論エンジンを自動更新できませんでした。「モデル」ページで再試行してください',
+    runtimeAutoUpdated: '推論エンジンを {{version}} に更新しました',
     lowVram: '翻訳モデルには約 {{need}} GB の空き GPU メモリが必要ですが、読み込み時の空きは {{free}} GB だったため、入りきらない部分は CPU で実行されます。GPU メモリを使っているプログラムを閉じて再読み込みするか、より小さい翻訳モデルに切り替えてください。',
     start: '読み込む',
     stop: '停止',
@@ -331,6 +334,8 @@ const ja: Messages = {
     status: {
       setup: 'ランタイム未インストール',
       installing: 'ランタイムをインストール中…',
+      setupUpdate: 'ランタイムの更新が必要',
+      installingUpdate: 'ランタイムを更新中…',
       starting: 'バックエンド起動中…',
       running: '実行中',
       external: '外部バックエンド',
@@ -425,7 +430,17 @@ const ja: Messages = {
     stage1: 'PyTorch をダウンロード・インストール中（1/2）',
     stage2: '残りの依存関係をインストール中（2/2）',
     stage3: '仕上げ中…',
-    hint: '完了すると自動的に起動します。途中で閉じても問題ありません。次回また始められます。'
+    hint: '完了すると自動的に起動します。途中で閉じても問題ありません。次回また始められます。',
+    updateTitle: '実行環境を更新しています',
+    updateDesc: '新しいバージョンで依存関係が変わりました。既存の実行環境（とインストール済みの実行コンポーネント）をその場で更新し、変更分だけをダウンロードします。',
+    updateStage1: 'PyTorch を更新中',
+    updateStage2: '依存関係を更新中',
+    updateStage3: '更新を完了しています…',
+    updateHint: '完了すると自動的に起動します。途中で閉じても問題ありません。次回起動時に更新を続けます。',
+    updateFailed: '更新に失敗しました：{{error}}',
+    retryUpdate: '更新を再試行',
+    reinstall: '最初からインストールし直す',
+    reinstallHint: '更新が何度も失敗する場合は、実行環境全体（約 3 GB）をダウンロードし直せます'
   },
   errors: {
     title: 'エラーが発生しました',

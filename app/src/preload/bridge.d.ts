@@ -42,8 +42,11 @@ export interface AudioerBridge {
     onState(cb: (state: BackendState) => void): () => void
     getLogs(): Promise<string[]>
     restart(): Promise<void>
-    /** 打包版首次运行：按全局下载源设置安装 Python 运行环境（约 5 GB），完成后自动启动后端 */
-    installRuntime(sources: DownloadSources): Promise<void>
+    /**
+     * 打包版：按全局下载源设置安装 Python 运行环境（首次运行，约 5 GB），或增量更新需要更新的运行环境（应用升级改了依赖），
+     * 完成后自动启动后端；full 为 true 时不做增量更新，整体重新安装到数据目录
+     */
+    installRuntime(sources: DownloadSources, full?: boolean): Promise<void>
     cancelInstall(): Promise<void>
     /** 测试直连与当前国内镜像的速度（约 10–20 秒），返回结果与推荐的模式 */
     measureMirrors(sources: DownloadSources): Promise<{ results: Record<DownloadMode, SourceSpeed>; recommended: DownloadMode }>

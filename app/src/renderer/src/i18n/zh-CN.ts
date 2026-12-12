@@ -291,6 +291,9 @@ const zhCN = {
     serverRunning: '运行中 · {{model}}',
     serverError: '出错：{{error}}',
     lowVramTitle: '显存不足，翻译会变慢',
+    runtimeAutoUpdate: '推理程序有新版本，正在自动下载安装（{{size}}），完成后旧版本会被删除',
+    runtimeAutoUpdateFailed: '推理程序自动更新失败，可在“模型”页面重试',
+    runtimeAutoUpdated: '推理程序已更新到 {{version}}',
     lowVram: '翻译模型约需 {{need}} GB 空闲显存，加载时只有 {{free}} GB，放不下的部分在 CPU 上运行。可关闭占用显存的程序后重新加载，或改用更小的翻译模型',
     start: '加载',
     stop: '停止',
@@ -327,6 +330,8 @@ const zhCN = {
     status: {
       setup: '需要安装运行环境',
       installing: '正在安装运行环境…',
+      setupUpdate: '需要更新运行环境',
+      installingUpdate: '正在更新运行环境…',
       starting: '后端启动中…',
       running: '运行中',
       external: '外部后端',
@@ -421,7 +426,17 @@ const zhCN = {
     stage1: '正在下载并安装 PyTorch（1/2）',
     stage2: '正在安装其余依赖（2/2）',
     stage3: '正在完成安装…',
-    hint: '下载完成后会自动启动。中途关闭应用不会损坏已有数据，下次打开可重新安装。'
+    hint: '下载完成后会自动启动。中途关闭应用不会损坏已有数据，下次打开可重新安装。',
+    updateTitle: '正在更新运行环境',
+    updateDesc: '新版本的依赖有变化。已有的运行环境（及装过的运行组件）在原位置更新，只下载有变化的部分。',
+    updateStage1: '正在更新 PyTorch',
+    updateStage2: '正在更新依赖',
+    updateStage3: '正在完成更新…',
+    updateHint: '完成后会自动启动。中途关闭应用不会损坏已有数据，下次打开会继续更新。',
+    updateFailed: '更新失败：{{error}}',
+    retryUpdate: '重试更新',
+    reinstall: '完整重新安装',
+    reinstallHint: '更新反复失败时，可重新下载完整的运行环境（约 3 GB）'
   },
   errors: {
     title: '出现异常',

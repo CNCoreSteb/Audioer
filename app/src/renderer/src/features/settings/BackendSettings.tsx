@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input'
 import { Slider } from '@/components/ui/slider'
 import { api, currentApi, HttpApi } from '@/lib/api'
 import { cn } from '@/lib/utils'
-import { useBackend } from '@/store/backend'
+import { backendStatusText, useBackend } from '@/store/backend'
 import { useSettings } from '@/store/settings'
 import { Field, Section } from './parts'
 
@@ -37,7 +37,7 @@ export function BackendSettingsSection(): React.JSX.Element {
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <span className="text-muted-foreground">{t('settings.backendStatus')}</span>
             <span className={cn('size-2 rounded-full', STATUS_DOT[state.status])} />
-            <span>{t(`backend.status.${state.status}`)}</span>
+            <span>{backendStatusText(state)}</span>
             {health && (
               <span className="text-muted-foreground font-mono text-xs">
                 {health.device.toUpperCase()}

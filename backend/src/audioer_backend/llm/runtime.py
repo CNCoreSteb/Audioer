@@ -136,6 +136,18 @@ class LlamaRuntime:
     def installed(self) -> bool:
         return self.executable() is not None
 
+    def previous_version(self) -> str | None:
+        """应用升级改了推理程序版本后，之前安装的旧版本（完整安装过的 llama.cpp-<版本> 目录）。
+
+        当前版本未安装时前端据此自动安装新版本（用户之前用过内置翻译），装好后由 _remove_old_builds 删除旧版本。
+        """
+        if self.bundled or self.installed:
+            return None
+        for d in sorted(self.runtimes_dir.glob("llama.cpp-*"), reverse=True):
+            if d != self.install_dir and (d / COMPLETE_MARKER).is_file() and (d / SERVER_EXE).is_file():
+                return d.name.removeprefix("llama.cpp-")
+        return None
+
     def info(self) -> LlmRuntimeInfo:
         reason = self._unavailable_reason()
         if reason:
@@ -156,6 +168,7 @@ class LlamaRuntime:
             error=self._error if status == "error" else None,
             unavailable_reason=reason,
             bundled=True if self.bundled else None,
+            previous_version=self.previous_version() if status == "missing" else None,
         )
 
     # ------------------------------------------------------------ 安装

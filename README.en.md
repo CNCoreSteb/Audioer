@@ -57,6 +57,7 @@ When one is out, it first shows the version, release date and what's new, then l
 
 - **Update automatically** (installer version): downloads the Lite installer (about 130 MB, through the GitHub source in Settings → Downloads) and verifies its SHA-256;
   once you confirm, Audioer closes, asks for administrator permission, installs the update and reopens. Your data folder and the runtime bundled with the Full version are kept.
+  If the new version changes dependencies, the runtime is updated in place when Audioer reopens, downloading only what changed (including the Qwen3-ASR runtime component if you installed it); a new version of the llama.cpp inference program is also installed automatically and the old one removed
 - **Update manually**: opens the download page in your browser
 - **Later**: no more reminders until the next launch; Settings → Updates still shows the new version
 

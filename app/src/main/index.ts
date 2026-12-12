@@ -162,7 +162,7 @@ function registerBackendIpc(): void {
   ipcMain.handle('backend:get-logs', () => backend.getLogs())
   ipcMain.handle('backend:restart', () => backend.restart())
   // 下载源由渲染进程的全局设置传入，主进程只按登记的镜像解析（见 shared/download.ts）
-  ipcMain.handle('backend:install-runtime', (_e, sources: DownloadSources) => backend.installRuntime(sources))
+  ipcMain.handle('backend:install-runtime', (_e, sources: DownloadSources, full?: boolean) => backend.installRuntime(sources, full === true))
   ipcMain.handle('backend:cancel-install', () => backend.cancelInstall())
   ipcMain.handle('backend:measure-mirrors', (_e, sources: DownloadSources) => measureMirrors(sources))
   // 设置页逐个镜像测速；id 为 'direct'（官方源）或镜像 id，自定义 GitHub 代理无效时直接返回不可用

@@ -1,7 +1,7 @@
 /** 托管后端的状态（主进程 -> 渲染进程）。 */
 export type BackendStatus =
-  | 'setup' // 打包版首次运行：尚未安装 Python 运行环境，等待用户选择下载源
-  | 'installing' // 正在安装运行环境
+  | 'setup' // 打包版首次运行：尚未安装 Python 运行环境，等待用户选择下载源；或运行环境需要更新（install.update）
+  | 'installing' // 正在安装 / 更新运行环境
   | 'starting'
   | 'running'
   | 'external'
@@ -27,5 +27,10 @@ export interface BackendState {
     error?: string
     /** 安装位置 */
     target: string
+    /**
+     * 增量更新已有的运行环境（应用升级改了依赖）：界面按当前下载源自动开始，只下载有变化的包；
+     * 此时 stage 1 = 更新 PyTorch（有变化时），2 = 更新其余依赖与运行组件
+     */
+    update?: boolean
   }
 }
