@@ -246,6 +246,17 @@ describe('Updater.install', () => {
     expect(existsSync(opts.pendingFile)).toBe(false)
   })
 
+  it('records the target before launching the installer, which may close the app right away', async () => {
+    let recorded: unknown = null
+    const { updater, opts } = await downloaded({
+      launchInstaller: vi.fn(async () => {
+        recorded = JSON.parse(readFileSync(opts.pendingFile, 'utf8'))
+      })
+    })
+    expect(await updater.install()).toEqual({ ok: true })
+    expect(recorded).toMatchObject({ version: '1.0.2', from: '1.0.1' })
+  })
+
   it('still starts when the installer is locked after the update, and removes it later', async () => {
     const { updater, opts } = await downloaded()
     await updater.install()

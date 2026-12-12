@@ -233,7 +233,7 @@ export class Updater {
   }
 
   /**
-   * 运行已下载的安装程序：结束后端 → 以管理员权限启动安装程序 → 退出应用。
+   * 运行已下载的安装程序：结束后端 → 记录目标版本 → 以管理员权限启动安装程序 → 退出应用。
    * 安装程序没有启动（拒绝了管理员确认等）时恢复后端，回到“等待安装”并返回错误。
    */
   async install(): Promise<{ ok: boolean; error?: UpdateError }> {
@@ -258,13 +258,22 @@ export class Updater {
       await this.opts.afterInstallCancelled().catch(() => undefined)
       return fail(describe(err))
     }
+    // 启动安装程序前先写入记录：安装程序一启动就会结束正在运行的旧应用，可能早于这里得知“已启动”，
+    // 写在之后会丢失记录（重新打开后不提示结果，下载的安装程序也不会被清理）。
+    // 写入失败不影响更新本身（只是少了结果提示），照常继续
+    try {
+      writeFileSync(this.opts.pendingFile, JSON.stringify({ version: release.version, from: this.opts.current, at: this.now() }))
+    } catch {
+      /* 见上 */
+    }
     try {
       await this.opts.launchInstaller(downloaded.file)
     } catch (err) {
+      // 安装程序没有启动：删除记录，否则下次打开会误报“更新没有完成”
+      rmSync(this.opts.pendingFile, { force: true })
       await this.opts.afterInstallCancelled().catch(() => undefined)
       return fail(describe(err))
     }
-    writeFileSync(this.opts.pendingFile, JSON.stringify({ version: release.version, from: this.opts.current, at: this.now() }))
     this.opts.quit()
     return { ok: true }
   }

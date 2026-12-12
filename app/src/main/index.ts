@@ -5,7 +5,8 @@ import { writeFile } from 'node:fs/promises'
 import { mediaExtensions } from '../shared/media'
 import { handleMediaRequest, MEDIA_SCHEME } from './media-protocol'
 import { BackendManager } from './backend'
-import { installMainErrorHandlers, watchWindow } from './errors'
+import { installMainErrorHandlers, sendErrorToRenderer, watchWindow } from './errors'
+import { makeReport } from '../shared/errors'
 import { describeRuntimeSources, measureMirrors, RuntimeInstaller } from './runtime'
 import { probeSource } from './source-probe'
 import { DEFAULT_MIRRORS, normalizeProxyPrefix, probeTarget, resolveSources, type DownloadSources, type SourceCategory } from '../shared/download'
@@ -265,22 +266,43 @@ if (installArg) {
       app.exit(1)
     }
   })
-} else app.whenReady().then(() => {
-  protocol.handle(MEDIA_SCHEME, handleMediaRequest)
-  registerIpc()
-  registerOverlayIpc(() => mainWindow)
-  registerRecordingIpc()
-  registerSecretsIpc()
-  registerSystemAudioCapture()
-  registerBackendIpc()
-  registerUpdateIpc()
-  createWindow()
-  if (!demoMode) void backend.start()
+} else {
+  app
+    .whenReady()
+    .then(() => {
+      // 启动步骤逐个兜底：任何一步抛出都不能阻止创建主窗口，否则应用只剩进程、没有窗口，用户以为没有打开
+      // （更新后重新打开时曾因此出错）。错误先缓存，主窗口加载完成后弹出提示（见 errors.ts）
+      const step = (name: string, fn: () => void): void => {
+        try {
+          fn()
+        } catch (err) {
+          sendErrorToRenderer(makeReport('main', err, `启动步骤 ${name} 失败，相关功能可能不可用`))
+        }
+      }
+      step('registerMediaProtocol', () => protocol.handle(MEDIA_SCHEME, handleMediaRequest))
+      step('registerIpc', registerIpc)
+      step('registerOverlayIpc', () => registerOverlayIpc(() => mainWindow))
+      step('registerRecordingIpc', registerRecordingIpc)
+      step('registerSecretsIpc', registerSecretsIpc)
+      step('registerSystemAudioCapture', registerSystemAudioCapture)
+      step('registerBackendIpc', registerBackendIpc)
+      step('registerUpdateIpc', registerUpdateIpc)
+      createWindow()
+      if (!demoMode) void backend.start()
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
-  })
-})
+      app.on('activate', () => {
+        if (BrowserWindow.getAllWindows().length === 0) createWindow()
+      })
+    })
+    .catch((err: unknown) => {
+      const report = makeReport('main', err)
+      if (mainWindow) return sendErrorToRenderer(report)
+      // 连主窗口都没能创建：没有界面可以提示，用原生对话框说明后退出，不留下没有窗口的进程
+      console.error(report.detail)
+      dialog.showErrorBox('Audioer', `启动失败：\n\n${report.detail}`)
+      app.exit(1)
+    })
+}
 
 // 退出时结束托管的后端（含其下载子进程）
 app.on('before-quit', () => backend.stopSync())
