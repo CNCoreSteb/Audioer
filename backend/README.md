@@ -47,4 +47,5 @@ uv run python scripts/e2e_real.py <语音目录> [--translator-url URL --transla
 - HTTPS 校验使用系统证书库（`truststore`），以兼容做 HTTPS 检查的代理 / 安全软件。
 - `faster_whisper.audio.decode_audio` 与 PyAV 19 不兼容，解码由 `audio.decode_file` 自行实现。
 - Whisper 无上文时容易输出无标点小写文本，引擎会按语种加入风格提示（自动模式先检测语种）。
+- kotoba-whisper v2.0 官方转换版 `config.json` 的 `alignment_heads` 照搬 large-v3，层号超出它的 2 层解码器，计算词级时间戳时 CTranslate2 越界访问、后端进程直接崩溃（退出码 3221225477）；引擎加载时在内存中替换为有效值（`faster_whisper_engine.py` 的 `_ALIGNMENT_HEADS`）。新增 faster-whisper 模型时先核对该字段的层号小于解码器层数。
 - kotoba-whisper v2.2（transformers 说话人分离流程）尚未接入，模型列表中显示为不可用。
