@@ -120,3 +120,35 @@ describe('find & replace', () => {
     expect(segments[2].text).toBe('Hi again')
   })
 })
+
+describe('word timings across merge and split', () => {
+  const w = (text: string, start: number): { text: string; start: number; end: number } => ({ text, start, end: start + 0.5 })
+  const spell = (s: { words?: { text: string }[] }): string | undefined => s.words?.map((x) => x.text).join('')
+  const english = (): Segment[] => [
+    { id: 'a', start: 0, end: 2, text: 'The first.', words: [w('The', 0), w(' first.', 1)] },
+    { id: 'b', start: 2, end: 4, text: 'Second one.', words: [w('Second', 2), w(' one.', 3)] }
+  ]
+
+  it('keeps words spelling the text when merging with a joiner', () => {
+    const [m] = mergeWithNext(english(), 'a', ' ')
+    expect(m.text).toBe('The first. Second one.')
+    expect(spell(m)).toBe(m.text)
+  })
+
+  it('splits a merged segment back at the space without losing word timings', () => {
+    const merged = mergeWithNext(english(), 'a', ' ')
+    for (const at of ['The first.'.length, 'The first. '.length]) {
+      const [a, b] = splitSegment(merged, 'a', at)
+      expect([a.text, b.text]).toEqual(['The first.', 'Second one.'])
+      expect([spell(a), spell(b)]).toEqual([a.text, b.text])
+      expect(a.end).toBe(1.5)
+    }
+  })
+
+  it('handles words with trailing spaces and still interpolates inside a word', () => {
+    const seg: Segment[] = [{ id: 'a', start: 0, end: 2, text: 'one two', words: [w('one ', 0), w('two', 1)] }]
+    const [a, b] = splitSegment(seg, 'a', 3)
+    expect([spell(a), spell(b)]).toEqual(['one', 'two'])
+    expect(splitSegment(seg, 'a', 5).map(spell)).toEqual([undefined, undefined])
+  })
+})

@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, Download, ExternalLink, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
-import { releaseOf, type ReleaseInfo, type UpdateSnapshot } from '@shared/update'
+import { isInstallable, releaseOf, type ReleaseInfo, type UpdateSnapshot } from '@shared/update'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Progress } from '@/components/ui/progress'
@@ -14,9 +14,9 @@ import { useUpdate } from '@/store/update'
 
 const mb = (bytes: number): string => formatSize(bytes / 1048576)
 
-/** 能否在应用内自动更新：安装版，且 Release 中有安装程序与校验文件 */
+/** 能否在应用内自动更新：安装版，且 Release 中有安装程序与它的校验值 */
 export function canAutoUpdate(snapshot: UpdateSnapshot, release: ReleaseInfo): boolean {
-  return snapshot.mode === 'installer' && !!release.installer && !!release.checksums
+  return snapshot.mode === 'installer' && isInstallable(release)
 }
 
 /**

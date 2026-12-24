@@ -11,6 +11,23 @@ function listen<T>(channel: string, cb: (value: T) => void): () => void {
   return () => ipcRenderer.removeListener(channel, handler)
 }
 
+// 关闭窗口前的收尾（见 src/main/close-guard.ts）：先应答表示界面仍有响应，处理完再回报结果
+let beforeClose: (() => Promise<boolean>) | null = null
+let closing = false
+ipcRenderer.on('app:before-close', async () => {
+  ipcRenderer.send('app:close-ack')
+  if (closing) return // 正在等用户选择
+  closing = true
+  let ok = true
+  try {
+    if (beforeClose) ok = await beforeClose()
+  } catch {
+    /* 收尾出错时不阻止关闭 */
+  }
+  closing = false
+  ipcRenderer.send('app:close-result', ok)
+})
+
 const bridge: AudioerBridge = {
   platform: process.platform,
   openMediaFiles: (formats) => ipcRenderer.invoke('dialog:open-media', formats),
@@ -28,6 +45,12 @@ const bridge: AudioerBridge = {
   openDirectory: (title) => ipcRenderer.invoke('dialog:open-directory', title),
   openGgufFile: (title) => ipcRenderer.invoke('dialog:open-gguf', title),
   openDir: (path) => ipcRenderer.invoke('shell:open-dir', path),
+  onBeforeClose: (cb) => {
+    beforeClose = cb
+    return () => {
+      if (beforeClose === cb) beforeClose = null
+    }
+  },
   // 同步读取，渲染进程初始化时就要决定用哪种后端实现
   demo: ipcRenderer.sendSync('app:is-demo-sync') === true,
   backend: {

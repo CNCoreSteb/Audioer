@@ -31,10 +31,15 @@ interface TasksState {
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>()
 /** 防抖期间尚未发出的保存 */
 const pendingSaves = new Map<string, Segment[]>()
+/** 每个任务最近一次修改后的字幕，成功写入后端后移除：非空说明还有修改没有保存（等待中、保存中或失败） */
+const unsaved = new Map<string, Segment[]>()
+/** 正在进行的保存 */
+const inFlight = new Set<Promise<void>>()
 
 function scheduleSave(taskId: string, segments: Segment[]): void {
   clearTimeout(saveTimers.get(taskId))
   pendingSaves.set(taskId, segments)
+  unsaved.set(taskId, segments)
   saveTimers.set(
     taskId,
     setTimeout(() => void flushSave(taskId), 600)
@@ -51,7 +56,39 @@ export async function flushSave(taskId: string): Promise<void> {
   const segments = pendingSaves.get(taskId)
   if (!segments) return
   pendingSaves.delete(taskId)
-  await api.saveSegments(taskId, segments)
+  const saving = saveNow(taskId, segments)
+  inFlight.add(saving)
+  try {
+    await saving
+  } finally {
+    inFlight.delete(saving)
+  }
+}
+
+async function saveNow(taskId: string, segments: Segment[]): Promise<void> {
+  // 保存期间又有修改时 unsaved 里是更新的内容，由它自己的保存负责，这里不能动
+  const isLatest = (): boolean => unsaved.get(taskId) === segments
+  try {
+    await api.saveSegments(taskId, segments)
+    if (isLatest()) unsaved.delete(taskId)
+  } catch (err) {
+    const status = (err as { request?: { status?: number } }).request?.status
+    if (isLatest()) {
+      // 4xx：后端拒绝（任务已删除、正在翻译），重试没有意义。其余情况（后端退出、磁盘错误）放回等待，
+      // 在下次修改、后端重新连接或关闭应用前再保存
+      if (status !== undefined && status < 500) unsaved.delete(taskId)
+      else pendingSaves.set(taskId, segments)
+    }
+    throw err
+  }
+}
+
+/** 保存所有任务的修改（后端重新连接后、关闭应用前）；返回是否已全部保存。后端没有响应时最多等 timeoutMs */
+export async function flushPendingSaves(timeoutMs = 3000): Promise<boolean> {
+  if (!unsaved.size) return true
+  const saves = [...inFlight, ...[...pendingSaves.keys()].map((id) => flushSave(id))]
+  await Promise.race([Promise.allSettled(saves), new Promise((r) => setTimeout(r, timeoutMs))])
+  return !unsaved.size
 }
 
 /** 丢弃等待中的保存（任务即将删除时） */
@@ -59,6 +96,7 @@ export function discardPendingSave(taskId: string): void {
   clearTimeout(saveTimers.get(taskId))
   saveTimers.delete(taskId)
   pendingSaves.delete(taskId)
+  unsaved.delete(taskId)
 }
 
 export const useTasks = create<TasksState>()((set, get) => ({

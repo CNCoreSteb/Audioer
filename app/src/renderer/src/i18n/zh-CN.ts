@@ -342,12 +342,13 @@ const zhCN = {
     restart: '重启后端',
     externalHint: '端口上已有一个不是由本应用启动的后端（例如手动运行的 uv run audioer-backend），正在直接使用它；数据目录与重启需在该后端处管理。',
     dataDir: '数据目录',
-    dataDirHint: '模型、任务记录与录音都保存在这里。默认是程序运行目录下的 data 文件夹。更改后会重启后端，已下载的模型不会自动迁移（可手动移动 models 文件夹）。',
+    dataDirHint: '模型、任务记录与录音都保存在这里。默认是程序运行目录下的 data 文件夹。更改后会重启后端，已下载的模型不会自动迁移（可手动移动 models 文件夹），运行环境留在原处继续使用。',
     dataDirExternal: '外部后端正在使用的数据目录。',
     chooseDataDir: '选择数据目录',
     changeDataDir: '更改…',
     resetDataDir: '恢复默认',
     dataDirChanged: '数据目录已更改，后端已重启',
+    dataDirInsideApp: '程序目录内的文件夹在升级或卸载时会被删除，不能用作数据目录（程序目录下的 data 文件夹除外），请选择其他位置',
     openFolder: '打开文件夹',
     threads: '下载线程数',
     threadsHint: '大文件分段并行下载；网络较差或被限速时可适当调低。中断后再次下载会从断点继续。',
@@ -566,6 +567,15 @@ const zhCN = {
     updated: '已更新到 {{version}}',
     updateFailed: '更新到 {{version}} 没有完成',
     updateFailedHint: '安装程序可能没有运行成功，可以在“设置 → 更新”中重试，或手动下载安装'
+  },
+  // 内容还没有保存时的询问（UnsavedDialog）；live / discard 的键为触发原因
+  unsaved: {
+    liveTitle: '实时转写记录还没有保存',
+    live: { start: '开始新的转写会清空上次的记录。', close: '退出后这些记录会丢失。', install: '安装更新会关闭应用，这些记录会丢失。' },
+    editsTitle: '有字幕修改没能保存',
+    editsHint: '后端没有响应或保存失败，现在离开会丢失最近的修改。可以先取消，等后端恢复后再试。',
+    discard: { start: '不保存，直接开始', close: '不保存，直接退出', install: '不保存，继续安装' },
+    saveFailed: '保存失败'
   },
   common: { cancel: '取消', close: '关闭', ok: '确定' }
 }

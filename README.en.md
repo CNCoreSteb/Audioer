@@ -135,7 +135,7 @@ Switch to China mirrors in Settings → Downloads if you are in mainland China, 
 Use a smaller model (Qwen3-ASR 0.6B, Whisper turbo); the Models page lists the VRAM each model needs. Without an NVIDIA GPU, models run on the CPU. If there isn't enough free GPU memory when the translation model loads, the part that doesn't fit runs on the CPU (you'll see “Low GPU memory: translation will be slower”); close programs using GPU memory, then stop and reload the translation model on the Models page, or switch to Index-Translate 2B.
 
 **Where are models and recordings stored?**
-In the data folder — `data\` inside the install folder for the installer, `data\` next to the app for the portable versions. You can change it in Settings → Backend. After uninstalling, delete the remaining `data\` in the install folder if you no longer need it.
+In the data folder — `data\` inside the install folder for the installer, `data\` next to the app for the portable versions. You can change it in Settings → Backend (not to another place inside the app folder, which is deleted on upgrade; move downloaded models yourself, the runtime stays where it is). After uninstalling, delete the remaining `data\` in the install folder if you no longer need it.
 
 **Can it capture system audio?**
 Yes. "System audio" captures everything your PC plays (WASAPI loopback) without a virtual audio device.

@@ -1,5 +1,7 @@
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
-import { mkdirSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
 import { app } from 'electron'
 import type { BackendState } from '../shared/backend'
 import { resolveSources, type DownloadSources } from '../shared/download'
@@ -53,6 +55,31 @@ function killTree(pid: number): void {
   }
 }
 
+/**
+ * 删除后端的“正在处理的任务”记录（后端 tasks.py 的 RUNNING_FILE，文件名须一致）。
+ * 后端启动时如果它还在，会认为上次处理该任务时崩溃了，不再自动重跑；由本应用主动结束后端时不是崩溃，
+ * 须删除记录，被中断的任务下次启动才会照常继续。后端自己意外退出时不能调用。
+ */
+function clearRunningMarker(dir: string | undefined): void {
+  if (!dir) return
+  try {
+    rmSync(join(dir, 'running-task.json'), { force: true })
+  } catch {
+    /* 删除失败时该任务需要用户手动重试 */
+  }
+}
+
+/** 手动启动的后端把令牌写在数据目录的 .audioer-token 中（后端 net.py 的 TOKEN_FILE） */
+function readTokenFile(dir: string | undefined): string | undefined {
+  if (!dir) return undefined
+  try {
+    const token = readFileSync(join(dir, '.audioer-token'), 'utf8').trim()
+    return /^[0-9a-f]{16,}$/.test(token) ? token : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export class BackendManager {
   private child: ChildProcess | null = null
   private log: string[] = []
@@ -100,7 +127,7 @@ export class BackendManager {
   async start(): Promise<void> {
     if (this.child || this.state.status === 'starting' || this.state.status === 'installing') return
     this.stopping = false
-    this.set({ status: 'starting', url: this.url, managed: true, dataDir: dataDir() })
+    this.set({ status: 'starting', url: this.url, managed: true, dataDir: dataDir(), token: undefined })
 
     const existing = await probe(this.url)
     if (existing) {
@@ -108,9 +135,10 @@ export class BackendManager {
         this.appendLog(`[audioer] 发现上次遗留的后端进程（pid ${existing.pid}），正在结束…`)
         killTree(existing.pid)
         for (let i = 0; i < 20 && (await probe(this.url, 500)); i++) await sleep(250)
+        clearRunningMarker(existing.dataDir)
       } else {
         this.appendLog(`[audioer] 端口上已有后端在运行，直接使用：${this.url}`)
-        this.set({ status: 'external', managed: false, dataDir: existing.dataDir ?? '' })
+        this.set({ status: 'external', managed: false, dataDir: existing.dataDir ?? '', token: readTokenFile(existing.dataDir) })
         return
       }
     }
@@ -159,6 +187,8 @@ export class BackendManager {
     }
 
     this.appendLog(`[audioer] 启动后端：${command} ${args.join(' ')}（数据目录 ${data}）`)
+    // 每次启动随机生成，只经环境变量与 IPC 传递，不写入磁盘与日志
+    const token = randomBytes(24).toString('hex')
     const child = spawn(command, args, {
       cwd,
       env: {
@@ -167,6 +197,7 @@ export class BackendManager {
         AUDIOER_DATA_DIR: data,
         AUDIOER_PORT: String(getConfig().port),
         AUDIOER_INSTANCE: getConfig().instance,
+        AUDIOER_TOKEN: token,
         // Windows 控制台默认 GBK；统一用 UTF-8 输出，日志才能正确显示中文
         PYTHONUTF8: '1',
         PYTHONIOENCODING: 'utf-8',
@@ -202,7 +233,7 @@ export class BackendManager {
     while (this.child === child) {
       const health = await probe(this.url)
       if (health && health.instance === getConfig().instance) {
-        this.set({ status: 'running', dataDir: health.dataDir ?? data })
+        this.set({ status: 'running', dataDir: health.dataDir ?? data, token })
         return
       }
       await sleep(HEALTH_INTERVAL)
@@ -252,13 +283,15 @@ export class BackendManager {
   async stop(): Promise<void> {
     const child = this.child
     if (!child?.pid) {
-      if (this.state.status !== 'external') this.set({ status: 'stopped' })
+      // 没有后端可结束。复用外部后端、等待或正在安装运行环境时保持原状态，否则安装界面会消失
+      if (!['external', 'setup', 'installing'].includes(this.state.status)) this.set({ status: 'stopped' })
       return
     }
     this.stopping = true
     const exited = new Promise<void>((r) => child.once('exit', () => r()))
     killTree(child.pid)
     await Promise.race([exited, sleep(5000)])
+    clearRunningMarker(this.state.dataDir)
     this.child = null
     this.set({ status: 'stopped' })
   }
@@ -268,11 +301,12 @@ export class BackendManager {
     await this.start()
   }
 
-  /** 应用退出时同步结束后端（before-quit 中不能可靠地等待异步操作）。 */
+  /** 应用退出时同步结束后端（will-quit 中不能可靠地等待异步操作）。 */
   stopSync(): void {
     if (this.child?.pid) {
       this.stopping = true
       killTree(this.child.pid)
+      clearRunningMarker(this.state.dataDir)
       this.child = null
     }
   }

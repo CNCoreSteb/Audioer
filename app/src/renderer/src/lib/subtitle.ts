@@ -20,7 +20,10 @@ export function textWidth(text: string): number {
   return w
 }
 
-const BREAK_AFTER = /[，。！？、；：,.!?;:\s]/
+/** ch 之后可以换行：全角标点、空白，以及后面不是西文的半角标点（3.5、1,000、12:30 中间不能断） */
+function canBreakAfter(ch: string, next: string): boolean {
+  return /[，。！？、；：\s]/.test(ch) || (/[,.!?;:]/.test(ch) && (/\s/.test(next) || CJK.test(next)))
+}
 
 /**
  * Split a cue into at most two balanced lines.
@@ -39,7 +42,7 @@ export function wrapCue(text: string, maxLineWidth: number): string {
     acc += textWidth(chars[i])
     const ch = chars[i]
     const next = chars[i + 1]
-    const atPunct = BREAK_AFTER.test(ch)
+    const atPunct = canBreakAfter(ch, next)
     const cjkBoundary = CJK.test(ch) || CJK.test(next)
     if (!atPunct && !cjkBoundary) continue // never split inside a Latin word
     const balance = Math.abs(total / 2 - acc)

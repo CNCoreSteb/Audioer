@@ -15,6 +15,8 @@ export interface BackendState {
   managed: boolean
   /** 后端实际使用的数据目录（外部后端以其 health 回报为准） */
   dataDir: string
+  /** 访问后端的令牌：界面的每个请求都要携带（见后端 net.LocalOnlyMiddleware）；取不到时为空，后端会拒绝访问 */
+  token?: string
   /** 出错原因（中文，可直接展示） */
   error?: string
   /** 运行环境安装进度（setup / installing 时有效） */

@@ -75,10 +75,20 @@ export function splitSegment(segments: Segment[], id: string, at: number): Segme
       pos += s.words[k].text.length
       k++
     }
-    if (pos === at || k === s.words.length) {
-      // Split falls on a word boundary
-      leftWords = s.words.slice(0, k)
-      rightWords = s.words.slice(k)
+    let boundary = pos === at || k === s.words.length
+    if (!boundary) {
+      // 西文词的文字带空格：光标落在词间空白处也算词边界
+      const word = s.words[k].text
+      if (!word.slice(0, at - pos).trim()) boundary = true
+      else if (!word.slice(at - pos).trim()) {
+        k++
+        boundary = true
+      }
+    }
+    if (boundary) {
+      // Split falls on a word boundary。两段文字的首尾空白已去掉，词也要一致，否则与文字对不上
+      leftWords = s.words.slice(0, k).map((w, i) => (i === k - 1 ? { ...w, text: w.text.trimEnd() } : w))
+      rightWords = s.words.slice(k).map((w, i) => (i === 0 ? { ...w, text: w.text.trimStart() } : w))
       splitTime = leftWords.length ? leftWords[leftWords.length - 1].end : s.start
     } else {
       // Inside a word: interpolate within it and drop word timings
@@ -108,7 +118,9 @@ export function mergeWithNext(segments: Segment[], id: string, joiner = '', tran
   if (idx < 0 || idx >= segments.length - 1) return segments
   const a = segments[idx]
   const b = segments[idx + 1]
-  const words = a.words && b.words ? [...a.words, ...b.words] : undefined
+  // 连接符并入后一段的第一个词：所有词连起来必须等于文字，编辑与再次拆分时据此判断词时间戳是否有效
+  const words =
+    a.words && b.words ? [...a.words, ...b.words.map((w, i) => (i === 0 ? { ...w, text: joiner + w.text } : w))] : undefined
   const merged: Segment = {
     ...a,
     end: b.end,

@@ -5,6 +5,8 @@
 // - Files: stubs the native open dialog with every media file in <media-dir> and walks the editor.
 // Saves screenshots; exits non-zero on renderer errors or failed checks.
 import { _electron as electron } from 'playwright-core'
+import { spawn } from 'node:child_process'
+import { createRequire } from 'node:module'
 import { readdirSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { makeTestProfile } from './test-profile.mjs'
@@ -101,6 +103,43 @@ await win.waitForTimeout(500)
 check(!(await win.getByRole('button', { name: '悬浮字幕' }).getAttribute('class')).includes('bg-primary'), 'overlay toggle reflects closed overlay')
 check((await win.locator('p.text-\\[17px\\]').count()) === 0, 'live view cleared after saving')
 
+// ---------------- 未保存的实时记录：开始新的转写、关闭窗口之前都要询问 ----------------
+const recordButton = win.locator('button.rounded-full.size-14')
+const unsavedDialog = win.getByTestId('unsaved-dialog')
+const visible = (locator, timeout = 3000) => locator.waitFor({ state: 'visible', timeout }).then(() => true, () => false)
+const recordSomething = async () => {
+  await recordButton.click()
+  await win.locator('p.text-\\[17px\\]').first().waitFor({ timeout: 15000 })
+  await win.waitForTimeout(4000)
+  await recordButton.click()
+  await win.getByRole('button', { name: '保存为任务' }).waitFor({ timeout: 10000 })
+}
+const closeWindow = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close())
+await recordSomething()
+await recordButton.click()
+check(await visible(unsavedDialog), 'starting again asks about the unsaved transcript')
+await win.waitForTimeout(300)
+await shot('04b-unsaved')
+await unsavedDialog.getByRole('button', { name: '取消' }).click()
+check((await win.locator('p.text-\\[17px\\]').count()) >= 1, 'cancelling keeps the transcript')
+await closeWindow()
+check(await visible(unsavedDialog.getByText('退出后这些记录会丢失')), 'closing the window asks about the unsaved transcript')
+await unsavedDialog.getByRole('button', { name: '取消' }).click()
+await win.waitForTimeout(300)
+check(await win.getByRole('button', { name: '保存为任务' }).isVisible(), 'cancelling keeps the window open')
+
+// 同一用户配置再次启动：直接退出，不影响正在运行的窗口
+const second = spawn(createRequire(import.meta.url)('electron'), ['.', profile.arg], {
+  cwd: resolve(import.meta.dirname, '..'),
+  env: { ...process.env, AUDIOER_DEMO: '1' },
+  stdio: 'ignore'
+})
+const secondExit = await Promise.race([new Promise((r) => second.once('exit', r)), win.waitForTimeout(10000).then(() => 'timeout')])
+if (secondExit === 'timeout') second.kill()
+check(secondExit === 0, `second instance exits on its own (${secondExit})`)
+check((await app.windows()).length === 1, 'only one window stays open')
+await win.getByRole('button', { name: '清空' }).click()
+
 // ---------------- Files ----------------
 await win.keyboard.press('Control+o')
 await win.waitForSelector('[role="dialog"]')
@@ -120,6 +159,21 @@ await win.keyboard.press('Space')
 await win.locator('p.cursor-text').nth(2).click()
 await win.waitForTimeout(200)
 await shot('08-editing')
+// 编辑中滚动列表：正在编辑的行离开可见范围也不能丢掉输入
+await win.keyboard.type('未提交的草稿')
+const scrollList = (toEnd) =>
+  win.locator('textarea').first().evaluate((el, end) => {
+    const list = el.closest('.overflow-y-auto')
+    list.scrollTop = end ? list.scrollHeight : 0
+    return list.scrollHeight - list.clientHeight
+  }, toEnd)
+const scrollable = await scrollList(true)
+await win.waitForTimeout(500)
+const rowsAtEnd = await win.locator('p.cursor-text').count()
+await scrollList(false)
+await win.waitForTimeout(300)
+check(scrollable > 1000 && rowsAtEnd > 0, `transcript is long enough to scroll the edited row away (${scrollable}px)`)
+check((await win.locator('textarea').first().inputValue()).includes('未提交的草稿'), 'draft survives scrolling away')
 await win.keyboard.press('Escape')
 
 // ---------------- Task actions：每个任务可单独重命名 / 翻译 / 改设置重新转写 / 删除 ----------------
@@ -344,7 +398,14 @@ await win.getByRole('button', { name: '实时' }).first().click()
 await win.waitForTimeout(300)
 await shot('11-live-dark')
 
-await app.close()
+// 关闭窗口时选择不保存：应用正常退出
+await recordSomething()
+const exited = app.waitForEvent('close', { timeout: 10000 }).then(() => true, () => false)
+await closeWindow()
+// 点击后窗口随即关闭，Playwright 可能来不及确认点击完成：以应用是否退出为准
+await unsavedDialog.getByRole('button', { name: '不保存，直接退出' }).click().catch(() => {})
+check(await exited, 'app exits after discarding the transcript')
+if (!(await exited)) await app.close()
 profile.cleanup()
 if (errors.length) {
   console.error('Errors:\n' + errors.join('\n'))

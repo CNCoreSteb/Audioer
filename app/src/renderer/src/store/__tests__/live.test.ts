@@ -1,24 +1,46 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { LiveConfig, LiveTranslationSettings } from '@shared/realtime'
+import type { LiveConfig, LiveEvent, LiveTranslationSettings } from '@shared/realtime'
 
 // 实时 store 用到的 api.startLive 与音频采集都依赖浏览器环境，替换为假实现
 const started: LiveConfig[] = []
 const updates: LiveTranslationSettings[] = []
+/** 当前会话的事件回调：测试用它模拟后端推送 */
+let emit: (e: LiveEvent) => void = () => {}
+const importLiveSession = vi.fn(async (_input: { segments: unknown[] }) => ({ id: 'saved' }))
+const capture = vi.hoisted(() => ({ stopped: 0, recording: null as Blob | null, onStart: () => {} }))
 vi.mock('@/lib/api', () => ({
   api: {
-    startLive: vi.fn(async (config: LiveConfig) => {
+    importLiveSession,
+    startLive: vi.fn(async (config: LiveConfig, onEvent: (e: LiveEvent) => void) => {
       started.push(config)
+      emit = onEvent
       return { sendAudio: () => {}, updateTranslation: (s: LiveTranslationSettings) => updates.push(s), stop: async () => {} }
     })
   }
 }))
+vi.mock('sonner', () => ({ toast: { error: vi.fn() } }))
 vi.mock('@/lib/audio/capture', () => ({
-  AudioCapture: { start: vi.fn(async () => ({ onEnded: () => {}, stop: async () => null })) },
+  AudioCapture: {
+    start: vi.fn(async () => {
+      capture.onStart()
+      return {
+        onEnded: () => {},
+        stop: async () => {
+          capture.stopped++
+          return capture.recording
+        }
+      }
+    })
+  },
   CaptureError: class extends Error {}
 }))
 
 const { useLive } = await import('../live')
 const { useSettings } = await import('../settings')
+const { useUnsaved } = await import('../unsaved')
+
+const tick = (): Promise<void> => new Promise((r) => setTimeout(r))
+const final = (id: string): LiveEvent => ({ type: 'final', segment: { id, start: 0, end: 1, text: id } }) as LiveEvent
 
 describe('live store: translation settings during a session', () => {
   beforeEach(() => {
@@ -61,5 +83,122 @@ describe('live store: translation settings during a session', () => {
     useSettings.getState().setLive({ translate: true }) // 值没变
     expect(updates).toEqual([])
     await useLive.getState().stop()
+  })
+})
+
+describe('live store: lost connection', () => {
+  beforeEach(() => {
+    useLive.getState().clear()
+    capture.stopped = 0
+    capture.recording = null
+    capture.onStart = () => {}
+  })
+
+  const lose = (): void => {
+    emit({ type: 'error', message: '连接已断开' })
+    emit({ type: 'ended' })
+  }
+
+  it('stops capturing, keeps the transcript and shows why', async () => {
+    await useLive.getState().start()
+    emit(final('a'))
+    lose()
+    await tick()
+    const s = useLive.getState()
+    expect(s.status).toBe('idle')
+    expect(capture.stopped).toBe(1)
+    expect(s.finished?.segments).toHaveLength(1)
+    expect([s.error, s.errorDetail]).toEqual(['backend', '连接已断开'])
+  })
+
+  it('keeps a recording without text only when the connection was lost', async () => {
+    capture.recording = new Blob(['x'])
+    await useLive.getState().start()
+    lose()
+    await tick()
+    expect(useLive.getState().finished?.recording).toBe(capture.recording)
+    useLive.getState().clear()
+
+    await useLive.getState().start()
+    const stopping = useLive.getState().stop()
+    emit({ type: 'ended' }) // 正常停止时后端也会发 ended
+    await stopping
+    expect(useLive.getState().finished).toBeNull()
+  })
+
+  it('fails to start when the connection is lost while opening the audio source', async () => {
+    capture.onStart = lose
+    await useLive.getState().start()
+    expect(useLive.getState()).toMatchObject({ status: 'idle', error: 'backend', errorDetail: '连接已断开' })
+    expect(capture.stopped).toBe(1)
+  })
+})
+
+describe('live store: unsaved transcript', () => {
+  const { answer } = useUnsaved.getState()
+
+  beforeEach(async () => {
+    useLive.getState().clear()
+    capture.recording = null
+    capture.onStart = () => {}
+    importLiveSession.mockClear()
+    await useLive.getState().start()
+    emit(final('old'))
+    await useLive.getState().stop()
+    started.length = 0
+  })
+
+  it('asks before a new session replaces it', async () => {
+    const cancelled = useLive.getState().start()
+    expect(useUnsaved.getState().prompt).toEqual({ kind: 'live', reason: 'start' })
+    answer('cancel')
+    await cancelled
+    expect(started).toHaveLength(0)
+    expect(useLive.getState().finished?.segments).toHaveLength(1)
+
+    const discarded = useLive.getState().start()
+    answer('discard')
+    await discarded
+    expect(useLive.getState()).toMatchObject({ status: 'running', segments: [] })
+    expect(importLiveSession).not.toHaveBeenCalled()
+    await useLive.getState().stop()
+  })
+
+  it('saves it first when asked to, and stays put when saving fails', async () => {
+    importLiveSession.mockRejectedValueOnce(new Error('无法连接后端服务'))
+    const failed = useLive.getState().start()
+    answer('save')
+    await failed
+    expect(started).toHaveLength(0)
+    expect(useLive.getState().finished).not.toBeNull()
+
+    const saved = useLive.getState().start()
+    answer('save')
+    await saved
+    expect(importLiveSession).toHaveBeenCalledTimes(2)
+    expect(useLive.getState().status).toBe('running')
+    await useLive.getState().stop()
+  })
+
+  it('ends a running session before saving when the app is closing', async () => {
+    useLive.getState().clear()
+    await useLive.getState().start()
+    expect(await useLive.getState().resolveUnsaved('close')).toBe(true) // 还没有内容，不打扰
+    emit(final('new'))
+    const leaving = useLive.getState().resolveUnsaved('close')
+    answer('save')
+    expect(await leaving).toBe(true)
+    expect(importLiveSession.mock.calls[0][0].segments).toHaveLength(1)
+    expect(useLive.getState()).toMatchObject({ status: 'idle', finished: null })
+  })
+
+  it('treats a second request as cancelling the first', async () => {
+    const start = useLive.getState().start()
+    const close = useLive.getState().resolveUnsaved('close')
+    await start
+    expect(started).toHaveLength(0)
+    expect(useUnsaved.getState().prompt?.reason).toBe('close')
+    answer('discard')
+    expect(await close).toBe(true)
   })
 })

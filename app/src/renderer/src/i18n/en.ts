@@ -346,12 +346,13 @@ const en: Messages = {
     restart: 'Restart backend',
     externalHint: 'A backend not started by this app is already listening (e.g. a manual “uv run audioer-backend”), so it is used as-is; manage its data directory and restarts there.',
     dataDir: 'Data directory',
-    dataDirHint: 'Models, task history and recordings live here. Defaults to the data folder next to the app. Changing it restarts the backend; downloaded models are not moved automatically (move the models folder yourself).',
+    dataDirHint: 'Models, task history and recordings live here. Defaults to the data folder next to the app. Changing it restarts the backend; downloaded models are not moved automatically (move the models folder yourself), and the runtime stays where it is.',
     dataDirExternal: 'Data directory used by the external backend.',
     chooseDataDir: 'Choose data directory',
     changeDataDir: 'Change…',
     resetDataDir: 'Reset to default',
     dataDirChanged: 'Data directory changed; backend restarted',
+    dataDirInsideApp: 'Folders inside the app folder are deleted on upgrade or uninstall and cannot be used (except its data folder). Choose another location.',
     openFolder: 'Open folder',
     threads: 'Download threads',
     threadsHint: 'Large files are downloaded in parallel segments; lower this on slow or throttled networks. Interrupted downloads resume where they stopped.',
@@ -570,6 +571,15 @@ const en: Messages = {
     updated: 'Updated to {{version}}',
     updateFailed: 'Updating to {{version}} did not finish',
     updateFailedHint: 'The installer may not have run successfully. Try again in Settings → Updates, or download and install it manually'
+  },
+  // 内容还没有保存时的询问（UnsavedDialog）；live / discard 的键为触发原因
+  unsaved: {
+    liveTitle: 'Live transcript not saved',
+    live: { start: 'Starting a new session clears the previous transcript.', close: 'This transcript will be lost when you quit.', install: 'Installing the update closes the app and this transcript will be lost.' },
+    editsTitle: 'Some subtitle edits could not be saved',
+    editsHint: 'The backend is not responding or saving failed. Leaving now loses your latest edits. You can cancel and try again once the backend is back.',
+    discard: { start: 'Start without saving', close: 'Quit without saving', install: 'Install without saving' },
+    saveFailed: 'Could not save'
   },
   common: { cancel: 'Cancel', close: 'Close', ok: 'OK' }
 }

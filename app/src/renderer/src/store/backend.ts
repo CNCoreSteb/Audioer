@@ -35,7 +35,7 @@ export const useBackend = create<BackendStore>()((set, get) => ({
       reportError('backend', state.error ?? 'backend error')
     }
     if (state.status === 'running' || state.status === 'external') {
-      const ok = await connectBackend(state.url)
+      const ok = await connectBackend(state.url, state.token)
       // 连接期间状态可能已变化（例如又被重启），以最新状态为准
       if (get().state?.url !== state.url) return
       set((s) => ({

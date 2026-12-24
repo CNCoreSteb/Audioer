@@ -56,3 +56,18 @@ describe('exports', () => {
     expect(toPlainText([seg(0, 1, 'One.'), seg(5, 6, 'Two.')])).toBe('One.\n\nTwo.\n')
   })
 })
+
+describe('wrapCue: numbers', () => {
+  it('never breaks inside decimals, thousands or times', () => {
+    const texts = ['今年的营业收入同比增长了3.5个百分点左右', '一共花掉了大约1,000,000元人民币左右', '会议改到下午12:30在三楼会议室举行']
+    for (const text of texts) {
+      for (let width = 4; width < 20; width++) {
+        const lines = wrapCue(text, width).split('\n')
+        expect(lines.join('')).toBe(text)
+        for (const n of ['3.5', '1,000,000', '12:30'].filter((x) => text.includes(x))) {
+          expect(lines.some((l) => l.includes(n)), `${width}: ${lines.join(' | ')}`).toBe(true)
+        }
+      }
+    }
+  })
+})

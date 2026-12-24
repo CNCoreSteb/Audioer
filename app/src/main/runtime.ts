@@ -9,7 +9,7 @@ import {
   type RuntimeSources,
   type SourceSpeed
 } from '../shared/download'
-import { dataDir } from './config'
+import { dataDir, getConfig, saveConfig } from './config'
 import {
   componentManifests,
   componentMarker,
@@ -103,8 +103,16 @@ export function offlineLlamaDir(): string {
   return join(dirname(process.execPath), 'llama.cpp')
 }
 
+/** 应用内安装的运行环境：默认在数据目录下；更改过数据目录时仍使用原来位置的（已被删除则回到默认位置） */
 export function installedRuntimeDir(): string {
-  return join(dataDir(), 'runtime')
+  const kept = getConfig().runtimeDir
+  return kept && existsSync(kept) ? kept : join(dataDir(), 'runtime')
+}
+
+/** 更改数据目录之前调用：记下现有运行环境的位置，之后继续使用 */
+export function keepRuntimeDir(): void {
+  const dir = installedRuntimeDir()
+  if (existsSync(dir)) saveConfig({ runtimeDir: dir })
 }
 
 /**
@@ -114,7 +122,8 @@ export function installedRuntimeDir(): string {
 export function inspectRuntime(): RuntimeCheck {
   const { requirements, components } = bundledPaths()
   if (!existsSync(requirements)) return { ready: null, update: null }
-  return inspectRuntimes([offlineRuntimeDir(), installedRuntimeDir()], requirements, components)
+  const dirs = new Set([offlineRuntimeDir(), installedRuntimeDir(), join(dataDir(), 'runtime')])
+  return inspectRuntimes([...dirs], requirements, components)
 }
 
 /** 启动后端的命令与环境变量（打包版）。 */

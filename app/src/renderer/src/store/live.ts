@@ -1,5 +1,7 @@
 import { create } from 'zustand'
+import { toast } from 'sonner'
 import type { LiveConfig, LiveEvent, LiveSegment, LiveTranslationSettings } from '@shared/realtime'
+import i18n from '@/i18n'
 import { api, type LiveSession } from '@/lib/api'
 import { AudioCapture, CaptureError, type CaptureErrorCode } from '@/lib/audio/capture'
 import { meterLevel } from '@/lib/audio/pcm'
@@ -7,6 +9,7 @@ import { fileToPicked, isElectron } from '@/lib/platform'
 import { useModels } from './models'
 import { useSettings } from './settings'
 import { useTasks } from './tasks'
+import { askUnsaved, type LeaveReason } from './unsaved'
 import { currentTranslator } from '@/lib/translator'
 
 export type LiveStatus = 'idle' | 'starting' | 'running' | 'stopping'
@@ -35,6 +38,8 @@ interface LiveState {
   start: () => Promise<void>
   stop: () => Promise<void>
   clear: () => void
+  /** 即将丢弃当前记录（开始新的转写、关闭应用等）时询问用户；返回 false 表示取消，不要继续 */
+  resolveUnsaved: (reason: LeaveReason) => Promise<boolean>
   saveAsTask: () => Promise<string | null>
   setOverlayOpen: (open: boolean) => void
 }
@@ -43,6 +48,10 @@ let capture: AudioCapture | null = null
 let session: LiveSession | null = null
 /** 会话进行中监听翻译设置的变化（见 watchTranslation），会话结束时取消 */
 let unwatchTranslation: (() => void) | null = null
+/** 会话被后端结束或连接断开（不是用户点击停止） */
+let sessionLost = false
+/** 正在进行的停止操作：重复调用 stop 时等待同一次 */
+let stopping: Promise<void> | null = null
 
 /** 当前的翻译设置：开关、目标语言与翻译服务。开始会话与会话中途更新共用 */
 function translationSettings(): LiveTranslationSettings {
@@ -118,7 +127,41 @@ export const useLive = create<LiveState>()((set, get) => {
       case 'error':
         set({ error: 'backend', errorDetail: e.message })
         break
+      case 'ended':
+        // 正常停止时状态已是 stopping；还在转写就收到，说明连接断开了：结束采集并保留已有内容。
+        // 仍在 starting（等待选择音源等）时由 start 检查 sessionLost
+        if (get().status === 'stopping') break
+        sessionLost = true
+        void get().stop()
+        break
     }
+  }
+
+  const finishSession = async (): Promise<void> => {
+    set({ status: 'stopping' })
+    stopWatchingTranslation()
+    const startedAt = get().startedAt ?? Date.now()
+    const recording = (await capture?.stop()) ?? null
+    capture = null
+    await session?.stop()
+    session = null
+    const { segments } = get()
+    set({
+      status: 'idle',
+      partial: null,
+      level: 0,
+      // 正常停止却没有字幕说明没有人说话，不必保留；连接断开时录音里可能有还没识别的内容，保存后可重新转写
+      finished:
+        segments.length || (recording && sessionLost)
+          ? {
+              segments,
+              recording,
+              duration: (Date.now() - startedAt) / 1000,
+              startedAt,
+              language: useSettings.getState().live.language
+            }
+          : null
+    })
   }
 
   return {
@@ -135,7 +178,12 @@ export const useLive = create<LiveState>()((set, get) => {
 
     start: async () => {
       if (get().status !== 'idle') return
+      if (get().finished) {
+        if (!(await get().resolveUnsaved('start'))) return
+        if (get().status !== 'idle') return // 等待选择期间已经开始
+      }
       const { live } = useSettings.getState()
+      sessionLost = false
       set({
         status: 'starting',
         error: null,
@@ -162,10 +210,12 @@ export const useLive = create<LiveState>()((set, get) => {
             set({ level: target > prev ? target : prev * 0.8 + target * 0.2 })
           }
         })
+        if (sessionLost) throw new Error(get().errorDetail ?? '')
         capture.onEnded(() => void get().stop())
         set({ status: 'running', startedAt: Date.now() })
       } catch (err) {
         stopWatchingTranslation()
+        await capture?.stop().catch(() => {})
         await session?.stop().catch(() => {})
         session = null
         capture = null
@@ -175,32 +225,30 @@ export const useLive = create<LiveState>()((set, get) => {
     },
 
     stop: async () => {
-      if (get().status !== 'running') return
-      set({ status: 'stopping' })
-      stopWatchingTranslation()
-      const startedAt = get().startedAt ?? Date.now()
-      const recording = (await capture?.stop()) ?? null
-      capture = null
-      await session?.stop()
-      session = null
-      const { segments } = get()
-      set({
-        status: 'idle',
-        partial: null,
-        level: 0,
-        finished: segments.length
-          ? {
-              segments,
-              recording,
-              duration: (Date.now() - startedAt) / 1000,
-              startedAt,
-              language: useSettings.getState().live.language
-            }
-          : null
-      })
+      if (get().status === 'running') {
+        stopping = finishSession().finally(() => {
+          stopping = null
+        })
+      }
+      await stopping
     },
 
     clear: () => set({ segments: [], partial: null, finished: null, error: null, errorDetail: null }),
+
+    resolveUnsaved: async (reason) => {
+      const { status, segments, finished } = get()
+      if (!finished && (status === 'idle' || !segments.length)) return true
+      const choice = await askUnsaved({ kind: 'live', reason })
+      if (choice !== 'save') return choice === 'discard'
+      try {
+        await get().stop() // 仍在转写时先结束，等剩余的句子定稿
+        await get().saveAsTask()
+        return true
+      } catch (err) {
+        toast.error(i18n.t('unsaved.saveFailed'), { description: err instanceof Error ? err.message : String(err) })
+        return false
+      }
+    },
 
     saveAsTask: async () => {
       const f = get().finished

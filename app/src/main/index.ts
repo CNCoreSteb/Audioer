@@ -7,12 +7,13 @@ import { handleMediaRequest, MEDIA_SCHEME } from './media-protocol'
 import { BackendManager } from './backend'
 import { installMainErrorHandlers, sendErrorToRenderer, watchWindow } from './errors'
 import { makeReport } from '../shared/errors'
-import { describeRuntimeSources, measureMirrors, RuntimeInstaller } from './runtime'
+import { describeRuntimeSources, keepRuntimeDir, measureMirrors, RuntimeInstaller } from './runtime'
 import { probeSource } from './source-probe'
 import { DEFAULT_MIRRORS, normalizeProxyPrefix, probeTarget, resolveSources, type DownloadSources, type SourceCategory } from '../shared/download'
 import { RELEASES_PAGE, UPDATE_FEED, type UpdateMode } from '../shared/update'
 import { launchInstallerElevated, Updater } from './updater'
-import { dataDir, defaultDataDir, getConfig, saveConfig } from './config'
+import { dataDir, defaultDataDir, getConfig, isUnsafeDataDir, saveConfig } from './config'
+import { CloseGuard } from './close-guard'
 import { closeOverlay, registerOverlayIpc } from './overlay'
 import { registerRecordingIpc, registerSecretsIpc, registerSystemAudioCapture } from './system-services'
 
@@ -32,6 +33,8 @@ const titleBarColors = {
 }
 
 let mainWindow: BrowserWindow | null = null
+/** 关闭主窗口前让界面保存未写入的内容（每个主窗口一个，见 close-guard.ts） */
+let closeGuard: CloseGuard | null = null
 const backend = new BackendManager()
 // AUDIOER_DEMO=1：不启动后端，界面使用演示数据（UI 开发、无 GPU 环境、界面自动化测试）
 const demoMode = process.env['AUDIOER_DEMO'] === '1'
@@ -67,6 +70,23 @@ function createWindow(): void {
 
   mainWindow.on('ready-to-show', () => mainWindow?.show())
   watchWindow(mainWindow)
+  const win = mainWindow
+  const guard = new CloseGuard({
+    ask: () => {
+      if (win.webContents.isCrashed() || win.webContents.isLoadingMainFrame()) return false
+      win.webContents.send('app:before-close')
+      return true
+    },
+    close: () => {
+      if (!win.isDestroyed()) win.close()
+    }
+  })
+  closeGuard = guard
+  win.on('close', (e) => {
+    if (!guard.onClose()) e.preventDefault()
+  })
+  // Windows 注销 / 关机时不会触发应用的退出事件：在这里正常结束后端，正在处理的任务下次启动时继续
+  win.on('session-end', () => backend.stopSync())
   // The overlay is a child of the session, not of the window: close it with the main window
   mainWindow.on('closed', () => {
     mainWindow = null
@@ -87,6 +107,14 @@ function createWindow(): void {
 }
 
 function registerIpc(): void {
+  // 悬浮字幕窗使用同一份 preload：只接受主窗口的应答
+  ipcMain.on('app:close-ack', (e) => {
+    if (e.sender === mainWindow?.webContents) closeGuard?.ack()
+  })
+  ipcMain.on('app:close-result', (e, ok: unknown) => {
+    if (e.sender === mainWindow?.webContents) closeGuard?.result(ok === true)
+  })
+
   // 渲染进程传入当前可添加的格式（含后端格式处理器声明的格式）；不传或不合法时用内置格式
   ipcMain.handle('dialog:open-media', async (_e, formats?: { audio?: unknown; video?: unknown }) => {
     if (!mainWindow) return []
@@ -118,7 +146,9 @@ function registerIpc(): void {
       })
       if (result.canceled || !result.filePath) return null
       // BOM keeps CJK subtitles readable in legacy Windows players / Notepad.
-      await writeFile(result.filePath, '﻿' + args.content, 'utf8')
+      // JSON 不能带 BOM：多数解析器（JSON.parse、Python json.load）会报错
+      const bom = /\.json$/i.test(result.filePath) ? '' : '\ufeff'
+      await writeFile(result.filePath, bom + args.content, 'utf8')
       return result.filePath
     }
   )
@@ -172,12 +202,14 @@ function registerBackendIpc(): void {
     return target ? probeSource(target) : { ok: false, error: 'invalid' }
   })
   ipcMain.handle('backend:get-data-dir', () => ({ current: dataDir(), default: defaultDataDir(), custom: !!getConfig().dataDir }))
-  // dir 为 null 表示恢复默认；修改后重启后端生效（已有模型不会自动迁移）
+  // dir 为 null 表示恢复默认；修改后重启后端生效（已有模型不会自动迁移，运行环境留在原处继续使用）
   ipcMain.handle('backend:set-data-dir', async (_e, dir: string | null) => {
+    if (dir && isUnsafeDataDir(dir)) return { ok: false, reason: 'inside-app' }
     if (dir) mkdirSync(dir, { recursive: true })
+    if (app.isPackaged) keepRuntimeDir()
     saveConfig({ dataDir: dir || undefined })
     if (backend.getState().managed) await backend.restart()
-    return backend.getState()
+    return { ok: true }
   })
 }
 
@@ -210,13 +242,21 @@ function registerUpdateIpc(): void {
     launchInstaller: launchInstallerElevated,
     // 安装程序会替换程序文件：先结束后端（附带的 Python 与 llama-server 会占用文件）
     beforeInstall: async () => {
+      // 旧版本允许把数据目录设在程序目录内：升级会删除它，必须先移走
+      if (isUnsafeDataDir(dataDir())) {
+        throw new Error(`数据目录 ${dataDir()} 位于程序目录内，更新时会被删除。请先把它移到别处，并在“设置 → 后端”中更改数据目录`)
+      }
       closeOverlay()
       await backend.stop()
     },
     afterInstallCancelled: async () => {
-      if (!demoMode) await backend.start()
+      // 只恢复被 beforeInstall 结束的后端；等待或正在安装运行环境时没有后端需要恢复
+      if (!demoMode && backend.getState().status === 'stopped') await backend.start()
     },
-    quit: () => app.quit()
+    quit: () => {
+      closeGuard?.allow() // 界面在开始安装前已经收尾过
+      app.quit()
+    }
   })
   updater.onChange((snapshot) => mainWindow?.webContents.send('update:state', snapshot))
   ipcMain.handle('update:get', () => updater.snapshot())
@@ -266,7 +306,18 @@ if (installArg) {
       app.exit(1)
     }
   })
+} else if (!app.requestSingleInstanceLock()) {
+  // 同一用户数据目录只运行一个：两个实例会互相结束对方的后端，并同时改写任务记录与设置。
+  // 已在运行的实例收到 second-instance 后把窗口显示到前面
+  console.log('[audioer] 已有一个 Audioer 正在运行，本次启动退出')
+  app.quit()
 } else {
+  app.on('second-instance', () => {
+    if (!mainWindow) return
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+  })
   app
     .whenReady()
     .then(() => {
@@ -304,8 +355,9 @@ if (installArg) {
     })
 }
 
-// 退出时结束托管的后端（含其下载子进程）
-app.on('before-quit', () => backend.stopSync())
+// 退出时结束托管的后端（含其下载子进程）。不用 before-quit：它早于窗口关闭，此时界面还要用后端保存内容，
+// 用户也可能取消关闭
+app.on('will-quit', () => backend.stopSync())
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()

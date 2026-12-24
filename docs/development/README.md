@@ -25,7 +25,7 @@ docs/       文档
 
 | 路径 | 说明 |
 |---|---|
-| `app/src/main/` | Electron 主进程：窗口、IPC、`media://` 协议（支持 Range）、悬浮字幕窗（`overlay.ts`）、系统声音捕获 / 录音保存 / API Key 加密存储（`system-services.ts`）、后端托管（`backend.ts`）、运行环境安装（`runtime.ts`）、下载源测速（`source-probe.ts`） |
+| `app/src/main/` | Electron 主进程：窗口、IPC、`media://` 协议（支持 Range）、悬浮字幕窗（`overlay.ts`）、系统声音捕获 / 录音保存 / API Key 加密存储（`system-services.ts`）、后端托管（`backend.ts`）、关闭窗口前的收尾（`close-guard.ts`）、运行环境安装（`runtime.ts`）、下载源测速（`source-probe.ts`） |
 | `app/src/preload/` | `window.audioer` 桥接（沙箱 + contextIsolation） |
 | `app/src/shared/realtime.ts` | 实时协议：WebSocket `/v1/realtime`，客户端发 `start` 配置 + PCM16 16kHz 单声道二进制帧（会话中途翻译设置变化时发 `update-translation`），服务端回 `partial` / `final` / `translation` 事件 |
 | `app/src/shared/types.ts` | 前后端共享数据结构（Task / Segment / ModelInfo …） |
@@ -115,7 +115,7 @@ pnpm dist:full --mirror=china      # 预装时使用国内镜像；auto（默认
     打包时导出为 `resources/backend/components/qwen.txt`，第一次下载 Qwen3-ASR 模型时由后端用附带的 uv 安装到同一运行环境目录（见 `backend/src/audioer_backend/components.py`）。
 - 运行环境的安装逻辑只有一份（主进程 `RuntimeInstaller`）：首次运行与完整版构建（`Audioer.exe --install-runtime=<目录>`）共用。
 - **安装版为全机安装，不使用 `%LOCALAPPDATA%`**（`electron-builder.yml` 的 `perMachine: true`）：
-  - 数据默认在安装目录的 `data\`（与便携版相同，见 `app/src/main/config.ts`）；
+  - 数据默认在安装目录的 `data\`（与便携版相同，见 `app/src/main/config.ts`）；升级与卸载会清空安装目录中 `data\` 以外的内容，因此不允许把数据目录设在程序目录内的其他位置（`isUnsafeDataDir`）；
   - `app/resources/installer.nsh`：安装时给 `data\` 与完整版的 `runtime\` 开放普通用户的修改权限（Program Files 下默认只读；运行组件装进 `runtime\`，下载缓存也在其中）；卸载与升级时删除安装目录中除 `data\` 以外的内容；
     升级（新版本安装程序以 `--updated` 运行旧版本的卸载程序）时另外保留 `runtime\`：先改名为 `runtime.keep`，新版本装好后放回，新安装包自带运行环境（完整版）时以新的为准。
     保留逻辑由**旧版本**的卸载程序执行，所以 1.0.2 之前的版本升级时仍会删除 `runtime\`；
@@ -125,7 +125,7 @@ pnpm dist:full --mirror=china      # 预装时使用国内镜像；auto（默认
   - 基础清单或装过的运行组件清单哈希变化时，启动后自动在原位置增量更新运行环境（主进程 `app/src/main/runtime-update.ts` 与 `RuntimeInstaller.update`）：
     用 `uv pip list` 比较已装版本，卸载新清单中没有的包，只下载安装新增或版本变化的包，装过的运行组件一并更新。
     完整版就地更新 exe 旁的 `runtime\`（安装时已开放普通用户的修改权限），不会在数据目录另装一份。
-    进行中写 `.audioer-runtime-updating` 标记，中断或失败后下次启动继续；反复失败时可在界面中选择“完整重新安装”（装到数据目录）；
+    进行中写 `.audioer-runtime-updating` 标记，中断或失败后下次启动继续；反复失败时可在界面中选择“完整重新安装”（装到数据目录；更改过数据目录时装到原来的位置，见 `config.ts` 的 `runtimeDir`）；
   - 附带的 Python 若换了小版本（如 3.12 → 3.13），已装的二进制包不能沿用，届时需改为整体重装；
   - llama.cpp 推理程序换了版本（`LLAMA_CPP_BUILD`）时，装过旧版本的用户启动后自动安装新版本，装好后删除旧版本。
 - 未配置代码签名证书，Windows 首次运行会出现 SmartScreen 提示。
@@ -149,7 +149,7 @@ pnpm dist:full --mirror=china      # 预装时使用国内镜像；auto（默认
 - **检查**：启动 8 秒后与每 6 小时请求 `https://api.github.com/repos/CNCoreSteb/Audioer/releases/latest`（只返回已发布的正式版，草稿与预发布不会提示给用户）；
   版本号、更新说明（Release 正文，应用内隐藏“下载哪个？”与 New Contributors 小节）、发布时间、安装程序大小都取得后才弹出对话框。可在设置中关闭自动检查（存于 userData 的 `audioer-config.json`）
 - **更新方式**：exe 旁有 `Uninstall Audioer.exe` 为安装版，可自动更新；便携版与开发环境只提示并打开 Release 页面
-- **下载**：安装版（含完整版）都用 `Audioer-<版本>-win-x64-lite-setup.exe` 升级，按同一 Release 的 `SHA256SUMS.txt` 校验；两者都经“设置 → 下载”的 GitHub 下载源（代理只用于 github.com 地址）。
+- **下载**：安装版（含完整版）都用 `Audioer-<版本>-win-x64-lite-setup.exe` 升级，经“设置 → 下载”的 GitHub 下载源（代理只用于 github.com 地址）；校验值取自检查更新时直连 GitHub 接口得到的 `digest`，没有时直连下载同一 Release 的 `SHA256SUMS.txt`。校验值不能经代理取得：代理是第三方服务，否则它可以同时替换安装程序与校验值。
   **改动 `release.yml` 的产物文件名时同步修改 `installerAssetName`**。安装程序下载到 userData 的 `updates\`：数据目录对所有用户开放写权限，放在那里会给其他本机用户在管理员确认前替换安装程序的机会；也不能用 `%TEMP%`（在 `%LOCALAPPDATA%` 下）
 - **安装**：再次校验 → 结束后端（附带的 Python 与 llama-server 会占用程序文件）→ 用 PowerShell `Start-Process -Verb RunAs` 以 `--updated /S --force-run` 运行安装程序（弹出管理员确认；拒绝时恢复后端）→ 退出应用；
   安装程序装完重新打开应用。启动安装程序前在 userData 写入 `update-pending.json`（安装程序一启动就会结束旧应用，可能早于应用得知“已启动”，写在之后会丢失记录；没有启动时删除），重新打开后据此提示“已更新”或“更新没有完成”（静默安装失败时没有其他界面）。

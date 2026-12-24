@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { findMatches, replaceAll, replaceInSegment } from '@/lib/segments'
 import { cn } from '@/lib/utils'
-import { useTasks } from '@/store/tasks'
+import { isEditable, useTasks } from '@/store/tasks'
 import { useUi } from '@/store/ui'
 
 export function FindBar({ task }: { task: Task }): React.JSX.Element | null {
@@ -16,7 +16,7 @@ export function FindBar({ task }: { task: Task }): React.JSX.Element | null {
   const setFind = useUi((s) => s.setFind)
   const editSegments = useTasks((s) => s.editSegments)
   const inputRef = useRef<HTMLInputElement>(null)
-  const editable = task.status === 'done'
+  const editable = isEditable(task)
 
   const matches = useMemo(
     () => findMatches(task.segments, find.query, find.caseSensitive),
