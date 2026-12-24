@@ -21,13 +21,16 @@ STOP_CHECK_EVERY = 32
 MAX_READ_ERRORS = 100
 # 跳过损坏部分后补静音的最大长度（秒）：时间戳本身也可能损坏，跨度过大时不可信
 MAX_GAP = 600.0
+# 没有报告损坏、但时间戳跳过了这么多（秒）：Ogg 丢失一页时解码器不会报错，录屏暂停等也会留下空档。
+# 更小的跳变是各容器时间戳取整的误差
+SILENT_GAP = 0.1
 
 
 class _Mono16k:
     """把解码出的音频帧重采样为 16 kHz 单声道并拼接。
 
     - 音轨参数中途变化（电视录像在节目与广告之间切换立体声 / 5.1 声道）时重建重采样器
-    - 跳过损坏的数据后，按时间戳补上等长的静音，后面字幕的时间不会提前
+    - 跳过损坏的数据、或时间戳中间有空档时，按时间戳补上等长的静音，后面字幕的时间不会提前
     """
 
     def __init__(self, total: float | None) -> None:
@@ -57,14 +60,15 @@ class _Mono16k:
         import av
 
         start = float(frame.pts * frame.time_base) if frame.pts is not None and frame.time_base else None
-        if self._damaged and start is not None and self._end is not None:
+        if start is not None and self._end is not None:
             gap = start - self._end
-            fits = self.total is None or self.samples / SAMPLE_RATE + gap <= self.total + 1
-            if 0.01 < gap <= MAX_GAP and fits:
+            # 没有报告损坏时，只在能用总时长核对的情况下相信时间戳
+            fits = self._damaged if self.total is None else self.samples / SAMPLE_RATE + gap <= self.total + 1
+            if (0.01 if self._damaged else SILENT_GAP) < gap <= MAX_GAP and fits:
                 self.flush()
                 self._append(np.zeros(int(gap * SAMPLE_RATE), dtype=np.int16))
+                self._end = start
         self._damaged = False
-        self._end = start + frame.samples / frame.sample_rate if start is not None else None
 
         fmt = (frame.format.name, frame.layout.name, frame.sample_rate)
         if fmt != self._format:
@@ -74,6 +78,12 @@ class _Mono16k:
             self._resampler = av.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
         for out in self._resampler.resample(frame):
             self._append(out.to_ndarray().reshape(-1))
+        self._end = start + frame.samples / frame.sample_rate if start is not None else None
+
+    def skip_frame(self) -> None:
+        """这一帧无法转换（损坏的数据偶尔会解出不存在的声道布局）：放弃它，之后的帧用新的重采样器。"""
+        self._resampler = self._format = None
+        self._damaged = True
 
 
 class PyAVHandler(MediaHandler):
@@ -134,7 +144,11 @@ class PyAVHandler(MediaHandler):
                     damaged += 1
                     continue
                 for frame in frames:
-                    out.add(frame)
+                    try:
+                        out.add(frame)
+                    except (av.error.FFmpegError, ValueError):
+                        out.skip_frame()
+                        damaged += 1
             out.flush()
             if damaged:
                 log.warning("%s 有 %d 处数据损坏，已跳过", path.name, damaged)

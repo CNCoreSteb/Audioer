@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import io
 import logging
+import math
 import re
 import threading
 import wave
+from collections import Counter
 from typing import Callable
 
 import httpx
@@ -40,9 +42,12 @@ _FORMATS: dict[str, dict] = {
 }
 # 服务不认识所请求的返回格式时的状态码；500 也可能是，但不能据此断定，只在这一次改用更简单的格式
 _UNSUPPORTED = (400, 415, 422, 501)
-_BUSY = (429, 502, 503, 504)
+# 这些状态码也可能只是这一段音频的偶然问题。错误说明提到了返回格式，或连续这么多段都被拒绝，才认定不支持
+_REJECT_LIMIT = 3
+_ABOUT_FORMAT = re.compile(r"response_format|verbose_json|timestamp", re.IGNORECASE)
 # SenseVoice 等模型的原始输出带有 <|zh|><|NEUTRAL|> 这样的标记，有的服务没有去掉
 _TAGS = re.compile(r"<\|[^|<>]*\|>")
+_SURROGATES = re.compile("[\ud800-\udfff]")
 _CJK = "぀-ヿ㐀-䶿一-鿿豈-﫿"
 _UNITS = re.compile(rf"[{_CJK}]|[^\W{_CJK}]+")  # 中日文单字或西文单词，不含标点（标点不占发音时间）
 
@@ -66,10 +71,26 @@ def encode_wav(audio: np.ndarray) -> bytes:
     return buf.getvalue()
 
 
+def _temporary(status: int, last: bool) -> bool:
+    """是否为暂时故障（限流、网关或服务一时不可用），值得重试。last 表示没有更简单的格式可换，500 也重试。"""
+    return status in (408, 429) or status >= 502 or (status == 500 and last)
+
+
+def _clean(value):
+    """去掉文字中落单的代理字符：有的服务把一个表情符号截成两半返回，这样的文字无法保存，也无法发给界面。"""
+    if isinstance(value, str):
+        return _SURROGATES.sub("", value)
+    if isinstance(value, list):
+        return [_clean(v) for v in value]
+    if isinstance(value, dict):
+        return {_clean(k): _clean(v) for k, v in value.items()}
+    return value
+
+
 def _error_detail(resp: httpx.Response) -> str:
     """响应中的错误说明。OpenAI 为 {error: {message}}，FastAPI 类服务为 {detail}；网页等内容没有参考价值。"""
     try:
-        data = resp.json()
+        data = _clean(resp.json())
     except ValueError:
         return "" if "html" in resp.headers.get("content-type", "") else resp.text.strip()[:200]
     if isinstance(data, dict):
@@ -110,20 +131,25 @@ def _language(data: dict) -> str | None:
     return code if re.fullmatch(r"[a-z]{2,3}", code) else None  # 不认识的全名不能当作代码再传回去
 
 
+def _number(value: object) -> float | None:
+    """有限的数值，其余（缺少、文字、NaN、无穷大）为 None：NaN 不是合法的 JSON，界面会无法解析整条消息。"""
+    try:
+        return float(value) if isinstance(value, (int, float)) and math.isfinite(value) else None
+    except OverflowError:
+        return None
+
+
 def _tokens(items: object, key: str, duration: float) -> list[TimedToken]:
     """取出带时间的词 / 句，跳过格式不对的项，时间限制在这段音频之内。"""
     out = []
     for item in items if isinstance(items, list) else []:
         if not isinstance(item, dict):
             continue
-        text, start, end = item.get(key) or item.get("text"), item.get("start"), item.get("end")
-        if not isinstance(text, str) or not isinstance(start, (int, float)) or not isinstance(end, (int, float)):
+        text, start, end = item.get(key) or item.get("text"), _number(item.get("start")), _number(item.get("end"))
+        if not isinstance(text, str) or start is None or end is None:
             continue
-        prob = item.get("probability")
-        start = min(max(0.0, float(start)), duration)
-        out.append(
-            TimedToken(_TAGS.sub("", text), start, min(max(start, float(end)), duration), prob if isinstance(prob, (int, float)) else None)
-        )
+        start = min(max(0.0, start), duration)
+        out.append(TimedToken(_TAGS.sub("", text), start, min(max(start, end), duration), _number(item.get("probability"))))
     return out
 
 
@@ -146,6 +172,9 @@ def parse_result(data: dict, duration: float, *, word_timestamps: bool) -> Engin
     words = _tokens(data.get("words"), "word", duration)
     if not words and isinstance(data.get("segments"), list):  # whisper.cpp 等把词放在各个句段里
         words = [w for s in data["segments"] if isinstance(s, dict) for w in _tokens(s.get("words"), "word", duration)]
+    if any("\ufffd" in w.text for w in words):
+        # whisper.cpp 的“词”是解码单元，一个汉字可能拆成几个，各自都是乱码：对不上文字，时间会越来越偏，改用句段的时间
+        words = []
     exact = bool(words)
     # 句段常在句子中间断开，所以不直接用作字幕：按标点断句后再对应到时间
     tokens = words or [t for s in segments for t in _spread(s.text, s.start, s.end)] or _spread(text, 0.0, duration)
@@ -176,14 +205,16 @@ class RemoteAsrEngine(AsrEngine):
         self.live_partials = live_partials
         self._api_key = api_key  # 每次请求时读取：在界面上更换 Key 后立即生效
         self._unsupported: set[str] = set()
+        self._works: set[str] = set()  # 成功过的格式：之后被拒绝只是个别情况
+        self._rejections: Counter[str] = Counter()
         self._client = httpx.Client(
             transport=transport, trust_env=not is_local_network(base_url), headers={"User-Agent": "audioer-backend"}
         )
 
     # ------------------------------------------------------------ 请求
 
-    def _post(self, wav: bytes, fields: dict, *, fast: bool, retry: bool, stopped: threading.Event) -> dict:
-        """发送一次请求（retry 时含重试），返回解析后的 JSON。"""
+    def _post(self, wav: bytes, fields: dict, *, last: bool, fast: bool, retry: bool, stopped: threading.Event) -> dict:
+        """发送一次请求（retry 时含重试），返回解析后的 JSON。last 见 _temporary。"""
         key = (self._api_key() or "").strip()
         read = FAST_TIMEOUT if fast else READ_TIMEOUT
         delays = iter(RETRY_DELAYS if retry else ())
@@ -209,7 +240,7 @@ class RemoteAsrEngine(AsrEngine):
                 if resp.status_code < 300:
                     return self._json(resp)
                 error = _http_error(resp)
-                if resp.status_code not in _BUSY:
+                if not _temporary(resp.status_code, last):
                     raise error
                 after = resp.headers.get("retry-after", "")
                 wait = float(after) if after.isdigit() else None
@@ -223,12 +254,14 @@ class RemoteAsrEngine(AsrEngine):
     @staticmethod
     def _json(resp: httpx.Response) -> dict:
         try:
-            data = resp.json()
+            data = _clean(resp.json())
         except ValueError:
             data = None
         if isinstance(data, dict) and isinstance(data.get("text"), str):
             return data
         detail = _error_detail(resp) if isinstance(data, dict) else ""  # 有的服务出错时也返回 200
+        if isinstance(data, dict) and "text" in data and data["text"] is None and not detail:
+            return data | {"text": ""}  # 有的服务对没有人声的音频返回 null
         raise RemoteAsrError(
             f"语音识别服务返回错误：{detail}" if detail else "无法识别服务返回的内容，请检查接口地址（通常以 /v1 结尾）",
             resp.status_code,
@@ -255,21 +288,32 @@ class RemoteAsrEngine(AsrEngine):
         wav = encode_wav(audio)
         wanted = ["json"] if fast else [*(["words"] if words else []), "segments", "json"]
         formats = [f for f in wanted if f not in self._unsupported]
-        rejected = []
+        rejected: list[tuple[str, str]] = []  # （格式, 错误说明）
         for fmt in formats:
+            last = fmt == "json"
             try:
-                data = self._post(wav, fields | _FORMATS[fmt], fast=fast, retry=retry, stopped=stopped)
+                data = self._post(wav, fields | _FORMATS[fmt], last=last, fast=fast, retry=retry, stopped=stopped)
             except RemoteAsrError as exc:
-                if fmt == "json" or exc.status not in (*_UNSUPPORTED, 500):
+                if last or exc.status not in (*_UNSUPPORTED, 500):
                     raise
                 if exc.status != 500:
-                    rejected.append(fmt)
+                    rejected.append((fmt, str(exc)))
                 continue
-            if rejected:  # 换成更简单的格式就成功了，说明确实是格式不受支持，之后不再尝试
-                log.info("服务 %s 不支持返回格式 %s，改用 %s", self.base_url, "、".join(rejected), fmt)
-                self._unsupported.update(rejected)
+            self._works.add(fmt)
+            self._rejections.pop(fmt, None)
+            self._note_rejected(rejected, fmt)
             return fmt, data
         raise AssertionError("json 格式总会被尝试")
+
+    def _note_rejected(self, rejected: list[tuple[str, str]], used: str) -> None:
+        """换成更简单的格式后成功：确认是格式不受支持的，之后不再尝试（否则每一段都要多发一两次请求）。"""
+        for fmt, message in rejected:
+            if fmt in self._works:
+                continue
+            self._rejections[fmt] += 1
+            if _ABOUT_FORMAT.search(message) or self._rejections[fmt] >= _REJECT_LIMIT:
+                log.info("服务 %s 不支持返回格式 %s，改用 %s", self.base_url, fmt, used)
+                self._unsupported.add(fmt)
 
     # ------------------------------------------------------------ 识别
 
@@ -328,7 +372,7 @@ class RemoteAsrEngine(AsrEngine):
         try:
             self.check()
         except RemoteAsrError as exc:
-            if exc.status not in _UNSUPPORTED:
+            if exc.status not in (*_UNSUPPORTED, 500):
                 raise
             log.warning("服务 %s 拒绝了测试用的静音：%s", self.base_url, exc)  # 可能只是不接受静音，不妨碍使用
 

@@ -35,7 +35,7 @@ from .. import components
 from ..components import PYPI_OFFICIAL, Component, InstallCancelled
 from ..llm.gguf import GgufError, read_gguf
 from ..llm.server import ServedModel
-from ..schemas import ComponentRef, CustomModelInfo, ModelInfo, RemoteServiceRef
+from ..schemas import MODEL_NAME_MAX, ComponentRef, CustomModelInfo, ModelInfo, RemoteServiceRef
 from ..translate.profiles import match_profile
 from . import custom, remote
 from .catalog import ALIGNER, ALL_ENTRIES, CATALOG, LLM_CATALOG, CatalogEntry, required_files, validate_model_dir
@@ -376,10 +376,13 @@ class ModelStore:
         model_id = custom.model_id(folder, host, repo_name)
         home = self.home_for(model_id)
         previous = self._custom_meta(model_id) or {}
-        if previous and previous["format"] != found.format:
-            # 同一文件夹 / 仓库的内容换成了另一种格式：之前的引用与转换结果不再适用
+        # 需要转换的本地文件夹：记下权重的大小与修改时间，内容更新后重新转换
+        stamp = await asyncio.to_thread(custom.weights_stamp, folder) if folder and found.format == "whisper" else None
+        if previous and (previous["format"] != found.format or previous.get("stamp") != stamp):
+            # 同一文件夹 / 仓库的内容换成了另一种格式或更新过：之前的引用与转换结果不再适用，已加载的也要换掉
             for marker in (COMPLETE_MARKER, LINK_FILE):
                 (home / marker).unlink(missing_ok=True)
+            await asyncio.to_thread(self._before_delete, model_id)
         ready = self._entry_installed(model_id)
         meta = {
             "format": found.format,
@@ -392,6 +395,7 @@ class ModelStore:
             # 已转换的模型保持转换后的大小
             "sizeBytes": previous["sizeBytes"] if ready and previous.get("sizeBytes") else found.size_bytes,
             "addedAt": previous.get("addedAt") or int(time.time()),
+            "stamp": stamp,
         }
         custom.write_meta(home, meta)
         if folder is not None and found.format != "whisper":
@@ -422,7 +426,7 @@ class ModelStore:
             "format": remote.REMOTE_FORMAT,
             "baseUrl": base_url,
             "model": model,
-            "name": name.strip() or model,
+            "name": name.strip() or model[:MODEL_NAME_MAX],
             "languages": list(languages),
             "livePartials": live_partials,
             "addedAt": (self._custom_meta(model_id) or {}).get("addedAt") or int(time.time()),
@@ -434,6 +438,19 @@ class ModelStore:
         self._publish(info)
         return info
 
+    async def _wait_process(self, dl: _Download, proc, interval: float, on_tick: Callable[[], None] = lambda: None) -> None:
+        """运行下载 / 转换子进程直到结束。取消或中途出错时结束它，否则它会继续写入，与下一次下载冲突。"""
+        dl.proc = proc
+        proc.start()
+        try:
+            while proc.is_alive() and not dl.cancelled:
+                await asyncio.sleep(interval)
+                on_tick()
+        finally:
+            if proc.is_alive():
+                proc.terminate()
+                await asyncio.to_thread(proc.join, 10)
+
     async def _convert(self, dl: _Download) -> None:
         """在子进程中把原版 Whisper 转换为 faster-whisper 格式。取消时直接返回，失败时抛出中文原因。"""
         home = self.home_for(dl.model_id)
@@ -443,14 +460,13 @@ class ModelStore:
         error_file = home / ERROR_FILE
         error_file.unlink(missing_ok=True)
         await asyncio.to_thread(shutil.rmtree, output, True)  # 上次中断留下的
+        if dl.cancelled:  # 清理期间点了取消：此时还没有可以结束的进程
+            return
         dl.phase = "convert"
         self._publish(self.info(dl.model_id))
         proc = self._ctx.Process(target=custom.convert_worker, args=(str(source), str(output), str(error_file)), daemon=True)
-        dl.proc = proc
-        proc.start()
-        while proc.is_alive():
-            await asyncio.sleep(0.2)
         try:
+            await self._wait_process(dl, proc, 0.2)
             if dl.cancelled:
                 return
             if proc.exitcode != 0:
@@ -462,6 +478,7 @@ class ModelStore:
             # 名称等信息可能在转换期间被修改过，重新读取后只更新大小
             custom.write_meta(home, {**(self._custom_meta(dl.model_id) or meta), "sizeBytes": found.size_bytes})
             (home / COMPLETE_MARKER).write_text("ok", encoding="utf-8")
+            await asyncio.to_thread(self._before_delete, dl.model_id)  # 重新转换的：下次使用时加载新的
             log.info("模型已转换：%s", source)
             await asyncio.to_thread(shutil.rmtree, home / custom.SOURCE_DIR, True)
         finally:
@@ -693,11 +710,7 @@ class ModelStore:
             args=(str(target), [(path, file_url(src, repo, path), size) for path, size in files], threads, dl.progress),
             daemon=True,
         )
-        dl.proc = proc
-        proc.start()
-        while proc.is_alive():
-            await asyncio.sleep(0.5)
-            self._publish(self.info(dl.model_id))
+        await self._wait_process(dl, proc, 0.5, lambda: self._publish(self.info(dl.model_id)))
         if dl.cancelled:
             return
         if proc.exitcode != 0:

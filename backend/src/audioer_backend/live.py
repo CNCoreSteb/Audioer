@@ -21,6 +21,7 @@ from typing import Awaitable, Callable, Protocol
 import numpy as np
 
 from .audio import SAMPLE_RATE, pcm16_to_float
+from .engines.base import EngineResult
 from .engines.manager import EngineManager
 from .schemas import LiveConfig, LiveTranslation
 from .translate import TranslationError, Translator
@@ -35,6 +36,7 @@ MIN_PARTIAL = int(0.4 * SAMPLE_RATE)  # 句子至少这么长才出中间结果
 MIN_SPEECH = int(0.25 * SAMPLE_RATE)  # 实际语音短于此视为噪声并丢弃（不含前后补的静音）
 MAX_UTTERANCE = int(12 * SAMPLE_RATE)  # 超过则强制断句，控制延迟
 CONTEXT_SENTENCES = 3  # 翻译时附带的前文句数
+REMOTE_PARALLEL = 3  # 使用外部服务时最多同时识别几句
 
 SendFn = Callable[[dict], Awaitable[None]]
 
@@ -83,11 +85,13 @@ class LiveSession:
         self._speech_start = 0  # 本句第一个语音帧的位置
         self._last_speech = 0
         self._last_partial_at = 0
-        self._partial_inflight = False
+        self._partial_job: asyncio.Task | None = None
         self._generation = 0  # 每次定稿 +1，使进行中的旧 partial 作废
 
-        self._finals: asyncio.Queue[_Pending | None] = asyncio.Queue()
+        # 说完的句子与它的识别任务，按说话顺序输出；None 表示不再有新的句子
+        self._finals: asyncio.Queue[tuple[_Pending, asyncio.Task] | None] = asyncio.Queue()
         self._final_worker: asyncio.Task | None = None
+        self._slots = asyncio.Semaphore(1)  # 同时识别的句子数，见 start
         self._side_tasks: set[asyncio.Task] = set()
         self._context: deque[str] = deque(maxlen=CONTEXT_SENTENCES)
         self._translation_error_sent = False
@@ -101,6 +105,9 @@ class LiveSession:
             engine = await asyncio.to_thread(self.engines.get, self.model_id)
             await asyncio.to_thread(engine.prepare)
             self._partials = engine.live_partials
+            if engine.remote:
+                # 每次请求都有网络往返与排队，一句接一句地等会赶不上说话，积压越来越多
+                self._slots = asyncio.Semaphore(REMOTE_PARALLEL)
         except Exception as exc:  # noqa: BLE001 - 原因原样告诉前端
             log.exception("实时会话启动失败")
             await self._send({"type": "error", "message": str(exc)})
@@ -113,6 +120,8 @@ class LiveSession:
         """冲刷：未结束的句子立即定稿，等待识别与翻译完成后发送 ended。"""
         if self._in_utt:
             self._close_utterance(min(self._total, self._last_speech + TAIL_PAD))
+        if self._partial_job is not None:
+            self._partial_job.cancel()  # 已经用不上了，不等它
         await self._finals.put(None)
         if self._final_worker is not None:
             await self._final_worker
@@ -125,7 +134,10 @@ class LiveSession:
         """连接断开时调用：丢弃一切未完成的工作。"""
         if self._final_worker is not None:
             self._final_worker.cancel()
-        for t in list(self._side_tasks):
+        while not self._finals.empty():
+            if (entry := self._finals.get_nowait()) is not None:
+                entry[1].cancel()
+        for t in (*self._side_tasks, *([self._partial_job] if self._partial_job else [])):
             t.cancel()
         await self._close_translators()
 
@@ -208,27 +220,25 @@ class LiveSession:
         self._in_utt = False
         self._generation += 1
         if self._last_speech - self._speech_start >= MIN_SPEECH:
-            self._finals.put_nowait(
-                _Pending(
-                    id=uuid.uuid4().hex[:12],
-                    audio=self._slice(start, end),
-                    start=start / SAMPLE_RATE,
-                    end=end / SAMPLE_RATE,
-                    closed_at=time.perf_counter(),
-                )
+            item = _Pending(
+                id=uuid.uuid4().hex[:12],
+                audio=self._slice(start, end),
+                start=start / SAMPLE_RATE,
+                end=end / SAMPLE_RATE,
+                closed_at=time.perf_counter(),
             )
+            self._finals.put_nowait((item, asyncio.create_task(self._recognize(item))))
         self._trim_to(end - PREROLL)
 
     def _maybe_partial(self) -> None:
-        if not self._partials or self._partial_inflight or self._finals.qsize() > 0:
+        if not self._partials or self._partial_job is not None or self._finals.qsize() > 0:
             return  # 有句子在等待定稿时不插入中间结果，保证定稿延迟
         length = self._total - self._utt_start
         if length < MIN_PARTIAL or self._total - self._last_partial_at < PARTIAL_EVERY:
             return
         self._last_partial_at = self._total
-        self._partial_inflight = True
         audio = self._slice(self._utt_start, self._total)
-        self._spawn(self._partial(audio, self._utt_start / SAMPLE_RATE, self._generation))
+        self._partial_job = asyncio.create_task(self._partial(audio, self._utt_start / SAMPLE_RATE, self._generation))
 
     async def _partial(self, audio: np.ndarray, start: float, generation: int) -> None:
         try:
@@ -246,38 +256,48 @@ class LiveSession:
         except Exception:  # noqa: BLE001 - 中间结果失败不影响会话
             log.exception("中间结果识别失败")
         finally:
-            self._partial_inflight = False
+            self._partial_job = None
+
+    async def _recognize(self, item: _Pending) -> EngineResult:
+        async with self._slots:
+            return await asyncio.to_thread(
+                self.engines.transcribe,
+                self.model_id,
+                item.audio,
+                high_priority=True,
+                language=self._language,
+                prompt=self.cfg.prompt,
+                fast=False,
+            )
 
     async def _final_loop(self) -> None:
+        """按说话顺序输出定稿：先识别完的后一句要等前一句。"""
         while True:
-            item = await self._finals.get()
-            if item is None:
+            entry = await self._finals.get()
+            if entry is None:
                 return
+            item, job = entry
             try:
-                result = await asyncio.to_thread(
-                    self.engines.transcribe,
-                    self.model_id,
-                    item.audio,
-                    high_priority=True,
-                    language=self._language,
-                    prompt=self.cfg.prompt,
-                    fast=False,
-                )
-            except Exception as exc:  # noqa: BLE001
+                await self._output(item, await job)
+            except Exception as exc:  # noqa: BLE001 - 一句出错不影响后面的句子
                 log.exception("定稿识别失败")
-                await self._send({"type": "error", "message": f"识别失败：{exc}"})
-                continue
-            text = result.text.strip()
-            if not text:
-                continue
-            language = result.language if result.language in ("zh", "en", "ja") else self._language
-            segment = {"id": item.id, "start": item.start, "end": item.end, "text": text}
-            if language:
-                segment["language"] = language
-            await self._send({"type": "final", "segment": segment})
-            latency_ms = int((time.perf_counter() - item.closed_at) * 1000)
-            await self._send({"type": "stats", "latencyMs": latency_ms})
-            self._maybe_translate(item.id, text, language)
+                try:
+                    await self._send({"type": "error", "message": f"识别失败：{exc}"})
+                except Exception:  # noqa: BLE001 - 连接已断开，会话随后由 abort 结束
+                    log.warning("实时会话的连接已断开，无法发送结果")
+
+    async def _output(self, item: _Pending, result: EngineResult) -> None:
+        text = result.text.strip()
+        if not text:
+            return
+        language = result.language if result.language in ("zh", "en", "ja") else self._language
+        segment = {"id": item.id, "start": item.start, "end": item.end, "text": text}
+        if language:
+            segment["language"] = language
+        await self._send({"type": "final", "segment": segment})
+        latency_ms = int((time.perf_counter() - item.closed_at) * 1000)
+        await self._send({"type": "stats", "latencyMs": latency_ms})
+        self._maybe_translate(item.id, text, language)
 
     # ------------------------------------------------------------ 翻译
 

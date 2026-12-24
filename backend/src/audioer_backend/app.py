@@ -150,6 +150,8 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         state.hub.bind(asyncio.get_running_loop())
+        if state.settings.instance:  # 由桌面应用启动：界面连上后会下发 API Key，队列等它到了再开始
+            state.tasks.secrets_ready = asyncio.Event()
         state.tasks.start()
         # 开放给其他程序使用时，自动加载上次的翻译模型（后台进行，不阻塞启动）
         autostart = asyncio.create_task(state.llm.server.autostart())
@@ -481,9 +483,11 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
     # ------------------------------------------------------------ 密钥
 
     @app.put("/v1/secrets", status_code=204)
-    def put_secrets(body: SecretsPayload) -> None:
+    async def put_secrets(body: SecretsPayload) -> None:
         # 整体替换：主进程每次推送全部密钥，删除的密钥随之消失
         state.secrets = dict(body.secrets)
+        if state.tasks.secrets_ready is not None:
+            state.tasks.secrets_ready.set()
 
     # ------------------------------------------------------------ 推送
 

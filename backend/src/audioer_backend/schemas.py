@@ -12,6 +12,9 @@ from typing import Annotated, Literal, Union
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
+# 用户自己添加的模型 / 外部服务的名称长度上限
+MODEL_NAME_MAX = 100
+
 LanguageCode = Literal["auto", "zh", "en", "ja"]
 TargetLanguage = Literal["zh", "en", "ja"]
 EngineId = Literal["faster-whisper", "qwen3-asr", "hf-transformers", "llama.cpp", "openai-api"]
@@ -105,7 +108,7 @@ class CustomModelSource(CamelModel):
 
 
 class AddCustomModelRequest(CustomModelSource):
-    name: str = Field(default="", max_length=100)
+    name: str = Field(default="", max_length=MODEL_NAME_MAX)
     languages: list[TargetLanguage] = Field(min_length=1)
     can_translate: bool = False
 
@@ -141,7 +144,7 @@ class RemoteServiceStatus(CamelModel):
 class AddRemoteServiceRequest(CamelModel):
     base_url: str = Field(max_length=500)
     model: str = Field(max_length=200)
-    name: str = Field(default="", max_length=100)
+    name: str = Field(default="", max_length=MODEL_NAME_MAX)
     languages: list[TargetLanguage] = Field(min_length=1)
     live_partials: bool = True
 

@@ -150,6 +150,43 @@ def test_audio_parameters_may_change_midway(tmp_path):
     assert onsets(audio) == pytest.approx([0.0, 5.0, 10.0, 15.0], abs=0.3)
 
 
+def test_lost_ogg_pages_keep_the_timeline(tmp_path):
+    """Ogg 损坏一页时解码器不会报错，只是时间戳跳过一段：同样要补静音，否则后面的字幕全部提前。"""
+    path = tmp_path / "a.ogg"
+    encode(path, codec="libopus", fmt="ogg")
+    data = bytearray(path.read_bytes())
+    pos = len(data) // 5
+    data[pos : pos + 2048] = bytes(2048)
+    path.write_bytes(data)
+    audio = PyAVHandler().decode(path)
+    assert len(audio) / 16000 == pytest.approx(20, abs=0.5)
+    assert [t for t in onsets(audio) if t > 8] == pytest.approx([10.0, 15.0], abs=0.25)
+
+
+def test_frame_that_cannot_be_converted_is_skipped(tmp_path, monkeypatch):
+    """损坏的数据包偶尔会“成功”解出不存在的声道布局：只跳过这一帧，不能让整个文件失败。"""
+    import av
+
+    path = tmp_path / "a.m4a"
+    encode(path, fmt="mp4")
+    real, calls = av.AudioResampler, []
+
+    class Resampler:
+        def __init__(self, **kw):
+            self._inner = real(**kw)
+
+        def resample(self, frame):
+            calls.append(frame)
+            if len(calls) in (100, 101):
+                raise ValueError("Invalid argument")
+            return self._inner.resample(frame)
+
+    monkeypatch.setattr(av, "AudioResampler", Resampler)
+    audio = PyAVHandler().decode(path)
+    assert len(audio) / 16000 == pytest.approx(20, abs=0.5)
+    assert onsets(audio) == pytest.approx([0.0, 5.0, 10.0, 15.0], abs=0.25)
+
+
 def test_unreadable_file_reports_error(tmp_path):
     path = tmp_path / "bad.mp3"
     path.write_bytes(b"not audio" * 100)

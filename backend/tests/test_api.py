@@ -391,4 +391,4 @@ def test_custom_model_from_folder(env, tmp_path):
     assert client.delete(f"/v1/models/{added['id']}").status_code == 404
     assert (folder / "model.bin").is_file()
     failed = wait_for(client, client.post("/v1/tasks", json=body).json()[0]["id"], "failed")
-    assert "未安装或不可用" in failed["error"]
+    assert "所选的模型已不存在" in failed["error"]

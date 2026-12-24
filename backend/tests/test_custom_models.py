@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import shutil
 import struct
 import time
 from pathlib import Path
@@ -159,6 +160,7 @@ def test_default_name(tmp_path):
     assert custom.default_name(snapshot, None) == "whisper-ja"
     assert custom.default_name(tmp_path / "My Model", None) == "My Model"
     assert custom.default_name(None, "owner/name") == "name"
+    assert len(custom.default_name(tmp_path / ("长" * 150), None)) == 100  # 界面原样填入后仍能提交
 
 
 # ---------------------------------------------------------------- 登记与使用
@@ -310,9 +312,15 @@ def fake_convert(source: str, output: str, error_file: str) -> None:
     ct2_folder(Path(output))
 
 
-async def test_original_whisper_is_converted(store, tmp_path, monkeypatch):  # noqa: F811
-    s, events = store
+@pytest.fixture
+def converter(monkeypatch):
+    """用假转换代替真实转换。不检查运行组件：是否装了 Qwen3-ASR 依赖因环境而异（CI 上没有）。"""
     monkeypatch.setattr(custom, "convert_worker", fake_convert)
+    monkeypatch.setattr(components, "_manager", components.ComponentManager(components=()))
+
+
+async def test_original_whisper_is_converted(store, converter, tmp_path):  # noqa: F811
+    s, events = store
     folder = write(tmp_path / "hf", HF_CONFIG, ["model.safetensors", "tokenizer.json", "fail"])
     info = await s.add_custom(str(folder), None, languages=["zh"])
     assert info.status == "available" and info.needs_conversion
@@ -334,9 +342,74 @@ async def test_original_whisper_is_converted(store, tmp_path, monkeypatch):  # n
     assert s.is_installed(info.id) and s.info(info.id).unavailable_reason is None
 
 
-async def test_repo_source_files_are_removed_after_conversion(store, monkeypatch):  # noqa: F811
+async def test_updated_weights_are_converted_again(store, converter, tmp_path):  # noqa: F811
+    """训练后更新了同一文件夹里的权重：重新添加时重新转换，已加载的旧模型也要换掉。"""
     s, _ = store
-    monkeypatch.setattr(custom, "convert_worker", fake_convert)
+    unloaded = []
+    s._before_delete = unloaded.append
+    folder = write(tmp_path / "hf", HF_CONFIG, ["model.safetensors", "tokenizer.json"])
+    info = await s.add_custom(str(folder), None, languages=["zh"])
+    await s.download(info.id, source="test")
+    assert (await finish(s, info.id)).status == "installed" and unloaded == [info.id]
+    (folder / "model.safetensors").write_bytes(b"new weights")
+    again = await s.add_custom(str(folder), None, languages=["zh"])
+    assert again.id == info.id and again.needs_conversion and unloaded == [info.id] * 2
+    await s.download(info.id, source="test")
+    assert (await finish(s, info.id)).status == "installed" and len(unloaded) == 3
+
+
+async def test_process_is_stopped_when_progress_update_fails(store, converter, tmp_path, monkeypatch):  # noqa: F811
+    """推送进度时出错：子进程不能留在后台继续写入，否则会与下一次下载冲突。"""
+    s, _ = store
+    folder = write(tmp_path / "hf", HF_CONFIG, ["model.safetensors", "tokenizer.json", "slow"])
+    info = await s.add_custom(str(folder), None, languages=["zh"])
+    procs = []
+    real = s._wait_process
+
+    async def failing(dl, proc, interval, on_tick=None):
+        procs.append(proc)
+
+        def broken():
+            raise OSError("磁盘出错")
+
+        await real(dl, proc, interval, broken)
+
+    monkeypatch.setattr(s, "_wait_process", failing)
+    await s.download(info.id, source="test")
+    info = await finish(s, info.id)
+    assert "磁盘出错" in info.download_error and not procs[0].is_alive()
+
+
+async def test_cancel_before_conversion_starts(store, converter, tmp_path, monkeypatch):  # noqa: F811
+    s, _ = store
+    folder = write(tmp_path / "hf", HF_CONFIG, ["model.safetensors", "tokenizer.json", "slow"])
+    info = await s.add_custom(str(folder), None, languages=["zh"])
+    real = shutil.rmtree
+
+    def rmtree(path, *a, **k):  # 转换前清理上次的残留时点了取消
+        if s._downloads.get(info.id):
+            s._downloads[info.id].cancelled = True
+        return real(path, *a, **k)
+
+    monkeypatch.setattr("audioer_backend.models.store.shutil.rmtree", rmtree)
+    started = time.perf_counter()
+    await s.download(info.id, source="test")
+    info = await finish(s, info.id)
+    assert time.perf_counter() - started < 5 and info.status == "available" and info.download_error is None
+
+
+@pytest.mark.parametrize("bad", [{"addedAt": "昨天"}, {"path": 5, "repo": None}, {"languages": "zh"}, {"sizeBytes": {}}])
+async def test_broken_registration_does_not_hide_other_models(store, tmp_path, bad):  # noqa: F811
+    s, _ = store
+    good = await s.add_custom(str(ct2_folder(tmp_path / "good")), None, languages=["en"])
+    broken = await s.add_custom(str(ct2_folder(tmp_path / "broken")), None, languages=["en"])
+    file = s.home_for(broken.id) / custom.META_FILE
+    file.write_text(json.dumps({**json.loads(file.read_text(encoding="utf-8")), **bad}), encoding="utf-8")
+    assert [m.id for m in s.list() if m.id.startswith("custom-")] == [good.id]
+
+
+async def test_repo_source_files_are_removed_after_conversion(store, converter, monkeypatch):  # noqa: F811
+    s, _ = store
     monkeypatch.setattr(test_models, "FILES", {"config.json": json.dumps(HF_CONFIG).encode(), "model.safetensors": b"w", "tokenizer.json": b"{}"})
     info = await s.add_custom(None, "owner/hf", "test", languages=["zh"])
     await s.download(info.id, source="test")
@@ -345,9 +418,8 @@ async def test_repo_source_files_are_removed_after_conversion(store, monkeypatch
     assert not (s.home_for(info.id) / custom.SOURCE_DIR).exists()
 
 
-async def test_conversion_can_be_cancelled(store, tmp_path, monkeypatch):  # noqa: F811
+async def test_conversion_can_be_cancelled(store, converter, tmp_path):  # noqa: F811
     s, _ = store
-    monkeypatch.setattr(custom, "convert_worker", fake_convert)
     folder = write(tmp_path / "hf", HF_CONFIG, ["model.safetensors", "tokenizer.json", "slow"])
     info = await s.add_custom(str(folder), None, languages=["zh"])
     await s.download(info.id, source="test")

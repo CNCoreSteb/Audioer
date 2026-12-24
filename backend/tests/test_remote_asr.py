@@ -1,5 +1,6 @@
 """外部语音识别服务：请求内容、返回格式的降级、时间戳、出错提示、取消，以及登记与接口。"""
 
+import json
 import re
 import threading
 import time
@@ -18,6 +19,7 @@ from audioer_backend.live import LiveSession
 from audioer_backend.models.custom import CustomModelError
 from audioer_backend.models.remote import is_local_network, model_id, normalize_base_url, secret_name
 from audioer_backend.schemas import LiveConfig, LiveTranslation
+from audioer_backend.tasks import sentences_to_segments
 
 from .fakes import EnergyVad, FakeEngine, silence, to_pcm16, tone
 
@@ -152,6 +154,23 @@ def test_server_error_does_not_disable_timestamps():
     assert s.formats == [("verbose_json", 2), ("verbose_json", 0), ("verbose_json", 2)]
 
 
+def test_one_odd_rejection_does_not_disable_timestamps():
+    """偶然一段被拒绝（400）不能让整个文件失去时间戳；成功过的格式、连续被拒绝的格式分别处理。"""
+    ok, bad, plain = {"text": "a", "words": []}, httpx.Response(400, json={"error": "bad audio"}), {"text": "a"}
+    replies = iter([bad, plain, ok, bad, plain, bad, plain, bad, plain, ok])
+    s = Service(lambda f: next(replies))
+    e = s.engine()
+    for _ in range(6):
+        e.transcribe(AUDIO, language=None, word_timestamps=True)
+    assert [f for f in s.formats if f != ("verbose_json", 0)] == [("verbose_json", 2)] * 6
+    # 从未成功过：连续几段都被拒绝后不再尝试
+    s = Service(lambda f: plain if f["response_format"] == "json" else bad)
+    e = s.engine()
+    for _ in range(4):
+        e.transcribe(AUDIO, language=None, word_timestamps=True)
+    assert s.formats == [("verbose_json", 2), ("verbose_json", 0), ("json", 0)] * 3 + [("json", 0)]
+
+
 def test_partial_results_use_one_simple_request():
     s = Service(lambda f: httpx.Response(503))
     with pytest.raises(RemoteAsrError):
@@ -170,6 +189,33 @@ def test_parse_result_tolerates_odd_responses():
     nested = {"text": "Hi you", "segments": [{"text": "Hi you", "words": [{"word": " Hi", "start": -1, "end": 1}, {"word": " you", "start": 1, "end": 99}, {"word": "x"}]}]}
     s = parse_result(nested, 2.0, word_timestamps=True).sentences[0]
     assert (s.start, s.end, [w.text for w in s.words]) == (0.0, 2.0, ["Hi", " you"])
+
+
+def test_results_can_always_be_sent_to_the_ui():
+    """落单的代理字符无法编码为 UTF-8，NaN 不是合法 JSON：都不能传给界面或写进任务文件。"""
+    nan = float("nan")
+    raw = {
+        "text": "好\ud83d的。",
+        "words": [{"word": "好\ud83d", "start": 0, "end": 1, "probability": nan}, {"word": "的", "start": 1, "end": 10**400}],
+        "segments": [{"text": "好的。", "start": 0, "end": nan}],
+    }
+    reply = httpx.Response(200, content=json.dumps(raw).encode())
+    r = Service(lambda f: reply).engine().transcribe(AUDIO, language=None, word_timestamps=True)
+    segments = [s.dump() for s in sentences_to_segments(r.sentences, 0.0)]
+    json.dumps(segments, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    assert r.text == "好的。"
+    reply = httpx.Response(400, content=json.dumps({"error": "坏\udc00了"}).encode())
+    with pytest.raises(RemoteAsrError, match="坏了"):
+        Service(lambda f: reply).engine().transcribe(AUDIO, language=None)
+
+
+def test_garbled_word_tokens_fall_back_to_segment_times():
+    """whisper.cpp 把一个汉字拆成几个乱码 token：不能用来对应文字，否则后面的字幕时间越来越偏。"""
+    words = [{"word": "\ufffd", "start": i * 0.25, "end": i * 0.25 + 0.25} for i in range(8)]
+    words += [{"word": c, "start": 2 + i * 0.5, "end": 2.5 + i * 0.5} for i, c in enumerate("今天开会")]
+    data = {"text": "你好世界。今天开会。", "segments": [{"text": "你好世界。", "start": 0, "end": 2, "words": words[:8]}, {"text": "今天开会。", "start": 2, "end": 4, "words": words[8:]}]}
+    r = parse_result(data, 4.0, word_timestamps=True)
+    assert [(s.start, s.end, s.words) for s in r.sentences] == [(0.0, 2.0, []), (2.0, 4.0, [])]
 
 
 # ---------------------------------------------------------------- 出错、重试与取消
@@ -201,6 +247,15 @@ def test_temporary_failures_are_retried():
     with pytest.raises(RemoteAsrError, match="无法连接语音识别服务（http://x/v1）：refused"):
         s.engine().transcribe(AUDIO, language=None)
     assert len(s.requests) == 3
+
+
+@pytest.mark.parametrize("status", [500, 503, 520, 524])
+def test_server_hiccup_does_not_fail_the_whole_file(status):
+    """长文件有上百段：最简单的格式偶尔返回一次 5xx 也要重试。"""
+    replies = iter([httpx.Response(status)] * 2 + [{"text": "好。"}])
+    e = Service(lambda f: next(replies)).engine()
+    e._unsupported = {"words", "segments"}
+    assert e.transcribe(AUDIO, language=None).text == "好。"
 
 
 def test_long_retry_after_fails_immediately():
@@ -241,6 +296,8 @@ def test_check_and_prepare():
     Service(lambda f: httpx.Response(400)).engine().prepare()  # 可能只是不接受静音
     with pytest.raises(RemoteAsrError):
         Service(lambda f: httpx.Response(401)).engine().prepare()
+    Service(lambda f: httpx.Response(500)).engine().prepare()  # 有的服务遇到没有人声的音频会出错
+    Service(lambda f: {"text": None}).engine().prepare()
     down = Service(lambda f: httpx.ConnectError("refused"))
     with pytest.raises(RemoteAsrError):
         down.engine().prepare()

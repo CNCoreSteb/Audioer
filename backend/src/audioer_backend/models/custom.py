@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from ..files import read_text_with_retry, replace_with_retry
+from ..schemas import MODEL_NAME_MAX
 from .catalog import ALIGNER, REQUIRED_FILES, CatalogEntry
 from .ct2 import MULTILINGUAL_VOCAB, Ct2Error, read_whisper_shape
 
@@ -184,11 +186,14 @@ def parse_repo(text: str) -> tuple[str, str]:
 
 
 def default_name(path: Path | None, repo: str | None) -> str:
+    """建议的名称，不超过允许的长度（文件夹名可以更长，界面会原样填入再提交）。"""
     if path is None:
-        return (repo or "").split("/")[-1]
-    # Hugging Face 缓存目录：models--作者--名称/snapshots/<提交哈希>
-    cached = path.parent.parent.name if path.parent.name == "snapshots" else ""
-    return cached.split("--")[-1] if cached.startswith("models--") else (path.name or str(path))
+        name = (repo or "").split("/")[-1]
+    else:
+        # Hugging Face 缓存目录：models--作者--名称/snapshots/<提交哈希>
+        cached = path.parent.parent.name if path.parent.name == "snapshots" else ""
+        name = cached.split("--")[-1] if cached.startswith("models--") else (path.name or str(path))
+    return name[:MODEL_NAME_MAX]
 
 
 def model_id(path: Path | None, host: str | None, repo: str | None) -> str:
@@ -201,19 +206,36 @@ def model_id(path: Path | None, host: str | None, repo: str | None) -> str:
 
 
 def read_meta(home: Path) -> dict | None:
+    """读取登记信息；没有登记或内容不完整时返回 None（只忽略这一个模型，不能让整个模型列表打不开）。"""
     try:
-        meta = json.loads((home / META_FILE).read_text(encoding="utf-8"))
+        meta = json.loads(read_text_with_retry(home / META_FILE, attempts=4, delay=0.02))
     except (OSError, ValueError):
         return None
-    known = isinstance(meta, dict) and meta.get("format") in _ENGINES
-    return meta if known and (meta.get("path") or meta.get("repo") or meta.get("baseUrl")) else None
+    return meta if _valid_meta(meta) else None
+
+
+def _valid_meta(meta: object) -> bool:
+    if not isinstance(meta, dict) or meta.get("format") not in _ENGINES:
+        return False
+    source = ("baseUrl",) if meta["format"] == "openai-api" else ("path", "repo")
+    return (
+        any(isinstance(meta.get(k), str) and meta[k] for k in source)
+        and all(isinstance(meta.get(k, 0), (int, float)) for k in ("addedAt", "sizeBytes"))
+        and isinstance(meta.get("languages", []), list)
+    )
 
 
 def write_meta(home: Path, meta: dict) -> None:
     home.mkdir(parents=True, exist_ok=True)
     tmp = home / f"{META_FILE}.tmp"
     tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(home / META_FILE)
+    replace_with_retry(tmp, home / META_FILE)  # 下载进度推送会频繁读取它，可能恰好正被读取
+
+
+def weights_stamp(folder: Path) -> str:
+    """本地文件夹中权重与配置文件的大小和修改时间：重新添加时据此判断内容是否更新过，要不要重新转换。"""
+    files = sorted(f for f in folder.iterdir() if f.is_file() and f.suffix in (".safetensors", ".bin", ".json"))
+    return hashlib.sha1("|".join(f"{f.name}:{(s := f.stat()).st_size}:{s.st_mtime_ns}" for f in files).encode()).hexdigest()[:16]
 
 
 def catalog_entry(custom_id: str, meta: dict) -> CatalogEntry:
