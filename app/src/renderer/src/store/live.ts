@@ -50,8 +50,25 @@ let session: LiveSession | null = null
 let unwatchTranslation: (() => void) | null = null
 /** 会话被后端结束或连接断开（不是用户点击停止） */
 let sessionLost = false
+/** 会话中出现过错误（识别失败、等待结果超时等）：录音里可能有没识别出来的内容 */
+let sessionFailed = false
+/** 这次会话在录音 */
+let recordingOn = false
 /** 正在进行的停止操作：重复调用 stop 时等待同一次 */
 let stopping: Promise<void> | null = null
+/** 正在进行的保存：重复点击保存、保存期间关闭窗口时等待同一次，否则会生成重复的任务 */
+let saving: { session: FinishedSession; done: Promise<string> } | null = null
+
+/** 关闭应用等流程中等待保存的时间：后端卡住时不能让用户一直等下去（窗口也关不掉） */
+const SAVE_TIMEOUT = 15_000
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(i18n.t('unsaved.saveTimeout'))), ms)
+  })
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
+}
 
 /** 当前的翻译设置：开关、目标语言与翻译服务。开始会话与会话中途更新共用 */
 function translationSettings(): LiveTranslationSettings {
@@ -125,6 +142,7 @@ export const useLive = create<LiveState>()((set, get) => {
         set({ latencyMs: e.latencyMs })
         break
       case 'error':
+        sessionFailed = true
         set({ error: 'backend', errorDetail: e.message })
         break
       case 'ended':
@@ -150,9 +168,9 @@ export const useLive = create<LiveState>()((set, get) => {
       status: 'idle',
       partial: null,
       level: 0,
-      // 正常停止却没有字幕说明没有人说话，不必保留；连接断开时录音里可能有还没识别的内容，保存后可重新转写
+      // 正常停止却没有字幕说明没有人说话，不必保留；连接断开或识别出错时录音里可能有还没识别的内容，保存后可重新转写
       finished:
-        segments.length || (recording && sessionLost)
+        segments.length || (recording && (sessionLost || sessionFailed))
           ? {
               segments,
               recording,
@@ -162,6 +180,29 @@ export const useLive = create<LiveState>()((set, get) => {
             }
           : null
     })
+  }
+
+  const saveSession = async (f: FinishedSession): Promise<string> => {
+    const name = sessionName(f.startedAt)
+    let filePath: string | undefined
+    if (f.recording && window.audioer) {
+      filePath = await window.audioer.saveRecording(`${name}.webm`, new Uint8Array(await f.recording.arrayBuffer()))
+    } else if (f.recording && !isElectron) {
+      // Browser dev mode: keep it playable via an object URL
+      filePath = fileToPicked(new File([f.recording], `${name}.webm`))?.path
+    }
+    const task = await api.importLiveSession({
+      filePath,
+      fileName: `${name}.webm`,
+      duration: f.duration,
+      language: f.language,
+      segments: f.segments
+    })
+    useTasks.getState().select(task.id)
+    // The session now lives on as a task; start the live view fresh.
+    // 保存期间已经开始了新的会话时，界面上是新会话的内容，不能清空
+    if (get().finished === f) set({ finished: null, segments: [], partial: null })
+    return task.id
   }
 
   return {
@@ -184,6 +225,8 @@ export const useLive = create<LiveState>()((set, get) => {
       }
       const { live } = useSettings.getState()
       sessionLost = false
+      sessionFailed = false
+      recordingOn = live.record
       set({
         status: 'starting',
         error: null,
@@ -236,13 +279,15 @@ export const useLive = create<LiveState>()((set, get) => {
     clear: () => set({ segments: [], partial: null, finished: null, error: null, errorDetail: null }),
 
     resolveUnsaved: async (reason) => {
+      // 这份记录正在保存时先等它完成（失败或超时则照常询问）
+      if (saving && saving.session === get().finished) await withTimeout(saving.done, SAVE_TIMEOUT).catch(() => {})
       const { status, segments, finished } = get()
-      if (!finished && (status === 'idle' || !segments.length)) return true
+      if (!finished && (status === 'idle' || !(segments.length || (recordingOn && sessionFailed)))) return true
       const choice = await askUnsaved({ kind: 'live', reason })
       if (choice !== 'save') return choice === 'discard'
       try {
         await get().stop() // 仍在转写时先结束，等剩余的句子定稿
-        await get().saveAsTask()
+        await withTimeout(get().saveAsTask(), SAVE_TIMEOUT)
         return true
       } catch (err) {
         toast.error(i18n.t('unsaved.saveFailed'), { description: err instanceof Error ? err.message : String(err) })
@@ -251,27 +296,17 @@ export const useLive = create<LiveState>()((set, get) => {
     },
 
     saveAsTask: async () => {
-      const f = get().finished
-      if (!f) return null
-      const name = sessionName(f.startedAt)
-      let filePath: string | undefined
-      if (f.recording && window.audioer) {
-        filePath = await window.audioer.saveRecording(`${name}.webm`, new Uint8Array(await f.recording.arrayBuffer()))
-      } else if (f.recording && !isElectron) {
-        // Browser dev mode: keep it playable via an object URL
-        filePath = fileToPicked(new File([f.recording], `${name}.webm`))?.path
+      const session = get().finished
+      if (!session) return null
+      if (saving?.session !== session) {
+        const current = { session, done: saveSession(session) }
+        saving = current
+        const clear = (): void => {
+          if (saving === current) saving = null
+        }
+        current.done.then(clear, clear)
       }
-      const task = await api.importLiveSession({
-        filePath,
-        fileName: `${name}.webm`,
-        duration: f.duration,
-        language: f.language,
-        segments: f.segments
-      })
-      useTasks.getState().select(task.id)
-      // The session now lives on as a task; start the live view fresh
-      set({ finished: null, segments: [], partial: null })
-      return task.id
+      return saving!.done
     },
 
     setOverlayOpen: (open) => {

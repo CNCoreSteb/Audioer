@@ -87,7 +87,7 @@ export function RemoteServiceDialog(props: { open: boolean; editing: ModelInfo |
   }
 
   const save = async (): Promise<void> => {
-    request.current++
+    const id = ++request.current
     setBusy('save')
     setResult(null)
     try {
@@ -95,9 +95,11 @@ export function RemoteServiceDialog(props: { open: boolean; editing: ModelInfo |
       useModels.getState().upsert(model)
       if (key.trim()) await saveRemoteKey(model.id, key.trim())
       toast.success(t(editing ? 'remoteAsr.saved' : 'addModel.added', { name: model.name }))
-      onClose()
+      if (id === request.current) onClose()
     } catch (err) {
-      setResult({ ok: false, message: err instanceof Error ? err.message : String(err) })
+      const message = err instanceof Error ? err.message : String(err)
+      if (id !== request.current) return void toast.error(message) // 对话框已关闭
+      setResult({ ok: false, message })
       setBusy(null)
     }
   }

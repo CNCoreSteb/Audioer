@@ -5,7 +5,7 @@ import type { Task } from '@shared/types'
 const saveSegments = vi.fn(async (_id: string, _segments: Task['segments']) => {})
 vi.mock('@/lib/api', () => ({ api: { saveSegments } }))
 
-const { flushPendingSaves, flushSave, discardPendingSave, isEditable, useTasks } = await import('../tasks')
+const { discardAllPendingSaves, flushPendingSaves, flushSave, discardPendingSave, isEditable, useTasks } = await import('../tasks')
 
 const base = (): Task => ({
   id: 't1',
@@ -85,6 +85,15 @@ describe('tasks store', () => {
     expect(useTasks.getState().tasks.t1.cancelRequested).toBeUndefined()
   })
 
+  it('loads the task list in order without losing updates pushed meanwhile', () => {
+    const task = (id: string, progress = 1): Task => ({ ...base(), id, progress })
+    useTasks.getState().upsert(task('t2', 0.5)) // 列表返回之前先收到了推送
+    useTasks.getState().load([task('t1'), task('t2', 0.1), task('t3')])
+    expect(useTasks.getState().order).toEqual(['t3', 't2', 't1'])
+    expect(useTasks.getState().tasks.t2.progress).toBe(0.5)
+    expect(useTasks.getState().selectedId).toBe('t2')
+  })
+
   it('flushSave sends a pending save immediately; discard drops it', async () => {
     useTasks.getState().upsert(base())
     useTasks.getState().editSegments('t1', rename('ONE'))
@@ -139,6 +148,14 @@ describe('saving edits when the backend is unavailable', () => {
     await expect(flushSave('t1')).rejects.toThrow()
     expect(await flushPendingSaves()).toBe(true)
     expect(saveSegments).toHaveBeenCalledOnce()
+  })
+
+  it('keeps edits when the access token expired, until the user gives them up', async () => {
+    saveSegments.mockRejectedValue(Object.assign(new Error('令牌无效'), { request: { status: 403 } }))
+    edit('ONE')
+    expect(await flushPendingSaves()).toBe(false)
+    discardAllPendingSaves()
+    expect(await flushPendingSaves()).toBe(true)
   })
 
   it('never lets an old failed save overwrite a newer edit', async () => {

@@ -106,7 +106,16 @@ function createWindow(): void {
   }
 }
 
+/** 把主窗口显示到前面 */
+function showMainWindow(): void {
+  if (!mainWindow) return
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+}
+
 function registerIpc(): void {
+  ipcMain.handle('window:show', showMainWindow)
   // 悬浮字幕窗使用同一份 preload：只接受主窗口的应答
   ipcMain.on('app:close-ack', (e) => {
     if (e.sender === mainWindow?.webContents) closeGuard?.ack()
@@ -312,12 +321,7 @@ if (installArg) {
   console.log('[audioer] 已有一个 Audioer 正在运行，本次启动退出')
   app.quit()
 } else {
-  app.on('second-instance', () => {
-    if (!mainWindow) return
-    if (mainWindow.isMinimized()) mainWindow.restore()
-    mainWindow.show()
-    mainWindow.focus()
-  })
+  app.on('second-instance', showMainWindow)
   app
     .whenReady()
     .then(() => {

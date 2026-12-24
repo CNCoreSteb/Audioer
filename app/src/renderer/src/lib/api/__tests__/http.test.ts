@@ -83,6 +83,26 @@ describe('live session connection', () => {
     await session.stop() // 不再等待后端的 ended
   })
 
+  it('keeps waiting after stop while results still arrive, and gives up after 20 quiet seconds', async () => {
+    vi.useFakeTimers()
+    try {
+      const { ws, events, session } = await open()
+      let stopped = false
+      const stopping = session.stop().then(() => (stopped = true))
+      for (let i = 0; i < 3; i++) {
+        await vi.advanceTimersByTimeAsync(15_000)
+        ws.emit({ type: 'stats', latencyMs: 1 })
+      }
+      expect(stopped).toBe(false) // 已过 45 秒，但结果仍在陆续到达
+      await vi.advanceTimersByTimeAsync(20_100)
+      await stopping
+      expect(events.at(-1)).toMatchObject({ type: 'error', message: expect.stringContaining('20 秒') })
+      expect(ws.readyState).toBe(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('does not report closing after a normal stop', async () => {
     const { ws, events, session } = await open()
     const stopping = session.stop()

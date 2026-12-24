@@ -636,8 +636,9 @@ const en: Messages = {
     live: { start: 'Starting a new session clears the previous transcript.', close: 'This transcript will be lost when you quit.', install: 'Installing the update closes the app and this transcript will be lost.' },
     editsTitle: 'Some subtitle edits could not be saved',
     editsHint: 'The backend is not responding or saving failed. Leaving now loses your latest edits. You can cancel and try again once the backend is back.',
-    discard: { start: 'Start without saving', close: 'Quit without saving', install: 'Install without saving' },
-    saveFailed: 'Could not save'
+    discard: { start: 'Start without saving', close: 'Quit without saving', install: 'Install without saving', dataDir: 'Change without saving' },
+    saveFailed: 'Could not save',
+    saveTimeout: 'The backend is not responding'
   },
   common: { cancel: 'Cancel', close: 'Close', ok: 'OK' }
 }

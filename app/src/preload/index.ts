@@ -34,6 +34,7 @@ const bridge: AudioerBridge = {
   saveTextFile: (args) => ipcRenderer.invoke('dialog:save-text', args),
   showItemInFolder: (path) => ipcRenderer.invoke('shell:show-item', path),
   setWindowTheme: (theme) => ipcRenderer.invoke('window:set-theme', theme),
+  showWindow: () => ipcRenderer.invoke('window:show'),
   // File.path was removed from Electron; this is the supported way to get a dropped file's path.
   getPathForFile: (file) => webUtils.getPathForFile(file),
   saveRecording: (name, data) => ipcRenderer.invoke('recording:save', { name, data }),

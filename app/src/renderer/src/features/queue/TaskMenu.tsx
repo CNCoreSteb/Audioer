@@ -19,6 +19,7 @@ export function TaskMenuItems({ task }: { task: Task }): React.JSX.Element {
   const queued = task.status === 'queued'
   const translating = isTranslating(task)
   const canTranslate = task.status === 'done' && task.segments.length > 0
+  const hasSource = !!task.filePath // 没有录音的实时转写记录无法重新转写
 
   return (
     <>
@@ -27,12 +28,12 @@ export function TaskMenuItems({ task }: { task: Task }): React.JSX.Element {
           <XCircle /> {task.cancelRequested ? t('task.cancelling') : t('queue.cancel')}
         </DropdownMenuItem>
       )}
-      {(task.status === 'failed' || task.status === 'cancelled') && (
+      {hasSource && (task.status === 'failed' || task.status === 'cancelled') && (
         <DropdownMenuItem onSelect={() => void api.retryTask(task.id, undefined, autoTranslator(task.options))}>
           <RotateCcw /> {t('queue.retry')}
         </DropdownMenuItem>
       )}
-      {!active && (
+      {hasSource && !active && (
         <DropdownMenuItem onSelect={() => open({ kind: 'retranscribe', taskId: task.id })}>
           <SlidersHorizontal /> {t(queued ? 'task.editOptions' : 'task.retranscribe')}
         </DropdownMenuItem>

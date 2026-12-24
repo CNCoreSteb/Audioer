@@ -18,6 +18,8 @@ export interface AudioerBridge {
   }): Promise<string | null>
   showItemInFolder(path: string): Promise<void>
   setWindowTheme(theme: 'light' | 'dark'): Promise<void>
+  /** 把主窗口显示到前面（最小化时恢复），用于需要用户回答的询问 */
+  showWindow(): Promise<void>
   getPathForFile(file: File): string
   /** Writes a live-session recording to the app data folder; returns its absolute path */
   saveRecording(name: string, data: Uint8Array): Promise<string>

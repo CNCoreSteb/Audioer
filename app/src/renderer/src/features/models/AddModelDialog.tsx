@@ -71,15 +71,19 @@ export function AddModelDialog(props: { open: boolean; onClose: () => void }): R
 
   const add = async (): Promise<void> => {
     if (!source) return
+    const id = request.current
     setBusy('add')
     setError(null)
     try {
       const model = await api.addCustomModel(source, options)
       useModels.getState().upsert(model)
       toast.success(t('addModel.added', { name: model.name }))
-      onClose()
+      if (id === request.current) onClose()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      const message = err instanceof Error ? err.message : String(err)
+      // 对话框已关闭（可能又打开来添加别的模型）：添加仍在后台完成，结果用提示告知，不动对话框
+      if (id !== request.current) return void toast.error(message)
+      setError(message)
       setBusy(null)
     }
   }
@@ -203,7 +207,8 @@ export function AddModelDialog(props: { open: boolean; onClose: () => void }): R
 
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>
-            {t('common.cancel')}
+            {/* 已经开始添加：关闭对话框不会中止，添加在后台完成 */}
+            {t(busy === 'add' ? 'common.close' : 'common.cancel')}
           </Button>
           <Button onClick={() => void add()} disabled={!found || !options.languages.length || !!busy}>
             {busy === 'add' && <Loader2 className="size-4 animate-spin" />}

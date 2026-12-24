@@ -54,7 +54,11 @@ export async function connectBackend(baseUrl: string, token?: string): Promise<b
   if (!health) return false
   if (impl instanceof HttpApi && impl.baseUrl === baseUrl) {
     impl.health = health
-    impl.token = token
+    if (impl.token !== token) {
+      // 令牌每次启动后端时更换：后端刚重启过，内存中的 API Key 要重新下发
+      impl.token = token
+      void impl.syncSecrets().catch(() => {})
+    }
     return true
   }
   const next = new HttpApi(baseUrl, health, token)

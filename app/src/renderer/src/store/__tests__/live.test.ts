@@ -39,6 +39,9 @@ const { useLive } = await import('../live')
 const { useSettings } = await import('../settings')
 const { useUnsaved } = await import('../unsaved')
 
+const showWindow = vi.fn(async () => {})
+vi.stubGlobal('window', { audioer: { showWindow } })
+
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r))
 const final = (id: string): LiveEvent => ({ type: 'final', segment: { id, start: 0, end: 1, text: id } }) as LiveEvent
 
@@ -126,6 +129,25 @@ describe('live store: lost connection', () => {
     expect(useLive.getState().finished).toBeNull()
   })
 
+  it('keeps a recording when recognition kept failing, and asks before it is lost', async () => {
+    useSettings.getState().setLive({ record: true })
+    capture.recording = new Blob(['x'])
+    await useLive.getState().start()
+    emit({ type: 'error', message: '识别失败' }) // 外部服务断网、额度用完等：会话仍在继续
+    const closing = useLive.getState().resolveUnsaved('close')
+    expect(useUnsaved.getState().prompt).toEqual({ kind: 'live', reason: 'close' })
+    useUnsaved.getState().answer('cancel')
+    expect(await closing).toBe(false)
+    await useLive.getState().stop()
+    expect(useLive.getState().finished).toMatchObject({ segments: [], recording: capture.recording })
+
+    // 之前的错误不影响下一次会话
+    useLive.getState().clear()
+    await useLive.getState().start()
+    await useLive.getState().stop()
+    expect(useLive.getState().finished).toBeNull()
+  })
+
   it('fails to start when the connection is lost while opening the audio source', async () => {
     capture.onStart = lose
     await useLive.getState().start()
@@ -149,8 +171,10 @@ describe('live store: unsaved transcript', () => {
   })
 
   it('asks before a new session replaces it', async () => {
+    showWindow.mockClear()
     const cancelled = useLive.getState().start()
     expect(useUnsaved.getState().prompt).toEqual({ kind: 'live', reason: 'start' })
+    expect(showWindow).toHaveBeenCalledOnce() // 窗口最小化时也能看到询问
     answer('cancel')
     await cancelled
     expect(started).toHaveLength(0)
@@ -190,6 +214,38 @@ describe('live store: unsaved transcript', () => {
     expect(await leaving).toBe(true)
     expect(importLiveSession.mock.calls[0][0].segments).toHaveLength(1)
     expect(useLive.getState()).toMatchObject({ status: 'idle', finished: null })
+  })
+
+  it('saves only once when asked twice, and leaves a newer session alone', async () => {
+    let finish: () => void = () => {}
+    importLiveSession.mockImplementationOnce(() => new Promise((r) => (finish = () => r({ id: 'saved' }))))
+    const twice = Promise.all([useLive.getState().saveAsTask(), useLive.getState().saveAsTask()])
+    await tick()
+    useLive.getState().clear() // 保存还没完成就开始新的会话
+    await useLive.getState().start()
+    emit(final('new'))
+    finish()
+    expect(await twice).toEqual(['saved', 'saved'])
+    expect(importLiveSession).toHaveBeenCalledOnce()
+    expect(useLive.getState().segments.map((s) => s.text)).toEqual(['new'])
+    await useLive.getState().stop()
+  })
+
+  it('gives up waiting for a backend that hangs, so the window can still be closed', async () => {
+    vi.useFakeTimers()
+    try {
+      importLiveSession.mockImplementationOnce(() => new Promise(() => {}))
+      const save = useLive.getState().resolveUnsaved('close')
+      answer('save')
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(await save).toBe(false)
+      const again = useLive.getState().resolveUnsaved('close')
+      await vi.advanceTimersByTimeAsync(15_000)
+      answer('discard')
+      expect(await again).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('treats a second request as cancelling the first', async () => {

@@ -33,6 +33,18 @@ export function forgetModel(id: string): void {
   if (live.modelId === id) setLive({ modelId: 'auto' })
 }
 
+/**
+ * 换了数据目录后，用户自己添加的模型可能不在新目录中：正在选用它们的设置恢复为自动选择。
+ * 须在载入后端的完整列表之后调用。
+ */
+export function forgetMissingModels(): void {
+  const known = new Set(useModels.getState().models.map((m) => m.id))
+  const { defaults, live } = useSettings.getState()
+  for (const id of new Set([defaults.modelId, live.modelId])) {
+    if (id.startsWith('custom-') && !known.has(id)) forgetModel(id)
+  }
+}
+
 /** 语音识别模型（排除翻译大模型）：转写 / 实时转写的模型选择只用这一类 */
 export function useAsrModels(): ModelInfo[] {
   const models = useModels((s) => s.models)

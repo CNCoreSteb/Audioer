@@ -631,8 +631,9 @@ const zhCN = {
     live: { start: '开始新的转写会清空上次的记录。', close: '退出后这些记录会丢失。', install: '安装更新会关闭应用，这些记录会丢失。' },
     editsTitle: '有字幕修改没能保存',
     editsHint: '后端没有响应或保存失败，现在离开会丢失最近的修改。可以先取消，等后端恢复后再试。',
-    discard: { start: '不保存，直接开始', close: '不保存，直接退出', install: '不保存，继续安装' },
-    saveFailed: '保存失败'
+    discard: { start: '不保存，直接开始', close: '不保存，直接退出', install: '不保存，继续安装', dataDir: '不保存，继续更改' },
+    saveFailed: '保存失败',
+    saveTimeout: '后端没有响应'
   },
   common: { cancel: '取消', close: '关闭', ok: '确定' }
 }

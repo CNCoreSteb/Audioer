@@ -4,7 +4,7 @@ import { ErrorDetailsDialog } from '@/components/ErrorDetailsDialog'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { Toaster } from '@/components/ui/sonner'
 import { api } from '@/lib/api'
-import { prepareToLeave } from '@/lib/leave'
+import { commitActiveEdit, prepareToLeave } from '@/lib/leave'
 import { registerMediaFormats } from '@shared/media'
 import { useApplyTheme } from '@/hooks/use-theme'
 import { useAddFiles } from '@/hooks/use-add-files'
@@ -12,7 +12,7 @@ import { useOverlaySync } from '@/hooks/use-overlay-sync'
 import { initBackend, useBackend } from '@/store/backend'
 import { useLive } from '@/store/live'
 import { useLlm } from '@/store/llm'
-import { forgetModel, useModels } from '@/store/models'
+import { forgetMissingModels, forgetModel, useModels } from '@/store/models'
 import { flushPendingSaves, useTasks } from '@/store/tasks'
 import { useUi } from '@/store/ui'
 import { useUpdate } from '@/store/update'
@@ -36,6 +36,7 @@ function useBackendSync(): void {
   const apiVersion = useBackend((s) => s.apiVersion)
   useEffect(() => initBackend(), [])
   useEffect(() => {
+    commitActiveEdit('[data-segment-editor]') // 后端中断时可能正在编辑字幕：先提交，重新连接后补存
     useTasks.getState().reset()
     const unsubscribe = api.subscribe((e) => {
       if (e.type === 'task') useTasks.getState().upsert(e.task)
@@ -44,7 +45,12 @@ function useBackendSync(): void {
       else if (e.type === 'model-removed') forgetModel(e.id)
       else if (e.type === 'llm') useLlm.getState().set(e.state)
     })
-    void api.listModels().then((m) => useModels.getState().setAll(m))
+    // 只有真实后端的列表是完整的：离线与演示时没有用户自己添加的模型，不能据此重置设置
+    const complete = api.mode === 'http'
+    void api.listModels().then((m) => {
+      useModels.getState().setAll(m)
+      if (complete) forgetMissingModels()
+    })
     // 内置推理服务状态；未连接后端时为 null（界面显示为不可用）
     api.getLlmState().then(
       (s) => useLlm.getState().set(s),
@@ -53,7 +59,7 @@ function useBackendSync(): void {
     // 后端中断期间没能保存的字幕修改先补上，再读取任务，否则界面会显示修改前的内容
     void flushPendingSaves()
       .then(() => api.listTasks())
-      .then((tasks) => tasks.forEach((t) => useTasks.getState().upsert(t)))
+      .then((tasks) => useTasks.getState().load(tasks))
     // 后端挂载的格式处理器可能声明了额外的格式：合并后文件选择与拖放随之放行（旧版后端没有该接口时忽略）
     api.listMediaFormats().then(registerMediaFormats, () => {})
     return unsubscribe

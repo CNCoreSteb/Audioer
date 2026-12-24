@@ -3,6 +3,8 @@ import type { Segment, Task } from '@shared/types'
 import { api } from '@/lib/api'
 
 const HISTORY_LIMIT = 200
+/** 保存字幕时表示“再试也不会成功”的状态码 */
+const REJECTED = [400, 404, 409, 422]
 
 interface History {
   past: Segment[][]
@@ -16,6 +18,8 @@ interface TasksState {
   selectedId: string | null
   history: Record<string, History>
   upsert: (task: Task) => void
+  /** 载入后端的任务列表（按添加顺序） */
+  load: (tasks: Task[]) => void
   /** 本地临时修改（如点击取消后立即显示“正在取消…”），随后由后端推送的任务覆盖 */
   patch: (id: string, partial: Partial<Task>) => void
   remove: (id: string) => void
@@ -74,9 +78,9 @@ async function saveNow(taskId: string, segments: Segment[]): Promise<void> {
   } catch (err) {
     const status = (err as { request?: { status?: number } }).request?.status
     if (isLatest()) {
-      // 4xx：后端拒绝（任务已删除、正在翻译），重试没有意义。其余情况（后端退出、磁盘错误）放回等待，
-      // 在下次修改、后端重新连接或关闭应用前再保存
-      if (status !== undefined && status < 500) unsaved.delete(taskId)
+      // 后端明确拒绝（任务已删除、正在翻译、内容无效），重试没有意义。其余情况（后端退出、磁盘错误、
+      // 后端重启后令牌失效）放回等待，在下次修改、后端重新连接或关闭应用前再保存
+      if (status !== undefined && REJECTED.includes(status)) unsaved.delete(taskId)
       else pendingSaves.set(taskId, segments)
     }
     throw err
@@ -97,6 +101,11 @@ export function discardPendingSave(taskId: string): void {
   saveTimers.delete(taskId)
   pendingSaves.delete(taskId)
   unsaved.delete(taskId)
+}
+
+/** 用户选择放弃所有没能保存的修改 */
+export function discardAllPendingSaves(): void {
+  for (const id of [...unsaved.keys()]) discardPendingSave(id)
 }
 
 export const useTasks = create<TasksState>()((set, get) => ({
@@ -125,6 +134,20 @@ export const useTasks = create<TasksState>()((set, get) => ({
         order: exists ? s.order : [task.id, ...s.order],
         selectedId: s.selectedId ?? task.id,
         history
+      }
+    }),
+
+  load: (tasks) =>
+    set((s) => {
+      // 订阅事件后、列表返回前可能已收到个别任务的推送：保留推送的内容（不会比列表旧太多，之后还会更新，
+      // 而列表可能是“完成”之前的状态），只按列表排好顺序
+      const listed = tasks.map((t) => t.id).reverse()
+      const known = new Set(listed)
+      const order = [...s.order.filter((id) => !known.has(id)), ...listed]
+      return {
+        tasks: { ...Object.fromEntries(tasks.map((t) => [t.id, t])), ...s.tasks },
+        order,
+        selectedId: s.selectedId ?? order[0] ?? null
       }
     }),
 

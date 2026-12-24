@@ -636,8 +636,9 @@ const ja: Messages = {
     live: { start: '新しく開始すると前回の記録は消去されます。', close: '終了するとこの記録は失われます。', install: '更新のインストールでアプリが終了し、この記録は失われます。' },
     editsTitle: '保存できなかった字幕の編集があります',
     editsHint: 'バックエンドが応答しないか、保存に失敗しました。このまま続けると最近の編集が失われます。キャンセルして、バックエンドの復旧後にもう一度お試しください。',
-    discard: { start: '保存せずに開始', close: '保存せずに終了', install: '保存せずにインストール' },
-    saveFailed: '保存できませんでした'
+    discard: { start: '保存せずに開始', close: '保存せずに終了', install: '保存せずにインストール', dataDir: '保存せずに変更' },
+    saveFailed: '保存できませんでした',
+    saveTimeout: 'バックエンドが応答しません'
   },
   common: { cancel: 'キャンセル', close: '閉じる', ok: 'OK' }
 }

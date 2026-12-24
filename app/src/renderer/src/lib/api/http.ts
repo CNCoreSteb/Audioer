@@ -268,14 +268,22 @@ export class HttpApi implements AudioerApi {
   }
 }
 
+/** 停止实时转写后，超过这么久没有收到新的结果就不再等待（还有结果陆续到达时一直等到全部完成） */
+const STOP_TIMEOUT = 20_000
+
 /** 一次实时会话对应一条 WebSocket 连接。 */
 class WsLiveSession implements LiveSession {
   private ended: Promise<void>
   private resolveEnded!: () => void
   /** 正常结束：已请求停止，或后端已发完 ended；此后连接关闭不算断线 */
   private finishing = false
+  /** 最近一次收到消息的时刻 */
+  private lastMessage = 0
 
-  private constructor(private readonly ws: WebSocket) {
+  private constructor(
+    private readonly ws: WebSocket,
+    private readonly onEvent: (e: LiveEvent) => void
+  ) {
     this.ended = new Promise((r) => (this.resolveEnded = r))
   }
 
@@ -283,11 +291,12 @@ class WsLiveSession implements LiveSession {
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(url, protocols)
       ws.binaryType = 'arraybuffer'
-      const session = new WsLiveSession(ws)
+      const session = new WsLiveSession(ws, onEvent)
       let ready = false
 
       ws.onopen = () => ws.send(JSON.stringify({ type: 'start', config }))
       ws.onmessage = (msg) => {
+        session.lastMessage = Date.now()
         const event = JSON.parse(msg.data as string) as LiveEvent
         if (!ready) {
           // 模型加载完成前的错误（如没有可用模型）直接让 start 失败
@@ -336,8 +345,22 @@ class WsLiveSession implements LiveSession {
   async stop(): Promise<void> {
     this.finishing = true
     if (this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'stop' }))
-    // 等后端把剩余的定稿与翻译发完；超时则直接断开
-    await Promise.race([this.ended, new Promise((r) => setTimeout(r, 20_000))])
+    // 等后端把剩余的定稿与翻译发完（外部服务较慢时可能积压了几句）；一直没有新的结果则直接断开
+    this.lastMessage = Date.now()
+    const timedOut = await Promise.race([
+      this.ended.then(() => false),
+      new Promise<boolean>((resolve) => {
+        const check = (): void => {
+          const rest = this.lastMessage + STOP_TIMEOUT - Date.now()
+          if (rest <= 0) resolve(true)
+          else setTimeout(check, rest)
+        }
+        check()
+      })
+    ])
+    if (timedOut) {
+      this.onEvent({ type: 'error', message: `超过 ${STOP_TIMEOUT / 1000} 秒没有新的识别结果，最后几句可能没有识别出来` })
+    }
     if (this.ws.readyState === WebSocket.OPEN) this.ws.close()
   }
 }
