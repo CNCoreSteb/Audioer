@@ -14,7 +14,7 @@ from pydantic.alias_generators import to_camel
 
 LanguageCode = Literal["auto", "zh", "en", "ja"]
 TargetLanguage = Literal["zh", "en", "ja"]
-EngineId = Literal["faster-whisper", "qwen3-asr", "hf-transformers", "llama.cpp"]
+EngineId = Literal["faster-whisper", "qwen3-asr", "hf-transformers", "llama.cpp", "openai-api"]
 ModelStatus = Literal["available", "downloading", "installed"]
 ModelKind = Literal["asr", "llm"]
 ProfileId = Literal["generic", "index-translate"]
@@ -40,6 +40,15 @@ class ComponentRef(CamelModel):
     id: str
     name: str
     size_mb: float = Field(alias="sizeMB")  # 下载量（约）
+
+
+class RemoteServiceRef(CamelModel):
+    """外部语音识别服务（OpenAI 兼容接口）。API Key 不在其中，由主进程经 /v1/secrets 单独下发。"""
+
+    base_url: str
+    model: str
+    # 实时转写时边说边出中间结果：每说半秒左右发送一次请求，按请求计费的服务建议关闭
+    live_partials: bool = True
 
 
 class ModelInfo(CamelModel):
@@ -77,6 +86,8 @@ class ModelInfo(CamelModel):
     file_path: str | None = None
     # 原版 Whisper 尚未转换为 faster-whisper 格式（“下载”时自动转换）
     needs_conversion: bool | None = None
+    # 外部语音识别服务（engine="openai-api"）：没有本地文件，大小与显存为 0
+    remote: RemoteServiceRef | None = None
 
 
 class ImportModelRequest(CamelModel):
@@ -112,6 +123,27 @@ class CustomModelInfo(CamelModel):
     aligner_mb: float | None = Field(default=None, alias="alignerMB")
     # 需要先安装的运行组件
     needs_component: ComponentRef | None = None
+
+
+class TestRemoteServiceRequest(CamelModel):
+    """测试外部语音识别服务。api_key 为刚填写、尚未保存的 Key；不传时使用该服务已保存的 Key。"""
+
+    base_url: str
+    model: str
+    api_key: str | None = None
+
+
+class RemoteServiceStatus(CamelModel):
+    # 服务是否返回时间戳；没有时字幕时间按字数估算
+    timestamps: bool
+
+
+class AddRemoteServiceRequest(CamelModel):
+    base_url: str = Field(max_length=500)
+    model: str = Field(max_length=200)
+    name: str = Field(default="", max_length=100)
+    languages: list[TargetLanguage] = Field(min_length=1)
+    live_partials: bool = True
 
 
 class ImportGgufRequest(CamelModel):

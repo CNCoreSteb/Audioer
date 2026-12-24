@@ -8,6 +8,8 @@ from audioer_backend.engines.manager import EngineManager
 
 
 class Engine:
+    remote = False
+
     def __init__(self, model_id: str) -> None:
         self.model_id = model_id
         self.unloaded = False

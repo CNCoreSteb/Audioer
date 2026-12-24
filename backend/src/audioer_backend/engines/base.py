@@ -38,6 +38,10 @@ class AsrEngine(ABC):
     model_id: str
     #: 模型加载后大约占用的显存（MB），用于决定是否需要卸载其它模型
     vram_mb: float
+    #: 外部服务：不占用本机 GPU，不排队，也不计入驻留上限；可能被多个线程同时调用
+    remote: bool = False
+    #: 实时转写时是否边说边出中间结果（外部服务按请求计费时可关闭）
+    live_partials: bool = True
 
     @abstractmethod
     def transcribe(
@@ -54,6 +58,9 @@ class AsrEngine(ABC):
 
         fast=True 用于实时转写的中间结果：贪心解码、不出时间戳，追求低延迟。
         """
+
+    def prepare(self) -> None:
+        """实时转写开始前的检查（阻塞调用）。无法使用时抛出异常，消息直接显示给用户。"""
 
     def unload(self) -> None:
         """释放显存。"""

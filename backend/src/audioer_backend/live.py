@@ -70,6 +70,7 @@ class LiveSession:
         self._retired: list[Translator] = []
         self.model_id: str | None = None
         self._language = None if config.language == "auto" else config.language
+        self._partials = True  # 是否出中间结果，由引擎决定（见 AsrEngine.live_partials）
         self._endpoint = int(max(150, config.endpoint_ms) / 1000 * SAMPLE_RATE)
 
         # 音频缓冲：buf[0] 对应会话中的第 buf_start 个采样
@@ -97,7 +98,9 @@ class LiveSession:
         """解析并预加载模型。失败时发送 error 并返回 False。"""
         try:
             self.model_id = self.engines.resolve(self.cfg.model_id, self.cfg.language)
-            await asyncio.to_thread(self.engines.get, self.model_id)
+            engine = await asyncio.to_thread(self.engines.get, self.model_id)
+            await asyncio.to_thread(engine.prepare)
+            self._partials = engine.live_partials
         except Exception as exc:  # noqa: BLE001 - 原因原样告诉前端
             log.exception("实时会话启动失败")
             await self._send({"type": "error", "message": str(exc)})
@@ -217,7 +220,7 @@ class LiveSession:
         self._trim_to(end - PREROLL)
 
     def _maybe_partial(self) -> None:
-        if self._partial_inflight or self._finals.qsize() > 0:
+        if not self._partials or self._partial_inflight or self._finals.qsize() > 0:
             return  # 有句子在等待定稿时不插入中间结果，保证定稿延迟
         length = self._total - self._utt_start
         if length < MIN_PARTIAL or self._total - self._last_partial_at < PARTIAL_EVERY:

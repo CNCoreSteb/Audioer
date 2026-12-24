@@ -12,6 +12,8 @@ import numpy as np
 
 from .. import components
 from ..models.catalog import ALL_ENTRIES, ALIGNER, PREFERENCE, CatalogEntry
+from ..models.custom import CUSTOM_PREFIX
+from ..models.remote import REMOTE_FORMAT, secret_name
 from ..models.store import ModelStore
 from .base import AsrEngine, EngineResult
 
@@ -69,6 +71,8 @@ def engine_unavailable_reason(engine: str) -> str | None:
         return None if importlib.util.find_spec("faster_whisper") else "未安装 faster-whisper"
     if engine == "qwen3-asr":
         return components.manager().unavailable_reason(engine)
+    if engine == REMOTE_FORMAT:
+        return None  # 外部服务，本机不需要任何依赖
     if engine == "hf-transformers":
         return "暂未支持（kotoba-whisper v2.2 的说话人分离流程尚未接入）"
     if engine == "llama.cpp":
@@ -111,6 +115,8 @@ class EngineManager:
         self.gpu = PriorityLock()
         # 测试时可注入假的加载函数
         self._loader = loader or self._default_loader
+        # 按名称读取密钥（外部服务的 API Key），由 app.build_state 指向主进程下发的密钥
+        self.secret: Callable[[str], str | None] = lambda _name: None
 
     # ------------------------------------------------------------ 模型选择
 
@@ -156,6 +162,15 @@ class EngineManager:
         entry = self._entry(model_id)
         if entry is None:
             raise NoModelError(f"模型 {model_id} 未安装或不可用")
+        if entry.engine == REMOTE_FORMAT:
+            from .openai_engine import RemoteAsrEngine
+
+            ref = self.store.remote_ref(model_id)
+            assert ref is not None
+            name = secret_name(model_id)
+            return RemoteAsrEngine(
+                model_id, ref.base_url, ref.model, lambda: self.secret(name), live_partials=ref.live_partials
+            )
         model_dir = self.store.dir_for(model_id)
         if entry.engine == "faster-whisper":
             from .faster_whisper_engine import FasterWhisperEngine
@@ -168,6 +183,10 @@ class EngineManager:
             return QwenAsrEngine(model_id, model_dir, aligner, self.device, entry.vram_mb)
         raise NoModelError(engine_unavailable_reason(entry.engine) or entry.engine)
 
+    def _is_remote(self, model_id: str) -> bool:
+        entry = self._entry(model_id) if model_id.startswith(CUSTOM_PREFIX) else None
+        return entry is not None and entry.engine == REMOTE_FORMAT
+
     def get(self, model_id: str, *, use: bool = False) -> AsrEngine:
         """取得（必要时加载）模型。use=True 时登记为使用中，用完须调用 release。"""
         with self._load_lock:
@@ -176,9 +195,9 @@ class EngineManager:
                 self._loaded.move_to_end(model_id)
             else:
                 # 超出驻留上限时先卸载最久未用的模型，避免显存不足。使用中的跳过（它可能正在等 GPU，
-                # 卸载会让那次识别失败）；全部在使用时暂时超出上限，下次加载时再卸载
-                while len(self._loaded) >= self.max_loaded:
-                    old_id = next((mid for mid in self._loaded if not self._in_use[mid]), None)
+                # 卸载会让那次识别失败）；全部在使用时暂时超出上限，下次加载时再卸载。外部服务不占显存，不计入
+                while not self._is_remote(model_id) and len(self.loaded_ids()) >= self.max_loaded:
+                    old_id = next((mid for mid in self.loaded_ids() if not self._in_use[mid]), None)
                     if old_id is None:
                         break
                     log.info("卸载模型 %s", old_id)
@@ -205,7 +224,8 @@ class EngineManager:
             self.unload(model_id)
 
     def loaded_ids(self) -> list[str]:
-        return list(self._loaded)
+        """已加载到本机的模型（不含外部服务），最久未用的在前。"""
+        return [mid for mid, engine in self._loaded.items() if not engine.remote]
 
     # ------------------------------------------------------------ 推理
 
@@ -222,11 +242,14 @@ class EngineManager:
 
         should_stop：文件任务的取消检查。模型加载完成后、等待 GPU 期间都会检查，
         取消时抛出 InferenceCancelled；一旦开始推理则跑完这一块（≤28 秒音频）。
+        外部服务不用 GPU，不排队：文件任务等待响应时不会挡住实时转写或本机模型。
         """
         engine = self.get(model_id, use=True)
         try:
             if should_stop is not None and should_stop():  # 首次加载模型可能要十几秒，加载完先看是否已取消
                 raise InferenceCancelled
+            if engine.remote:
+                return engine.transcribe(audio, should_stop=should_stop, **kwargs)
             self.gpu.acquire(high_priority, should_stop)
             try:
                 return engine.transcribe(audio, **kwargs)

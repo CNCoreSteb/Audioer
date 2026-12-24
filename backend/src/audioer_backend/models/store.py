@@ -35,9 +35,9 @@ from .. import components
 from ..components import PYPI_OFFICIAL, Component, InstallCancelled
 from ..llm.gguf import GgufError, read_gguf
 from ..llm.server import ServedModel
-from ..schemas import ComponentRef, CustomModelInfo, ModelInfo
+from ..schemas import ComponentRef, CustomModelInfo, ModelInfo, RemoteServiceRef
 from ..translate.profiles import match_profile
-from . import custom
+from . import custom, remote
 from .catalog import ALIGNER, ALL_ENTRIES, CATALOG, LLM_CATALOG, CatalogEntry, required_files, validate_model_dir
 from .custom import CONVERT_ENGINE, CUSTOM_PREFIX, CustomModelError
 from .sources import fetch_json, file_url, is_known, list_files, page_urls, resolve_source, source_for_host
@@ -275,6 +275,7 @@ class ModelStore:
             imported=True if meta is not None or own is not None else None,
             file_path=(meta or own or {}).get("path"),
             needs_conversion=True if convert else None,
+            remote=self.remote_ref(model_id),
         )
 
     def list(self) -> list[ModelInfo]:
@@ -377,8 +378,8 @@ class ModelStore:
         previous = self._custom_meta(model_id) or {}
         if previous and previous["format"] != found.format:
             # 同一文件夹 / 仓库的内容换成了另一种格式：之前的引用与转换结果不再适用
-            for name in (COMPLETE_MARKER, LINK_FILE):
-                (home / name).unlink(missing_ok=True)
+            for marker in (COMPLETE_MARKER, LINK_FILE):
+                (home / marker).unlink(missing_ok=True)
         ready = self._entry_installed(model_id)
         meta = {
             "format": found.format,
@@ -397,6 +398,38 @@ class ModelStore:
             (home / LINK_FILE).write_text(str(folder), encoding="utf-8")
             (home / COMPLETE_MARKER).write_text("ok", encoding="utf-8")
             await asyncio.to_thread(self._before_delete, model_id)  # 文件夹内容可能已更新：下次使用时重新加载
+        info = self.info(model_id)
+        self._publish(info)
+        return info
+
+    def remote_ref(self, model_id: str) -> RemoteServiceRef | None:
+        """外部语音识别服务的地址等信息；其他模型返回 None。"""
+        meta = self._custom_meta(model_id)
+        if meta is None or meta["format"] != remote.REMOTE_FORMAT:
+            return None
+        return RemoteServiceRef(
+            base_url=meta["baseUrl"], model=str(meta.get("model") or ""), live_partials=bool(meta.get("livePartials", True))
+        )
+
+    def add_remote(self, base_url: str, model: str, *, name: str = "", languages: list[str], live_partials: bool) -> ModelInfo:
+        """登记外部语音识别服务（不检查能否连接）。同一地址的同一模型重复添加时更新名称、语言等信息。"""
+        base_url, model = remote.normalize_base_url(base_url), model.strip()
+        if not model:
+            raise CustomModelError("请填写模型名")
+        model_id = remote.model_id(base_url, model)
+        home = self.home_for(model_id)
+        meta = {
+            "format": remote.REMOTE_FORMAT,
+            "baseUrl": base_url,
+            "model": model,
+            "name": name.strip() or model,
+            "languages": list(languages),
+            "livePartials": live_partials,
+            "addedAt": (self._custom_meta(model_id) or {}).get("addedAt") or int(time.time()),
+        }
+        custom.write_meta(home, meta)
+        (home / COMPLETE_MARKER).write_text("ok", encoding="utf-8")
+        self._before_delete(model_id)  # 下次使用时按新的信息重新创建
         info = self.info(model_id)
         self._publish(info)
         return info

@@ -201,6 +201,7 @@ async def test_folder_changed_to_another_format(store, tmp_path):  # noqa: F811
     again = await s.add_custom(str(folder), None, languages=["en"])
     assert again.id == info.id and again.status == "available" and again.needs_conversion
     assert s.dir_for(info.id) == s.home_for(info.id)
+    assert again.name == "m"
 
 
 async def test_missing_folder_is_reported(store, tmp_path):  # noqa: F811

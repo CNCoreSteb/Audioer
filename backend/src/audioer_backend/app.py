@@ -45,10 +45,12 @@ from .llm.runtime import normalize_github_proxy
 from .llm.server import LlmServerError
 from .llm.service import LlmService
 from .media import supported_formats
+from .models import remote
 from .models.store import ModelStore
 from .net import WS_PROTOCOL, LocalOnlyMiddleware
 from .schemas import (
     AddCustomModelRequest,
+    AddRemoteServiceRequest,
     CreateTasksRequest,
     CustomModelSource,
     ImportGgufRequest,
@@ -59,10 +61,12 @@ from .schemas import (
     LiveTranslation,
     ModelEvent,
     ModelRemovedEvent,
+    RemoteServiceStatus,
     RetryTaskRequest,
     Segment,
     SecretsPayload,
     StartLlmServerRequest,
+    TestRemoteServiceRequest,
     TranslateTaskRequest,
     TranslatorConfig,
     UpdateLlmConfigRequest,
@@ -134,6 +138,7 @@ def build_state(
         translator_factory=functools.partial(create_translator, llm=llm),
     )
     # 转写完成后自动翻译：经 state 取工厂与密钥（测试会替换 state.translator_factory，密钥随时由主进程更新）
+    engines.secret = lambda name: state.secrets.get(name)
     tasks.translator_factory = lambda cfg: state.translator_factory(cfg, state.secrets, timeout=TRANSLATE_TIMEOUT)
     return state
 
@@ -269,6 +274,30 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
         except (RuntimeError, ValueError) as exc:
             raise HTTPException(400, str(exc))
         return state.store.info(info.id).dump()
+
+    @app.post("/v1/models/remote/test")
+    def test_remote_service(body: TestRemoteServiceRequest) -> dict:
+        """测试外部语音识别服务：发送 1 秒静音，确认地址、模型名与 API Key 可用（同步函数，在线程池中执行）。"""
+        from .engines.openai_engine import RemoteAsrEngine, RemoteAsrError
+
+        try:
+            base_url, model = remote.normalize_base_url(body.base_url), body.model.strip()
+            # 没有填写 Key 时用该服务已保存的：按地址与模型查找，不会把 Key 发给另一个地址
+            model_id = remote.model_id(base_url, model)
+            key = body.api_key or state.secrets.get(remote.secret_name(model_id))
+            return RemoteServiceStatus(timestamps=RemoteAsrEngine(model_id, base_url, model, lambda: key).check()).dump()
+        except (ValueError, RemoteAsrError) as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.post("/v1/models/remote")
+    def add_remote_service(body: AddRemoteServiceRequest) -> dict:
+        """添加外部语音识别服务（OpenAI 兼容接口），之后像其他模型一样选用。API Key 由主进程另行下发。"""
+        try:
+            return state.store.add_remote(
+                body.base_url, body.model, name=body.name, languages=body.languages, live_partials=body.live_partials
+            ).dump()
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
 
     @app.post("/v1/models/import-gguf")
     def import_gguf(body: ImportGgufRequest) -> dict:

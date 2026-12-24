@@ -6,6 +6,7 @@
     qwen3-asr   Qwen3-ASR 及其微调模型，直接使用（与精选的 Qwen3-ASR 共用对齐器）
 
 本模块只负责识别格式与登记信息的读写；下载、转换的调度与状态在 store.py。
+外部语音识别服务（openai-api，见 remote.py）也登记在这里，只有地址与模型名，没有文件。
 登记信息存于 ``<models_dir>/custom-<哈希>/.audioer-custom.json``：本地文件夹原地引用，不复制也不会被删除。
 """
 
@@ -30,7 +31,7 @@ SOURCE_DIR = "source"
 CONVERT_ENGINE = "whisper-convert"
 LANGUAGES = ("zh", "en", "ja")
 
-_ENGINES = {"ct2": "faster-whisper", "whisper": "faster-whisper", "qwen3-asr": "qwen3-asr"}
+_ENGINES = {"ct2": "faster-whisper", "whisper": "faster-whisper", "qwen3-asr": "qwen3-asr", "openai-api": "openai-api"}
 _SUPPORTED = "支持 Whisper（faster-whisper 格式或原版格式）与 Qwen3-ASR"
 # 各格式除权重外需要的文件（有则下载，缺少必需文件时报错）
 _CT2_FILES = ("config.json", "model.bin", "tokenizer.json", "preprocessor_config.json", "vocabulary.json", "vocabulary.txt")
@@ -204,7 +205,8 @@ def read_meta(home: Path) -> dict | None:
         meta = json.loads((home / META_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return meta if isinstance(meta, dict) and meta.get("format") in _ENGINES and (meta.get("path") or meta.get("repo")) else None
+    known = isinstance(meta, dict) and meta.get("format") in _ENGINES
+    return meta if known and (meta.get("path") or meta.get("repo") or meta.get("baseUrl")) else None
 
 
 def write_meta(home: Path, meta: dict) -> None:
@@ -217,6 +219,7 @@ def write_meta(home: Path, meta: dict) -> None:
 def catalog_entry(custom_id: str, meta: dict) -> CatalogEntry:
     """按登记信息构造目录条目，之后的流程（下载、加载、选择）与精选模型相同。"""
     qwen = meta["format"] == "qwen3-asr"
+    remote = meta["format"] == "openai-api"
     size_mb = round(float(meta.get("sizeBytes") or 0) / 2**20)
     return CatalogEntry(
         id=custom_id,
@@ -226,8 +229,8 @@ def catalog_entry(custom_id: str, meta: dict) -> CatalogEntry:
         languages=tuple(x for x in LANGUAGES if x in (meta.get("languages") or ())),
         recommended_for=(),  # 不参与“自动选择”，只在用户指定时使用
         size_mb=size_mb + (ALIGNER.size_mb if qwen else 0),
-        # 经验估计，按精选模型的实测值拟合
-        vram_mb=round(size_mb * 1.2 + 300 + ALIGNER.vram_mb) if qwen else round(size_mb * 1.3 + 200),
+        # 经验估计，按精选模型的实测值拟合；外部服务不占本机显存
+        vram_mb=0 if remote else round(size_mb * 1.2 + 300 + ALIGNER.vram_mb) if qwen else round(size_mb * 1.3 + 200),
         speed=0,
         accuracy=0,
         aux=(ALIGNER.id,) if qwen else (),
