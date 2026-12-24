@@ -98,6 +98,20 @@ Every model is downloaded inside the app; sizes and VRAM are approximate.
 
 The Qwen3-ASR dependencies (about 180 MB) are not part of the runtime; they are installed automatically the first time you download a Qwen3-ASR model.
 
+**Using your own speech recognition model**
+
+Under Models → Speech recognition, click “Add your own model”, then enter a repository name (or paste a Hugging Face / ModelScope URL) or choose a local folder:
+
+| Format | Notes |
+| --- | --- |
+| Whisper (faster-whisper / CTranslate2 format) | Used as is |
+| Whisper (original transformers format) | Converted automatically; converting needs the Qwen3-ASR dependencies (about 180 MB, installed automatically) |
+| Qwen3-ASR | Used as is, sharing the timestamp aligner with the built-in Qwen3-ASR models |
+
+- Fine-tuned models work in all three formats; merge LoRA adapters into the base model first. Other architectures (wav2vec2, Parakeet…) are not supported yet
+- Local folders are used in place: never copied, changed, or deleted when you remove the model. For repositories that require signing in, download the files yourself and choose the folder
+- Your own models are never picked by “Auto”; select them in the transcription options
+
 ## Download sources
 
 Settings → Downloads switches between **Direct** (official sources: Hugging Face, PyPI, PyTorch, GitHub) and **China mirrors** (the default for the Chinese UI) with one click.

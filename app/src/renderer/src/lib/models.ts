@@ -54,7 +54,8 @@ export const MODEL_CATALOG: Omit<ModelInfo, 'status'>[] = [
     sizeMB: 3100,
     vramMB: 4500,
     speed: 3,
-    accuracy: 4
+    accuracy: 4,
+    canTranslate: true
   },
   {
     id: 'kotoba-whisper-v2.0',
@@ -139,7 +140,8 @@ export function resolveBuiltinModel(models: ModelInfo[], preferredId: string): M
 /** The model 'auto' resolves to for a given language (the backend makes the final call after language ID). */
 export function recommendedModel(language: LanguageCode, all: ModelInfo[]): ModelInfo | undefined {
   const lang = language === 'auto' ? 'zh' : language
-  const models = all.filter(isAsr)
+  // 与后端一致：用户自己添加的模型不参与自动选择
+  const models = all.filter((m) => isAsr(m) && !m.imported)
   return (
     models.find((m) => m.recommendedFor.includes(lang) && m.status === 'installed') ??
     models.find((m) => m.recommendedFor.includes(lang)) ??
@@ -147,7 +149,7 @@ export function recommendedModel(language: LanguageCode, all: ModelInfo[]): Mode
   )
 }
 
+/** 能否直接译为英文，以后端为准：只有完整的 Whisper 可以，Qwen3-ASR 与蒸馏模型（turbo、kotoba）不行 */
 export function supportsTranslate(model: ModelInfo | undefined): boolean {
-  // Whisper-family models can translate to English; Qwen3-ASR / kotoba cannot.
-  return model?.engine === 'faster-whisper' && !model.id.startsWith('kotoba')
+  return model?.canTranslate === true
 }

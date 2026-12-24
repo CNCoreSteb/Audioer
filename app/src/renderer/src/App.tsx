@@ -12,7 +12,7 @@ import { useOverlaySync } from '@/hooks/use-overlay-sync'
 import { initBackend, useBackend } from '@/store/backend'
 import { useLive } from '@/store/live'
 import { useLlm } from '@/store/llm'
-import { useModels } from '@/store/models'
+import { forgetModel, useModels } from '@/store/models'
 import { flushPendingSaves, useTasks } from '@/store/tasks'
 import { useUi } from '@/store/ui'
 import { useUpdate } from '@/store/update'
@@ -41,7 +41,7 @@ function useBackendSync(): void {
       if (e.type === 'task') useTasks.getState().upsert(e.task)
       else if (e.type === 'task-removed') useTasks.getState().remove(e.id)
       else if (e.type === 'model') useModels.getState().upsert(e.model)
-      else if (e.type === 'model-removed') useModels.getState().remove(e.id)
+      else if (e.type === 'model-removed') forgetModel(e.id)
       else if (e.type === 'llm') useLlm.getState().set(e.state)
     })
     void api.listModels().then((m) => useModels.getState().setAll(m))

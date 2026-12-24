@@ -1,4 +1,4 @@
-import type { ApiEvent, LlmServerConfig, LlmState, ModelInfo, Segment, Task, TranscriptionOptions } from '@shared/types'
+import type { ApiEvent, CustomModelInfo, CustomModelOptions, CustomModelSource, LlmServerConfig, LlmState, ModelInfo, Segment, Task, TranscriptionOptions } from '@shared/types'
 import type { MediaKind } from '@shared/media'
 import type { LiveConfig, LiveEvent, LiveSegment, LiveTranslationSettings, TargetLanguage, TranslatorConfig } from '@shared/realtime'
 
@@ -98,6 +98,11 @@ export interface AudioerApi {
   verifyModel(modelId: string): Promise<ModelInfo>
   /** 登记用户自己的模型目录（不复制文件）；entryId 可以是模型或其辅助模型 */
   importModel(modelId: string, entryId: string, path: string): Promise<ModelInfo>
+
+  /** 识别用户自己的语音识别模型（不做改动）；不支持或文件不全时抛出原因 */
+  inspectCustomModel(source: CustomModelSource): Promise<CustomModelInfo>
+  /** 添加用户自己的语音识别模型，需要时自动开始下载 / 转换；同一来源重复添加时更新名称、语言等信息 */
+  addCustomModel(source: CustomModelSource, options: CustomModelOptions): Promise<ModelInfo>
 
   // ---------- 内置推理服务（翻译大模型） ----------
 

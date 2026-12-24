@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { create } from 'zustand'
 import type { ModelInfo } from '@shared/types'
+import { useSettings } from './settings'
 
 interface ModelsState {
   models: ModelInfo[]
@@ -23,6 +24,14 @@ export const useModels = create<ModelsState>()((set) => ({
     })),
   remove: (id) => set((s) => ({ models: s.models.filter((m) => m.id !== id) }))
 }))
+
+/** 用户自己添加的模型被移除：正在选用它的设置恢复为自动选择，否则下次转写会因找不到模型而失败 */
+export function forgetModel(id: string): void {
+  useModels.getState().remove(id)
+  const { defaults, live, setDefaults, setLive } = useSettings.getState()
+  if (defaults.modelId === id) setDefaults({ modelId: 'auto' })
+  if (live.modelId === id) setLive({ modelId: 'auto' })
+}
 
 /** 语音识别模型（排除翻译大模型）：转写 / 实时转写的模型选择只用这一类 */
 export function useAsrModels(): ModelInfo[] {

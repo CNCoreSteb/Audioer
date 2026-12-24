@@ -112,7 +112,7 @@ pnpm dist:full --mirror=china      # 预装时使用国内镜像；auto（默认
   - 语音识别 / 翻译模型；
   - llama.cpp 推理程序（下载约 360 MB，下载翻译模型时安装）；
   - **运行组件**：只有个别引擎用到、体积较大的依赖。目前只有 Qwen3-ASR（`qwen-asr` 及其连带依赖，57 个包，下载约 180 MB），
-    打包时导出为 `resources/backend/components/qwen.txt`，第一次下载 Qwen3-ASR 模型时由后端用附带的 uv 安装到同一运行环境目录（见 `backend/src/audioer_backend/components.py`）。
+    打包时导出为 `resources/backend/components/qwen.txt`，第一次下载 Qwen3-ASR 模型，或转换用户自己的原版 Whisper 模型（要用其中的 transformers）时，由后端用附带的 uv 安装到同一运行环境目录（见 `backend/src/audioer_backend/components.py`）。
 - 运行环境的安装逻辑只有一份（主进程 `RuntimeInstaller`）：首次运行与完整版构建（`Audioer.exe --install-runtime=<目录>`）共用。
 - **安装版为全机安装，不使用 `%LOCALAPPDATA%`**（`electron-builder.yml` 的 `perMachine: true`）：
   - 数据默认在安装目录的 `data\`（与便携版相同，见 `app/src/main/config.ts`）；升级与卸载会清空安装目录中 `data\` 以外的内容，因此不允许把数据目录设在程序目录内的其他位置（`isUnsafeDataDir`）；

@@ -1,4 +1,4 @@
-import type { ApiEvent, LlmServerConfig, LlmState, ModelInfo, Segment, Task, TranscriptionOptions } from '@shared/types'
+import type { ApiEvent, CustomModelInfo, CustomModelOptions, CustomModelSource, LlmServerConfig, LlmState, ModelInfo, Segment, Task, TranscriptionOptions } from '@shared/types'
 import type { LiveConfig, LiveEvent, LiveTranslationSettings, TranslatorConfig } from '@shared/realtime'
 import type { MediaKind } from '@shared/media'
 import { resolveSources } from '@shared/download'
@@ -128,14 +128,28 @@ export class HttpApi implements AudioerApi {
     return this.request('GET', '/v1/models')
   }
 
-  async downloadModel(id: string): Promise<void> {
-    // 按全局下载源解析：模型源、翻译模型顺带安装推理程序时用的 GitHub 代理，
-    // 以及模型依赖的运行组件（如 Qwen3-ASR）尚未安装时用的 PyPI 索引
+  /**
+   * 按全局下载源解析：模型源、翻译模型顺带安装推理程序时用的 GitHub 代理，
+   * 以及模型依赖的运行组件（如 Qwen3-ASR）尚未安装时用的 PyPI 索引
+   */
+  private downloadQuery(): URLSearchParams {
     const { download, downloadThreads } = useSettings.getState()
     const src = resolveSources(download)
     const query = new URLSearchParams({ source: src.model, threads: String(downloadThreads), pypi: src.pypi })
     if (src.githubProxy) query.set('github_proxy', src.githubProxy)
-    await this.request('POST', `/v1/models/${encodeURIComponent(id)}/download?${query}`)
+    return query
+  }
+
+  async downloadModel(id: string): Promise<void> {
+    await this.request('POST', `/v1/models/${encodeURIComponent(id)}/download?${this.downloadQuery()}`)
+  }
+
+  inspectCustomModel(source: CustomModelSource): Promise<CustomModelInfo> {
+    return this.request('POST', `/v1/models/custom/inspect?source=${this.downloadQuery().get('source')}`, source)
+  }
+
+  addCustomModel(source: CustomModelSource, options: CustomModelOptions): Promise<ModelInfo> {
+    return this.request('POST', `/v1/models/custom?${this.downloadQuery()}`, { ...source, ...options })
   }
 
   async cancelDownload(id: string): Promise<void> {
