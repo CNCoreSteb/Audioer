@@ -2,8 +2,13 @@
 
 FastAPI 推理后端：文件转写、实时转写（WebSocket）、实时翻译、模型下载管理，以及内置翻译大模型运行环境（托管 llama.cpp 的 llama-server）。
 
-**仅限本机访问**（暂无鉴权）：`AUDIOER_HOST` 只能是回环地址（默认 `127.0.0.1`，设为 `0.0.0.0` 等会拒绝启动）；
-`LocalOnlyMiddleware` 还会按连接来源拒绝非本机的 HTTP 请求（403）与 WebSocket 握手。
+**仅限本机访问**：`AUDIOER_HOST` 只能是回环地址（默认 `127.0.0.1`，设为 `0.0.0.0` 等会拒绝启动）；
+`LocalOnlyMiddleware` 还会按连接来源拒绝非本机的 HTTP 请求（403）与 WebSocket 握手，并要求 `Host` 为本机地址（防 DNS 重绑定）。
+
+**网页访问需要令牌**：用户浏览器里的任何网站都能向 `127.0.0.1` 发请求，因此带 `Origin` 的请求必须携带令牌——HTTP 用请求头
+`X-Audioer-Token`，WebSocket 用子协议 `['audioer', <令牌>]`（不放在地址里，避免进入日志）。不带 `Origin` 的本机程序（脚本、curl）不受影响。
+桌面应用每次启动后端时随机生成令牌并经 `AUDIOER_TOKEN` 传入；手动启动时后端自己生成并写入 `<数据目录>/.audioer-token`（桌面应用复用该后端时读取），
+同时放行浏览器调试界面的地址（`pnpm dev:web`，5199 端口）。
 
 ## 运行
 
@@ -16,7 +21,7 @@ uv run python scripts/e2e_real.py <语音目录> [--translator-url URL --transla
 ```
 
 环境变量：`AUDIOER_PORT`（8765）、`AUDIOER_DATA_DIR`（默认为运行目录下的 `data/`，存放模型、tasks.json；桌面应用会显式传入）、
-`AUDIOER_INSTANCE`（托管实例标识，经 /v1/health 回报）、`AUDIOER_DEVICE`（auto / cuda / cpu）、`AUDIOER_MAX_LOADED_MODELS`（同时驻留显存的模型数，默认 2）、
+`AUDIOER_INSTANCE`（托管实例标识，经 /v1/health 回报）、`AUDIOER_TOKEN`（网页访问令牌，见上）、`AUDIOER_DEVICE`（auto / cuda / cpu）、`AUDIOER_MAX_LOADED_MODELS`（同时驻留显存的模型数，默认 2）、
 `AUDIOER_LLAMA_CPP_DIR`（预装的 llama.cpp 目录，桌面应用发现 exe 旁的 `llama.cpp/` 时传入）、`AUDIOER_LLAMA_CPP_URL`（替换 llama.cpp 安装包下载地址，如镜像）、
 `AUDIOER_RUNTIME_DIR` / `AUDIOER_UV` / `AUDIOER_COMPONENTS_DIR`（打包版由桌面应用传入：运行环境目录、附带的 uv、运行组件清单目录，用于按需安装运行组件）。
 
@@ -27,7 +32,7 @@ uv run python scripts/e2e_real.py <语音目录> [--translator-url URL --transla
 | `schemas.py` | 与前端 `app/src/shared/*.ts` 一一对应的 Pydantic 模型（JSON 为 camelCase） |
 | `app.py` | REST + WebSocket 路由（`/v1/health`、`/v1/models`、`/v1/llm`、`/v1/tasks`、`/v1/events`、`/v1/realtime`、`/v1/secrets`） |
 | `live.py` | 实时会话：流式 VAD 断句 → 每 0.5 s 中间结果 → 停顿后定稿 → 异步翻译 |
-| `tasks.py` | 文件任务队列：解码 → VAD 切块（≤28 s）→ 逐块识别 → 合并，持久化到 tasks.json；取消处理中的任务时先置 `cancelRequested` 并立即推送，解码中 / 模型加载后 / 等待 GPU / 块之间都会检查并停止；每个任务可单独改设置重新转写、重命名、整份翻译（事件循环中 3 路并发逐句翻译，附前 3 句原文作上下文，单句失败重试 2 次）；设置了 `options.translateTo` 的任务转写完成后自动翻译（用 `task.translator`） |
+| `tasks.py` | 文件任务队列：解码 → VAD 切块（≤28 s）→ 逐块识别 → 合并，持久化到 tasks.json；取消处理中的任务时先置 `cancelRequested` 并立即推送，解码中 / 模型加载后 / 等待 GPU / 块之间都会检查并停止；每个任务可单独改设置重新转写、重命名、整份翻译（事件循环中 3 路并发逐句翻译，附前 3 句原文作上下文，单句失败重试 2 次）；设置了 `options.translateTo` 的任务转写完成后自动翻译（用 `task.translator`）。读取 tasks.json 时跳过无效的记录并先备份原文件（`tasks.backup-<时间>.json`）；处理期间把任务 id 写入 `running-task.json`，启动时它仍存在说明上次处理该任务时后端崩溃，标为失败而不再自动重跑（桌面应用主动结束后端时会删除它） |
 | `engines/` | `faster_whisper_engine.py`（Whisper / kotoba）、`qwen_engine.py`（Qwen3-ASR + 对齐器）、`manager.py`（加载 / LRU 卸载 / GPU 优先级锁：实时优先于文件任务） |
 | `models/` | `catalog.py` 模型目录（语音识别 `CATALOG` + 精选翻译大模型 `LLM_CATALOG`，后者只下载指定的 GGUF 文件并绑定翻译档案）与必需文件规则；`store.py` 安装 / 下载 / 手动校验与导入，以及导入本地 GGUF（`gguf-` 开头的 id，原地引用，按文件名与元数据识别名称、量化方式、翻译档案）；`sources.py` 下载源（`huggingface` / `hf-mirror` / `modelscope`：文件列表接口与下载地址，魔搭缺少的条目——目录中 `modelscope_repo` 为空——改用 hf-mirror）；`downloader.py` 多线程分段下载（每段独立文件、断点续传、签名地址过期自动刷新、小文件免探测并行下载） |
 | `translate/` | `__init__.py` 翻译器：内置 llama-server（`BuiltinTranslator`，按需启动 / 切换模型）、外部 OpenAI 兼容接口（Ollama / LM Studio / vLLM / 云端）与 DeepL；`profiles.py` 翻译档案（`generic` 同声传译风格 system 提示词；`index-translate` 按官方模板的中文 user 指令、温度 0、关闭思考），外部服务按模型名自动识别，术语只带原文中出现的 |

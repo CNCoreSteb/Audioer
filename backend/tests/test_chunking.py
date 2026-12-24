@@ -1,6 +1,6 @@
 import pytest
 
-from audioer_backend.chunking import TimedToken, align_sentences, group_regions, split_sentences
+from audioer_backend.chunking import TimedToken, align_sentences, group_regions, join_sentences, split_sentences
 
 
 def test_group_regions_merges_close_regions_up_to_max_len():
@@ -66,3 +66,21 @@ def test_align_sentences_without_tokens_interpolates():
     assert out[1].end == 20
     assert out[0].end < out[1].start + 1e-9
     assert out[0].words == []
+
+
+def test_split_sentences_never_breaks_inside_latin_words_or_numbers():
+    text = " ".join(["internationalization"] * 12)
+    parts = split_sentences(text, max_chars=12)
+    assert len(parts) > 1 and " ".join(parts) == text
+    text = "The total was 1,000,000 dollars and the meeting at 12:30 was moved"
+    for limit in range(2, 12):
+        assert " ".join(split_sentences(text, max_chars=limit)) == text
+
+
+def test_join_sentences_adds_space_only_between_latin():
+    assert join_sentences(["Hello everyone.", "Welcome to the show."]) == "Hello everyone. Welcome to the show."
+    assert join_sentences(["今天很好。", "出去走走。"]) == "今天很好。出去走走。"
+    assert join_sentences(["我用 Python。", "It works.", "好的。"]) == "我用 Python。It works.好的。"
+    assert join_sentences(["“你好。”", "“再见。”"]) == "“你好。”“再见。”"
+    assert join_sentences(["“Hello.”", "“Bye.”"]) == "“Hello.” “Bye.”"
+    assert join_sentences([]) == ""

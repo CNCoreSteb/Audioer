@@ -71,15 +71,16 @@ class FasterWhisperEngine(AsrEngine):
         fast: bool = False,
         task: str = "transcribe",
     ) -> EngineResult:
+        model = self._model  # 识别中途用户删除该模型时 unload 只解除引用，这一次照常完成
         if language is None and not fast:
             # 先检测语种（只跑一次编码器），这样自动模式下也能套用对应语言的风格提示
             try:
-                language, _prob, _all = self._model.detect_language(audio)
+                language, _prob, _all = model.detect_language(audio)
             except Exception:  # noqa: BLE001 - 检测失败就交给 transcribe 自己判断
                 language = None
         style = _STYLE_PROMPTS.get(language or "", "")
         initial_prompt = " ".join(p for p in (style, prompt.strip()) if p) or None
-        segments, info = self._model.transcribe(
+        segments, info = model.transcribe(
             audio,
             language=language,
             task=task,

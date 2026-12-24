@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from pathlib import PureWindowsPath
 from urllib.parse import quote
 
 import httpx
@@ -40,6 +41,15 @@ def is_known(source: str) -> bool:
     return source in HF_ENDPOINTS or source in MODELSCOPE_ENDPOINTS
 
 
+def _checked(path: str) -> str:
+    """校验下载源返回的文件路径：只允许仓库内的相对路径，防止恶意或被劫持的镜像把文件写到模型目录之外。"""
+    # PureWindowsPath 同时识别 / 与 \\ 分隔；":" 还可用于盘符与 NTFS 备用数据流
+    p = PureWindowsPath(path)
+    if not p.parts or p.anchor or ".." in p.parts or ":" in path:
+        raise RuntimeError(f"下载源返回了不安全的文件路径：{path!r}，请更换下载源")
+    return path
+
+
 async def list_files(client: httpx.AsyncClient, source: str, repo: str) -> list[tuple[str, int]]:
     """仓库中的文件（路径, 字节数）；大小未知时为 -1。"""
     if source in MODELSCOPE_ENDPOINTS:
@@ -53,12 +63,12 @@ async def list_files(client: httpx.AsyncClient, source: str, repo: str) -> list[
             raise RuntimeError(f"魔搭返回错误：{data.get('Message') or data.get('Code')}")
         files = (data.get("Data") or {}).get("Files") or []
         # Type 为 tree 的是目录；Recursive 已展开子目录中的文件
-        return [(f["Path"], int(f["Size"]) if f.get("Size") is not None else -1) for f in files if f.get("Type") == "blob"]
+        return [(_checked(f["Path"]), int(f["Size"]) if f.get("Size") is not None else -1) for f in files if f.get("Type") == "blob"]
 
     resp = await client.get(f"{HF_ENDPOINTS[source]}/api/models/{repo}", params={"blobs": "true"})
     resp.raise_for_status()
     return [
-        (s["rfilename"], int(s["size"]) if s.get("size") is not None else -1)
+        (_checked(s["rfilename"]), int(s["size"]) if s.get("size") is not None else -1)
         for s in resp.json().get("siblings", [])
     ]
 

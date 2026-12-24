@@ -23,6 +23,10 @@ class Settings:
     max_loaded_models: int = field(default_factory=lambda: int(os.environ.get("AUDIOER_MAX_LOADED_MODELS", "2")))
     # 启动方（Electron）给的实例标识，通过 /v1/health 回报，用于识别上次遗留的自家进程
     instance: str = field(default_factory=lambda: os.environ.get("AUDIOER_INSTANCE", ""))
+    # 界面访问后端的令牌（Electron 每次启动后端时随机生成；手动启动时由 __main__ 生成，见 net.prepare_token）
+    token: str = field(default_factory=lambda: os.environ.get("AUDIOER_TOKEN", ""), repr=False)
+    # 不带令牌也放行的网页来源（只在手动启动时设置，供浏览器调试界面）
+    allowed_origins: frozenset[str] = frozenset()
 
     @property
     def models_dir(self) -> Path:

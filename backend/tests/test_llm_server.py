@@ -255,3 +255,25 @@ def test_check_requires_runtime_when_not_injected(tmp_path):
     server = LlamaServer(runtime, lambda mid: ServedModel(mid, tmp_path / "x.gguf", "generic"), tmp_path, lambda: None)
     with pytest.raises(LlmServerError, match="推理程序未安装"):
         server.check("a")
+
+
+async def test_switching_model_waits_for_running_requests(tmp_path, monkeypatch):
+    """两处使用不同模型（文件翻译 9B + 实时翻译 2B）：切换前等进行中的请求结束，不会中途结束进程。"""
+    server, _ = make_server(tmp_path, monkeypatch)
+    try:
+        async with server.lease("a") as ep_a:
+            switching = asyncio.create_task(server.ensure("b"))
+            await asyncio.sleep(0.3)
+            assert not switching.done()
+            assert server.info().model_id == "a" and server.info().status == "running"
+        ep_b = await asyncio.wait_for(switching, 20)
+        assert ep_b.model != ep_a.model and server.info().model_id == "b"
+        # 并发使用同一模型不互相等待
+        async with server.lease("b"), server.lease("b"):
+            pass
+        # 用户主动停止不等待
+        async with server.lease("b"):
+            await asyncio.wait_for(server.stop(), 10)
+        assert server.info().status == "stopped"
+    finally:
+        await server.shutdown()

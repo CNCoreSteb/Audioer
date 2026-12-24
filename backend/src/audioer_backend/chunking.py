@@ -56,6 +56,30 @@ def is_cjk(text: str) -> bool:
     return bool(_CJK.search(text))
 
 
+# 中日文及全角标点：与相邻文字之间不需要空格
+_WIDE = re.compile(r"[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]")
+
+
+# 中西文共用的引号、省略号与破折号：判断两侧是否需要空格时跳过，看它们旁边的文字
+_NEUTRAL = "“”‘’…—"
+
+
+def join_sentences(sentences: list[str]) -> str:
+    """把 split_sentences 断开的句子拼回一段文字：断句时去掉了句间空白，两侧都是西文时补回一个空格。"""
+    out = ""
+    for s in sentences:
+        before, after = out.rstrip(_NEUTRAL)[-1:], s.lstrip(_NEUTRAL)[:1]
+        if out and s and not _WIDE.match(before) and not _WIDE.match(after):
+            out += " "
+        out += s
+    return out
+
+
+def _inside_word(ch: str, nxt: str) -> bool:
+    """ch 与 nxt 之间不能断开：同一个西文单词或数字内部（两侧都不是空白，也都不是中日文）。"""
+    return not (nxt == "" or ch.isspace() or nxt.isspace() or _WIDE.match(ch) or _WIDE.match(nxt))
+
+
 def split_sentences(text: str, *, max_chars: int = 32) -> list[str]:
     """按句末标点断句；过长的句子再按逗号等软断点切开。
 
@@ -79,8 +103,10 @@ def split_sentences(text: str, *, max_chars: int = 32) -> list[str]:
             # 句末标点后紧跟的右引号 / 右括号归入本句，在它之后断开
             or (ch in _CLOSERS and prev != "" and prev in _SENTENCE_END + _SENTENCE_END_LATIN)
         )
-        soft = ch in _SOFT_BREAK and len(buf) >= limit * 0.6
-        if (hard or soft or len(buf) >= limit * 1.5) and nxt not in _SENTENCE_END + _CLOSERS:
+        # 西文单词与数字内部不断开（1,000、12:30、过长的英文句子要等到单词结束）
+        soft = ch in _SOFT_BREAK and len(buf) >= limit * 0.6 and not _inside_word(ch, nxt)
+        too_long = len(buf) >= limit * 1.5 and not _inside_word(ch, nxt)
+        if (hard or soft or too_long) and nxt not in _SENTENCE_END + _CLOSERS:
             if buf.strip():
                 sentences.append(buf.strip())
             buf = ""

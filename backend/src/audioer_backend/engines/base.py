@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from ..chunking import TimedSentence
+from ..chunking import TimedSentence, join_sentences
 
 # 内部语言代码 <-> 各模型使用的名称
 QWEN_LANG_NAMES = {"zh": "Chinese", "en": "English", "ja": "Japanese"}
@@ -29,7 +29,7 @@ class EngineResult:
 
     @property
     def text(self) -> str:
-        return "".join(s.text for s in self.sentences) if self.sentences else ""
+        return join_sentences([s.text for s in self.sentences])
 
 
 class AsrEngine(ABC):

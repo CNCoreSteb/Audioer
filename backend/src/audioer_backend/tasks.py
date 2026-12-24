@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 import os
+import shutil
 import threading
 import time
 import uuid
@@ -43,6 +44,10 @@ from .vad import speech_regions
 log = logging.getLogger(__name__)
 
 ACTIVE = ("preparing", "transcribing", "aligning")
+# 正在处理的任务记录（数据目录中，内容为任务 id）：处理结束时删除，主进程主动结束后端时也会删除
+# （app/src/main/backend.ts 的 clearRunningMarker，文件名须一致）。启动时仍存在，说明上次处理它时后端崩溃了
+RUNNING_FILE = "running-task.json"
+CRASHED_MESSAGE = "上次处理该任务时后端意外退出，已停止自动重试。可以重新转写；如果再次出现，请更换模型或修改转写设置"
 PUBLISH_INTERVAL = 0.25  # 进度推送的最小间隔（秒）
 
 # 整份翻译
@@ -113,6 +118,7 @@ class TaskManager:
         translator_factory: Callable[[TranslatorConfig], Translator] | None = None,
     ) -> None:
         self._file = tasks_file
+        self._running_file = tasks_file.with_name(RUNNING_FILE)
         self._engines = engines
         self._publish_raw = publish
         self._decode = decoder
@@ -138,22 +144,74 @@ class TaskManager:
             leftover.unlink(missing_ok=True)
         if not self._file.exists():
             return
+        crashed_id = self._take_running()
         try:
             data = json.loads(self._file.read_text(encoding="utf-8"))
-            for raw in data:
-                task = Task.model_validate(raw)
-                # 上次退出时还在处理的任务重新排队
-                if task.status in ACTIVE:
-                    task.status = "queued"
-                    task.progress = 0
-                    task.segments = []
-                task.cancel_requested = None
-                # 上次退出时翻译未完成：已翻译的句子保留，状态记为已取消
-                if task.translation is not None and task.translation.status == "running":
-                    task.translation.status = "cancelled"
-                self._tasks[task.id] = task
-        except Exception:  # noqa: BLE001 - 文件损坏不应阻止启动
+            if not isinstance(data, list):
+                raise ValueError("内容不是任务列表")
+        except (OSError, ValueError):  # 文件损坏不应阻止启动
             log.exception("读取 %s 失败，忽略历史任务", self._file)
+            self._backup_unreadable()
+            return
+        skipped = 0
+        for raw in data:
+            try:
+                task = Task.model_validate(raw)
+            except ValueError as exc:  # 一条记录不合法（如由其它版本写入）只跳过它，不影响其余任务
+                log.error("tasks.json 中的一条任务记录无效，已跳过：%s", exc)
+                skipped += 1
+                continue
+            # 上次退出时还在处理的任务重新排队
+            if task.status in ACTIVE:
+                task.status = "queued"
+                task.progress = 0
+                task.segments = []
+            # 上次是在处理它时崩溃的：不再自动重跑，否则每次启动都会再次崩溃，界面也来不及删除它
+            if task.id == crashed_id and task.status == "queued":
+                task.status = "failed"
+                task.error = CRASHED_MESSAGE
+            task.cancel_requested = None
+            # 上次退出时翻译未完成：已翻译的句子保留，状态记为已取消
+            if task.translation is not None and task.translation.status == "running":
+                task.translation.status = "cancelled"
+            self._tasks[task.id] = task
+        if skipped:
+            self._backup_unreadable()
+        if crashed_id is not None:
+            self._save_quietly()  # 立即落盘：崩溃记录已删除，再次异常退出时不能又变回排队
+
+    def _backup_unreadable(self) -> None:
+        """有内容没能读入时先备份原文件：之后的保存会用已读入的任务覆盖它，不备份就再也找不回来了。"""
+        backup = self._file.with_name(f"{self._file.stem}.backup-{time.strftime('%Y%m%d-%H%M%S')}.json")
+        try:
+            shutil.copy2(self._file, backup)
+            log.warning("原任务文件已备份到 %s", backup)
+        except OSError:
+            log.exception("备份 %s 失败", self._file)
+
+    # 正在处理的任务记录（见 RUNNING_FILE）。读写失败只影响崩溃后的判断，不影响任务本身
+
+    def _mark_running(self, task_id: str) -> None:
+        try:
+            self._running_file.parent.mkdir(parents=True, exist_ok=True)
+            self._running_file.write_text(json.dumps({"id": task_id}), encoding="utf-8")
+        except OSError as exc:
+            log.warning("写入 %s 失败：%s", self._running_file, exc)
+
+    def _clear_running(self) -> None:
+        try:
+            self._running_file.unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("删除 %s 失败：%s", self._running_file, exc)
+
+    def _take_running(self) -> str | None:
+        """读取并删除记录，返回上次崩溃时正在处理的任务 id。"""
+        try:
+            data = json.loads(self._running_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None
+        self._clear_running()
+        return data.get("id") if isinstance(data, dict) else None
 
     def _save(self) -> None:
         """原子写入 tasks.json。
@@ -168,6 +226,13 @@ class TaskManager:
             tmp = self._file.with_name(f"{self._file.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
             tmp.write_text(payload, encoding="utf-8")
             _replace_with_retry(tmp, self._file)
+
+    def _save_quietly(self) -> None:
+        """保存失败（磁盘已满、文件被占用等）只记录日志：用于不能因此中断的后台流程，下次保存时会再写入。"""
+        try:
+            self._save()
+        except OSError:
+            log.exception("保存 %s 失败", self._file)
 
     # ------------------------------------------------------------ 对外操作
 
@@ -436,6 +501,7 @@ class TaskManager:
         if self._worker is not None:
             self._worker.cancel()
             await asyncio.gather(self._worker, return_exceptions=True)
+        self._clear_running()  # 正常退出：被中断的任务下次启动照常重新排队
         self._save()
 
     async def _run_queue(self) -> None:
@@ -452,8 +518,12 @@ class TaskManager:
                     await asyncio.to_thread(self._process, nxt, cancel)
                 finally:
                     self._cancel.pop(nxt.id, None)
-                    self._save()
-                await self._auto_translate(nxt)
+                    # 放到线程池：任务多时文件较大，被占用时还会等待重试，不能卡住事件循环（实时转写也在其中）
+                    await asyncio.to_thread(self._save_quietly)
+                try:
+                    await self._auto_translate(nxt)
+                except Exception:  # noqa: BLE001 - 一个任务的翻译出错不能让整个队列停下
+                    log.exception("任务 %s 自动翻译出错", nxt.id)
 
     async def _auto_translate(self, task: Task) -> None:
         """转写完成后按 options.translate_to 自动翻译（事件循环中调用，翻译与下一个任务的转写并行）。
@@ -513,6 +583,7 @@ class TaskManager:
             if task.status != "queued" or cancel.is_set():
                 return
             task.status = "preparing"
+        self._mark_running(task.id)
 
         try:
             opts = task.options
@@ -584,6 +655,8 @@ class TaskManager:
             task.status = "failed"
             task.error = str(exc) or exc.__class__.__name__
             task.segments = []
+        finally:
+            self._clear_running()
         task.cancel_requested = None
         if task.id in self._tasks:
             publish(force=True)

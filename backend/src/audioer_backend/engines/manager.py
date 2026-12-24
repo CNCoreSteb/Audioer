@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib.util
 import logging
 import threading
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from typing import Callable
 
 import numpy as np
@@ -106,6 +106,7 @@ class EngineManager:
         self.device = device
         self.max_loaded = max(1, max_loaded)
         self._loaded: OrderedDict[str, AsrEngine] = OrderedDict()
+        self._in_use: Counter[str] = Counter()  # 正在使用（含等待 GPU）的模型，不会被自动卸载
         self._load_lock = threading.Lock()
         self.gpu = PriorityLock()
         # 测试时可注入假的加载函数
@@ -159,20 +160,31 @@ class EngineManager:
             return QwenAsrEngine(model_id, model_dir, aligner, self.device, entry.vram_mb)
         raise NoModelError(engine_unavailable_reason(entry.engine) or entry.engine)
 
-    def get(self, model_id: str) -> AsrEngine:
+    def get(self, model_id: str, *, use: bool = False) -> AsrEngine:
+        """取得（必要时加载）模型。use=True 时登记为使用中，用完须调用 release。"""
         with self._load_lock:
             engine = self._loaded.get(model_id)
             if engine is not None:
                 self._loaded.move_to_end(model_id)
-                return engine
-            # 超出驻留上限时先卸载最久未用的模型，避免显存不足
-            while len(self._loaded) >= self.max_loaded:
-                old_id, old = self._loaded.popitem(last=False)
-                log.info("卸载模型 %s", old_id)
-                old.unload()
-            engine = self._loader(model_id)
-            self._loaded[model_id] = engine
+            else:
+                # 超出驻留上限时先卸载最久未用的模型，避免显存不足。使用中的跳过（它可能正在等 GPU，
+                # 卸载会让那次识别失败）；全部在使用时暂时超出上限，下次加载时再卸载
+                while len(self._loaded) >= self.max_loaded:
+                    old_id = next((mid for mid in self._loaded if not self._in_use[mid]), None)
+                    if old_id is None:
+                        break
+                    log.info("卸载模型 %s", old_id)
+                    self._loaded.pop(old_id).unload()
+                engine = self._loader(model_id)
+                self._loaded[model_id] = engine
+            if use:
+                self._in_use[model_id] += 1
             return engine
+
+    def release(self, model_id: str) -> None:
+        """与 get(use=True) 成对调用。"""
+        with self._load_lock:
+            self._in_use[model_id] -= 1
 
     def unload(self, model_id: str) -> None:
         with self._load_lock:
@@ -203,11 +215,14 @@ class EngineManager:
         should_stop：文件任务的取消检查。模型加载完成后、等待 GPU 期间都会检查，
         取消时抛出 InferenceCancelled；一旦开始推理则跑完这一块（≤28 秒音频）。
         """
-        engine = self.get(model_id)
-        if should_stop is not None and should_stop():  # 首次加载模型可能要十几秒，加载完先看是否已取消
-            raise InferenceCancelled
-        self.gpu.acquire(high_priority, should_stop)
+        engine = self.get(model_id, use=True)
         try:
-            return engine.transcribe(audio, **kwargs)
+            if should_stop is not None and should_stop():  # 首次加载模型可能要十几秒，加载完先看是否已取消
+                raise InferenceCancelled
+            self.gpu.acquire(high_priority, should_stop)
+            try:
+                return engine.transcribe(audio, **kwargs)
+            finally:
+                self.gpu.release()
         finally:
-            self.gpu.release()
+            self.release(model_id)

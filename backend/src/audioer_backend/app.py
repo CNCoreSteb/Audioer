@@ -45,7 +45,7 @@ from .llm.server import LlmServerError
 from .llm.service import LlmService
 from .media import supported_formats
 from .models.store import ModelStore
-from .net import LocalOnlyMiddleware
+from .net import WS_PROTOCOL, LocalOnlyMiddleware
 from .schemas import (
     CreateTasksRequest,
     ImportGgufRequest,
@@ -154,10 +154,15 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
         state.engines.unload_all()
 
     app = FastAPI(title="Audioer Backend", version=__version__, lifespan=lifespan)
-    # 渲染进程来自 file:// 或 Vite 开发服务器；后端只监听回环地址
+    # 渲染进程来自 file:// 或 Vite 开发服务器，与后端不同源。这里只负责跨域应答，能否访问由下面的令牌校验决定
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
     # 最后添加的中间件位于最外层：先拒绝非本机来源，再处理 CORS 等
-    app.add_middleware(LocalOnlyMiddleware, extra_allowed=extra_allowed_clients)
+    app.add_middleware(
+        LocalOnlyMiddleware,
+        extra_allowed=extra_allowed_clients,
+        token=state.settings.token,
+        allowed_origins=state.settings.allowed_origins,
+    )
 
     @app.exception_handler(Exception)
     async def unhandled_error(request: Request, exc: Exception) -> JSONResponse:
@@ -424,7 +429,7 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
 
     @app.websocket("/v1/events")
     async def events(ws: WebSocket) -> None:
-        await ws.accept()
+        await _accept(ws)
         try:
             async for event in state.hub.subscribe():
                 await ws.send_json(event)
@@ -435,7 +440,7 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
 
     @app.websocket("/v1/realtime")
     async def realtime(ws: WebSocket) -> None:
-        await ws.accept()
+        await _accept(ws)
         send_lock = asyncio.Lock()
 
         async def send(msg: dict) -> None:
@@ -527,6 +532,11 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
                 warmup.cancel()
 
     return app
+
+
+async def _accept(ws: WebSocket) -> None:
+    """接受连接。客户端以子协议携带令牌时必须选用其中一个，否则浏览器会断开（不回传令牌本身）。"""
+    await ws.accept(subprotocol=WS_PROTOCOL if WS_PROTOCOL in ws.scope.get("subprotocols", []) else None)
 
 
 def _builtin_model(cfg: TranslatorConfig | None) -> str | None:

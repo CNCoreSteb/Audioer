@@ -96,3 +96,62 @@ def test_formats_prefer_higher_priority_handler():
 def test_default_registry_declares_common_formats():
     exts = {f["ext"]: f["kind"] for f in supported_formats()}
     assert exts["mp3"] == "audio" and exts["mkv"] == "video"
+
+
+# ---------------------------------------------------------------- PyAV：损坏的文件与中途变化的音轨
+
+
+def encode(path, layouts=("stereo",), seconds=20, rate=48000, codec="aac", fmt=None):
+    """生成测试音频：每段 seconds 秒，声道布局依次为 layouts；第 n 秒的音量不同，便于核对时间位置。"""
+    import av
+
+    for i, layout in enumerate(layouts):
+        with av.open(str(path) + f".{i}", "w", format=fmt) as out:
+            stream = out.add_stream(codec, rate=rate, layout=layout)
+            channels = stream.layout.nb_channels
+            t = np.arange(rate * seconds) / rate
+            mono = np.where(t % 5 < 1, 0.5 * np.sin(2 * np.pi * 440 * t), 0).astype(np.float32)  # 每 5 秒响 1 秒
+            for start in range(0, len(mono), 1024):
+                block = np.tile(mono[start : start + 1024], (channels, 1))
+                frame = av.AudioFrame.from_ndarray(block, format="fltp", layout=layout)
+                frame.sample_rate = rate
+                frame.pts = start
+                out.mux(stream.encode(frame))
+            out.mux(stream.encode(None))
+    path.write_bytes(b"".join((path.parent / f"{path.name}.{i}").read_bytes() for i in range(len(layouts))))
+
+
+def onsets(audio):
+    """每次响起的时刻（秒）。"""
+    level = np.abs(audio[: len(audio) // 1600 * 1600]).reshape(-1, 1600).max(axis=1) > 0.1
+    return [round(i / 10, 1) for i in range(len(level)) if level[i] and (i == 0 or not level[i - 1])]
+
+
+@pytest.mark.parametrize(("name", "codec", "fmt"), [("a.ts", "aac", "mpegts"), ("a.mp3", "libmp3lame", "mp3"), ("a.m4a", "aac", "mp4")])
+def test_damaged_part_is_skipped_and_timeline_kept(tmp_path, name, codec, fmt):
+    path = tmp_path / name
+    encode(path, codec=codec, fmt=fmt)
+    data = bytearray(path.read_bytes())
+    pos = len(data) // 5  # 在 20% 处破坏 2 KB
+    data[pos : pos + 2048] = bytes((i * 37 + 11) % 256 for i in range(2048))
+    path.write_bytes(data)
+    audio = PyAVHandler().decode(path)
+    assert len(audio) / 16000 == pytest.approx(20, abs=0.5)
+    # 损坏处之后的声音仍在原来的时间
+    assert [t for t in onsets(audio) if t > 8] == pytest.approx([10.0, 15.0], abs=0.25)
+
+
+def test_audio_parameters_may_change_midway(tmp_path):
+    """电视录像在节目与广告之间切换立体声 / 5.1 声道。"""
+    path = tmp_path / "tv.ts"
+    encode(path, layouts=("stereo", "5.1"), seconds=10, fmt="mpegts")
+    audio = PyAVHandler().decode(path)
+    assert len(audio) / 16000 == pytest.approx(20, abs=0.5)
+    assert onsets(audio) == pytest.approx([0.0, 5.0, 10.0, 15.0], abs=0.3)
+
+
+def test_unreadable_file_reports_error(tmp_path):
+    path = tmp_path / "bad.mp3"
+    path.write_bytes(b"not audio" * 100)
+    with pytest.raises(DecodeError):
+        PyAVHandler().decode(path)

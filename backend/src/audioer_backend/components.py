@@ -35,6 +35,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from .llm.process import KillOnCloseJob
+
 log = logging.getLogger(__name__)
 
 
@@ -111,6 +113,7 @@ class ComponentManager:
         self._installed: dict[str, bool] = {}  # 是否已安装的缓存，安装后刷新
         self._locks: dict[str, asyncio.Lock] = {}
         self._procs: dict[str, subprocess.Popen] = {}
+        self._job: KillOnCloseJob | None = None
 
     @classmethod
     def from_env(cls) -> ComponentManager:
@@ -221,6 +224,9 @@ class ComponentManager:
         flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         with log_path.open("w", encoding="utf-8", errors="replace") as out:
             proc = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, env=env, creationflags=flags)
+        # 后端崩溃时随之结束，不留下继续改动运行环境的 uv
+        self._job = self._job or KillOnCloseJob()
+        self._job.assign(proc)
         self._procs[c.id] = proc
         started = time.monotonic()
         try:

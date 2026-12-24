@@ -232,7 +232,14 @@ def _download_segment(client, url_box, refresh_url, part: Path, seg: _Segment, o
                             break
             attempt = 0
         except _Expired:
-            refresh_url()  # 签名地址过期，重新解析后继续
+            # 签名地址过期，重新解析后继续。刚解析的地址仍被拒绝说明不是过期（下载源限流、被拦截等），
+            # 同样计入重试次数，否则会不停地请求且永远不报错
+            attempt += 1
+            if attempt >= MAX_RETRIES:
+                raise IOError(f"下载源拒绝了请求（多次返回 401 / 403）：{part.name}，请稍后重试或更换下载源") from None
+            if attempt > 1:
+                time.sleep(min(30, 2**attempt))
+            refresh_url()
         except (httpx.TransportError, httpx.HTTPStatusError, IOError):
             attempt += 1
             if attempt >= MAX_RETRIES:

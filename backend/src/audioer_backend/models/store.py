@@ -13,17 +13,20 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
 import multiprocessing as mp
+import os
 import re
 import shutil
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import AsyncIterator, Callable
 
 import httpx
 
@@ -80,6 +83,15 @@ def _friendly_error(raw: str) -> str:
     return raw
 
 
+def _exit_with_parent() -> None:
+    """后端崩溃时下载进程随之结束。daemon 进程只在父进程正常退出时才会被结束；残留的进程会继续写分段文件，
+    后端重启后再次下载同一模型时两个进程同时写入，文件会损坏。"""
+    parent = mp.parent_process()
+    if parent is not None:
+        parent.join()
+        os._exit(1)
+
+
 def _download_worker(
     local_dir: str,
     files: list[tuple[str, str, int]],
@@ -93,6 +105,7 @@ def _download_worker(
     from ..net import use_system_certificates
     from .downloader import download_file
 
+    threading.Thread(target=_exit_with_parent, daemon=True).start()
     use_system_certificates()  # spawn 出的子进程不继承父进程的注入
 
     def on_bytes(n: int) -> None:
@@ -158,6 +171,8 @@ class ModelStore:
         self._engine_reason = engine_unavailable_reason
         self._before_delete = before_delete
         self._downloads: dict[str, _Download] = {}
+        # 每个条目同时只由一个下载写入：两个 Qwen3-ASR 模型共用对齐器，同时下载时后来者等前者完成
+        self._entry_locks: dict[str, asyncio.Lock] = {}
         self._errors: dict[str, str] = {}  # 最近一次下载失败的原因
         self._ctx = mp.get_context("spawn")
 
@@ -415,35 +430,16 @@ class ModelStore:
             dl.total_bytes = sum(max(0, size) for *_rest, files in listings for _p, size in files)
 
             for entry, src, repo, files in listings:
-                if dl.cancelled:
-                    return
-                target = self.home_for(entry.id)
-                target.mkdir(parents=True, exist_ok=True)
-                (target / ERROR_FILE).unlink(missing_ok=True)
-                (target / LINK_FILE).unlink(missing_ok=True)  # 重新下载则取消之前的导入链接
-                dl.progress = self._ctx.Value("q", 0)
-                proc = self._ctx.Process(
-                    target=_download_worker,
-                    args=(str(target), [(path, file_url(src, repo, path), size) for path, size in files], threads, dl.progress),
-                    daemon=True,
-                )
-                dl.proc = proc
-                proc.start()
-                while proc.is_alive():
-                    await asyncio.sleep(0.5)
-                    self._publish(self.info(dl.model_id))
-                if dl.cancelled:
-                    return
-                if proc.exitcode != 0:
-                    err_file = target / ERROR_FILE
-                    detail = err_file.read_text(encoding="utf-8") if err_file.exists() else f"退出码 {proc.exitcode}"
-                    raise RuntimeError(_friendly_error(detail))
-                missing = validate_model_dir(entry, target)
-                if missing:
-                    raise RuntimeError(f"下载完成但缺少文件：{', '.join(missing)}")
-                (target / COMPLETE_MARKER).write_text("ok", encoding="utf-8")
+                async with self._entry_lock(entry.id, dl):
+                    if dl.cancelled:
+                        return
+                    # 等待期间可能已由另一个下载装好（共用的辅助模型）
+                    if not self._entry_installed(entry.id):
+                        await self._download_entry(dl, entry, src, repo, files, threads)
+                    if dl.cancelled:
+                        return
                 dl.done_before += sum(max(0, size) for _p, size in files)
-                log.info("模型已下载：%s（下载源 %s）", repo, src)
+                dl.progress = None
         except InstallCancelled:
             pass
         except Exception as exc:
@@ -454,6 +450,53 @@ class ModelStore:
         finally:
             self._downloads.pop(dl.model_id, None)
             self._publish(self.info(dl.model_id))
+
+    @contextlib.asynccontextmanager
+    async def _entry_lock(self, entry_id: str, dl: _Download) -> AsyncIterator[None]:
+        """独占一个条目的下载；等待期间下载被取消时立即返回（由调用方检查 dl.cancelled）。"""
+        lock = self._entry_locks.setdefault(entry_id, asyncio.Lock())
+        while not dl.cancelled:
+            try:
+                await asyncio.wait_for(lock.acquire(), 0.5)
+            except TimeoutError:
+                continue
+            try:
+                yield
+            finally:
+                lock.release()
+            return
+        yield
+
+    async def _download_entry(
+        self, dl: _Download, entry: CatalogEntry, src: str, repo: str, files: list[tuple[str, int]], threads: int
+    ) -> None:
+        """在子进程中下载一个条目并标记为已安装。取消时直接返回，失败时抛出中文原因。"""
+        target = self.home_for(entry.id)
+        target.mkdir(parents=True, exist_ok=True)
+        (target / ERROR_FILE).unlink(missing_ok=True)
+        (target / LINK_FILE).unlink(missing_ok=True)  # 重新下载则取消之前的导入链接
+        dl.progress = self._ctx.Value("q", 0)
+        proc = self._ctx.Process(
+            target=_download_worker,
+            args=(str(target), [(path, file_url(src, repo, path), size) for path, size in files], threads, dl.progress),
+            daemon=True,
+        )
+        dl.proc = proc
+        proc.start()
+        while proc.is_alive():
+            await asyncio.sleep(0.5)
+            self._publish(self.info(dl.model_id))
+        if dl.cancelled:
+            return
+        if proc.exitcode != 0:
+            err_file = target / ERROR_FILE
+            detail = err_file.read_text(encoding="utf-8") if err_file.exists() else f"退出码 {proc.exitcode}"
+            raise RuntimeError(_friendly_error(detail))
+        missing = validate_model_dir(entry, target)
+        if missing:
+            raise RuntimeError(f"下载完成但缺少文件：{', '.join(missing)}")
+        (target / COMPLETE_MARKER).write_text("ok", encoding="utf-8")
+        log.info("模型已下载：%s（下载源 %s）", repo, src)
 
     async def cancel(self, model_id: str) -> None:
         dl = self._downloads.get(model_id)
@@ -545,10 +588,14 @@ class ModelStore:
         if entry is None:
             raise KeyError(model_id)
         self._remove_entry(model_id)
-        # 辅助模型只有在没有其它已安装模型使用时才删除
+        # 辅助模型只有在没有其它模型使用时才删除。正在下载的也算：它开始时看到辅助模型已安装就不会再下载，
+        # 这时删掉的话，下载完仍然无法使用
         for aux in entry.aux:
             still_used = any(
-                aux in other.aux and other.id != model_id and self._entry_installed(other.id) for other in CATALOG
+                aux in other.aux
+                and other.id != model_id
+                and (self._entry_installed(other.id) or other.id in self._downloads)
+                for other in CATALOG
             )
             if not still_used:
                 self._remove_entry(aux)
