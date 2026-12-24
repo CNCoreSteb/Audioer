@@ -1,7 +1,7 @@
 {
   "name": "audioer",
   "productName": "Audioer",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Speech-to-text desktop app (Whisper / Qwen3-ASR / kotoba-whisper)",
   "private": true,
   "license": "GPL-3.0-only",
@@ -28,7 +28,7 @@
     "@vitejs/plugin-react": "^6.1.2",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "electron": "^45.2.1",
+    "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "i18next": "^26.6.0",
@@ -43,7 +43,7 @@
     "tailwindcss": "^4.3.3",
     "tw-animate-css": "^1.4.0",
     "typescript": "^7.0.2",
-    "vite": "^8.3.5",
+    "vite": "^8.3.7",
     "vitest": "^5.0.5",
     "wavesurfer.js": "^8.0.4",
     "zustand": "^5.0.16"

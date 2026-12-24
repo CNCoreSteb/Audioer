@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ModelInfo } from '@shared/types'
-import { MODEL_CATALOG, recommendedModel, recommendedTranslationModelId, resolveBuiltinModel } from '../models'
+import { MODEL_CATALOG, recommendedModel, recommendedTranslationModelId, resolveBuiltinModel, supportsTranslate } from '../models'
 
 const all = (installed: string[]): ModelInfo[] =>
   MODEL_CATALOG.map((m) => ({ ...m, status: installed.includes(m.id) ? 'installed' : 'available' }))
@@ -13,6 +13,20 @@ const imported: ModelInfo = {
   imported: true,
   filePath: 'D:\\m.gguf'
 }
+
+describe('speech model helpers', () => {
+  it('only full Whisper models translate directly to English', () => {
+    // turbo 与 kotoba 是蒸馏模型：后端会忽略直译请求而输出原文，界面不能提供该选项
+    expect(MODEL_CATALOG.filter((m) => supportsTranslate({ ...m, status: 'installed' })).map((m) => m.id)).toEqual(['whisper-large-v3'])
+    expect(supportsTranslate(undefined)).toBe(false)
+  })
+
+  it('never picks a user-added model automatically', () => {
+    const own: ModelInfo = { ...MODEL_CATALOG[0], id: 'custom-1', status: 'installed', recommendedFor: [], imported: true }
+    expect(recommendedModel('zh', [own, ...all([])])?.id).toBe('qwen3-asr-1.7b')
+    expect(recommendedModel('zh', [own])).toBeUndefined()
+  })
+})
 
 describe('translation model helpers', () => {
   it('recommends 9B only with enough VRAM', () => {

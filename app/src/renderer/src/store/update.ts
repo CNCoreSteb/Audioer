@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { resolveSources } from '@shared/download'
+import { prepareToLeave } from '@/lib/leave'
 import type { UpdateError, UpdateSnapshot } from '@shared/update'
 import { useSettings } from './settings'
 
@@ -84,6 +85,8 @@ export const useUpdate = create<UpdateStore>()((set, get) => {
     async install() {
       const bridge = window.audioer?.update
       if (!bridge) return { ok: false }
+      // 安装时应用会被直接结束：先保存内容；用户取消时不算失败，不提示错误
+      if (!(await prepareToLeave('install'))) return { ok: false }
       return bridge.install()
     },
 

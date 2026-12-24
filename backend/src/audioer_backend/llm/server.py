@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -27,7 +28,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, Callable
+from typing import IO, AsyncIterator, Callable
 
 import httpx
 
@@ -126,6 +127,9 @@ class LlamaServer:
         self._status = "stopped"
         self._error: str | None = None
         self._lock = asyncio.Lock()
+        self._leases = 0  # 正在使用当前服务的翻译请求数（见 lease）
+        self._unused = asyncio.Event()
+        self._unused.set()
         self._watcher: asyncio.Task | None = None
         self._job = KillOnCloseJob()
 
@@ -220,8 +224,33 @@ class LlamaServer:
     async def start(self, model_id: str) -> None:
         await self.ensure(model_id)
 
+    @contextlib.asynccontextmanager
+    async def lease(self, model_id: str) -> AsyncIterator[Endpoint]:
+        """在一次翻译请求期间使用服务（没有以该模型运行时先启动）。
+
+        同一时间只运行一个模型：两处使用不同模型时（如文件翻译用 9B、实时翻译用 2B），切换前等正在进行的
+        请求结束，避免互相结束对方的进程导致请求失败。来回切换仍会反复加载模型，只保证结果正确。
+        """
+        async with self._lock:
+            if not (self._running() and self._model_id == model_id and self._endpoint is not None):
+                await self._start_locked(model_id)
+            assert self._endpoint is not None
+            endpoint = self._endpoint
+            # 仍持有锁：从取得地址到计数之间服务不会被切换
+            self._leases += 1
+            self._unused.clear()
+        try:
+            yield endpoint
+        finally:
+            self._leases -= 1
+            if self._leases == 0:
+                self._unused.set()
+
     async def _start_locked(self, model_id: str) -> None:
         model = self.check(model_id)
+        if self._running():
+            # 切换模型或用新设置重启：等进行中的请求结束（请求都有超时；新请求此时在等锁）
+            await self._unused.wait()
         await self._stop_process()
         self._model_id = model_id
         self._status, self._error = "starting", None

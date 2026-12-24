@@ -4,6 +4,7 @@ REST:
     GET    /v1/health
     GET    /v1/models                    POST /v1/models/{id}/download?source=&github_proxy=&pypi=   DELETE /v1/models/{id}
     POST   /v1/models/{id}/cancel        POST /v1/models/import-gguf（导入本地 GGUF 翻译模型）
+    POST   /v1/models/custom/inspect     POST /v1/models/custom?source=&pypi=（识别 / 添加用户自己的语音识别模型）
     GET    /v1/llm                       （内置推理服务：推理程序与服务进程状态）
     POST   /v1/llm/runtime/install?github_proxy=|cancel   DELETE /v1/llm/runtime
     POST   /v1/llm/server/start|stop     PUT /v1/llm/server/config
@@ -44,10 +45,14 @@ from .llm.runtime import normalize_github_proxy
 from .llm.server import LlmServerError
 from .llm.service import LlmService
 from .media import supported_formats
+from .models import remote
 from .models.store import ModelStore
-from .net import LocalOnlyMiddleware
+from .net import WS_PROTOCOL, LocalOnlyMiddleware
 from .schemas import (
+    AddCustomModelRequest,
+    AddRemoteServiceRequest,
     CreateTasksRequest,
+    CustomModelSource,
     ImportGgufRequest,
     ImportLiveInput,
     ImportModelRequest,
@@ -56,10 +61,12 @@ from .schemas import (
     LiveTranslation,
     ModelEvent,
     ModelRemovedEvent,
+    RemoteServiceStatus,
     RetryTaskRequest,
     Segment,
     SecretsPayload,
     StartLlmServerRequest,
+    TestRemoteServiceRequest,
     TranslateTaskRequest,
     TranslatorConfig,
     UpdateLlmConfigRequest,
@@ -131,6 +138,7 @@ def build_state(
         translator_factory=functools.partial(create_translator, llm=llm),
     )
     # 转写完成后自动翻译：经 state 取工厂与密钥（测试会替换 state.translator_factory，密钥随时由主进程更新）
+    engines.secret = lambda name: state.secrets.get(name)
     tasks.translator_factory = lambda cfg: state.translator_factory(cfg, state.secrets, timeout=TRANSLATE_TIMEOUT)
     return state
 
@@ -142,6 +150,8 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         state.hub.bind(asyncio.get_running_loop())
+        if state.settings.instance:  # 由桌面应用启动：界面连上后会下发 API Key，队列等它到了再开始
+            state.tasks.secrets_ready = asyncio.Event()
         state.tasks.start()
         # 开放给其他程序使用时，自动加载上次的翻译模型（后台进行，不阻塞启动）
         autostart = asyncio.create_task(state.llm.server.autostart())
@@ -154,10 +164,15 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
         state.engines.unload_all()
 
     app = FastAPI(title="Audioer Backend", version=__version__, lifespan=lifespan)
-    # 渲染进程来自 file:// 或 Vite 开发服务器；后端只监听回环地址
+    # 渲染进程来自 file:// 或 Vite 开发服务器，与后端不同源。这里只负责跨域应答，能否访问由下面的令牌校验决定
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
     # 最后添加的中间件位于最外层：先拒绝非本机来源，再处理 CORS 等
-    app.add_middleware(LocalOnlyMiddleware, extra_allowed=extra_allowed_clients)
+    app.add_middleware(
+        LocalOnlyMiddleware,
+        extra_allowed=extra_allowed_clients,
+        token=state.settings.token,
+        allowed_origins=state.settings.allowed_origins,
+    )
 
     @app.exception_handler(Exception)
     async def unhandled_error(request: Request, exc: Exception) -> JSONResponse:
@@ -235,6 +250,57 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
         if entry is not None and entry.kind == "llm" and state.llm.runtime.info().status in ("missing", "error"):
             await state.llm.runtime.install(proxy)
 
+    @app.post("/v1/models/custom/inspect")
+    async def inspect_custom_model(body: CustomModelSource, source: str = "huggingface") -> dict:
+        """识别用户自己的语音识别模型（本地文件夹或仓库），返回格式、大小与建议的语言，供确认后添加。"""
+        try:
+            return (await state.store.inspect_custom(body.path, body.repo, source)).dump()
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.post("/v1/models/custom")
+    async def add_custom_model(
+        body: AddCustomModelRequest, source: str = "huggingface", threads: int = 8, pypi: str | None = None
+    ) -> dict:
+        """添加用户自己的语音识别模型，并自动开始下载 / 转换（需要时）。本地文件夹原地引用，不复制。
+
+        同一文件夹或仓库重复添加时更新名称、语言等信息。查询参数的含义与下载接口相同。
+        """
+        try:
+            index = normalize_pypi_index(pypi)
+            info = await state.store.add_custom(
+                body.path, body.repo, source, name=body.name, languages=body.languages, can_translate=body.can_translate
+            )
+            if info.unavailable_reason is None:  # 无法使用的原因（如开发环境缺少依赖）显示在模型卡片上
+                await state.store.download(info.id, source, threads, index)
+        except (RuntimeError, ValueError) as exc:
+            raise HTTPException(400, str(exc))
+        return state.store.info(info.id).dump()
+
+    @app.post("/v1/models/remote/test")
+    def test_remote_service(body: TestRemoteServiceRequest) -> dict:
+        """测试外部语音识别服务：发送 1 秒静音，确认地址、模型名与 API Key 可用（同步函数，在线程池中执行）。"""
+        from .engines.openai_engine import RemoteAsrEngine, RemoteAsrError
+
+        try:
+            base_url, model = remote.normalize_base_url(body.base_url), body.model.strip()
+            # 没有填写 Key 时用该服务已保存的：按地址与模型查找，不会把 Key 发给另一个地址
+            model_id = remote.model_id(base_url, model)
+            key = body.api_key or state.secrets.get(remote.secret_name(model_id))
+            return RemoteServiceStatus(timestamps=RemoteAsrEngine(model_id, base_url, model, lambda: key).check()).dump()
+        except (ValueError, RemoteAsrError) as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.post("/v1/models/remote")
+    def add_remote_service(body: AddRemoteServiceRequest) -> dict:
+        """添加外部语音识别服务（OpenAI 兼容接口），之后像其他模型一样选用。API Key 由主进程另行下发。"""
+        try:
+            return state.store.add_remote(
+                body.base_url, body.model, name=body.name, languages=body.languages, live_partials=body.live_partials
+            ).dump()
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
     @app.post("/v1/models/import-gguf")
     def import_gguf(body: ImportGgufRequest) -> dict:
         """导入本地 GGUF 文件作为翻译模型（原地引用，不复制），按文件名与元数据识别翻译档案。"""
@@ -280,6 +346,7 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
         entry = state.store.entry(model_id)
         if entry is None:
             raise HTTPException(404, "未知模型")
+        await state.store.cancel(model_id)  # 正在下载 / 转换时先停止，否则子进程会继续写入被删除的目录
         try:
             if entry.kind == "llm":
                 # 翻译模型：持服务锁停止正在运行的该模型后再删除，防止删除期间被翻译请求重新加载
@@ -416,15 +483,17 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
     # ------------------------------------------------------------ 密钥
 
     @app.put("/v1/secrets", status_code=204)
-    def put_secrets(body: SecretsPayload) -> None:
+    async def put_secrets(body: SecretsPayload) -> None:
         # 整体替换：主进程每次推送全部密钥，删除的密钥随之消失
         state.secrets = dict(body.secrets)
+        if state.tasks.secrets_ready is not None:
+            state.tasks.secrets_ready.set()
 
     # ------------------------------------------------------------ 推送
 
     @app.websocket("/v1/events")
     async def events(ws: WebSocket) -> None:
-        await ws.accept()
+        await _accept(ws)
         try:
             async for event in state.hub.subscribe():
                 await ws.send_json(event)
@@ -435,7 +504,7 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
 
     @app.websocket("/v1/realtime")
     async def realtime(ws: WebSocket) -> None:
-        await ws.accept()
+        await _accept(ws)
         send_lock = asyncio.Lock()
 
         async def send(msg: dict) -> None:
@@ -527,6 +596,11 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
                 warmup.cancel()
 
     return app
+
+
+async def _accept(ws: WebSocket) -> None:
+    """接受连接。客户端以子协议携带令牌时必须选用其中一个，否则浏览器会断开（不回传令牌本身）。"""
+    await ws.accept(subprotocol=WS_PROTOCOL if WS_PROTOCOL in ws.scope.get("subprotocols", []) else None)
 
 
 def _builtin_model(cfg: TranslatorConfig | None) -> str | None:

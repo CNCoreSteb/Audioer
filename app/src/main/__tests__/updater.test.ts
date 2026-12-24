@@ -149,7 +149,8 @@ describe('Updater.check', () => {
 describe('Updater.download', () => {
   it('downloads through the proxy, verifies and keeps only this installer', async () => {
     const proxy = 'https://proxy.example/'
-    const routes = Object.fromEntries(Object.entries(routesFor()).map(([k, v]) => [k === FEED ? k : proxy + k, v]))
+    // 只有安装程序经代理下载；校验文件直连 GitHub，代理无法同时替换两者
+    const routes = Object.fromEntries(Object.entries(routesFor()).map(([k, v]) => [k.endsWith('.exe') ? proxy + k : k, v]))
     const fetch = fakeFetch(routes)
     const { updater, opts } = makeUpdater(fetch)
     mkdirSync(opts.downloadDir, { recursive: true })
@@ -159,11 +160,28 @@ describe('Updater.download', () => {
     updater.onChange((s) => progress.push(s))
     const snap = await updater.download(proxy)
     expect(snap.state.status).toBe('downloaded')
-    expect(fetch.urls).toEqual([FEED, `${proxy}${DL}/SHA256SUMS.txt`, `${proxy}${DL}/${INSTALLER}`])
+    expect(fetch.urls).toEqual([FEED, `${DL}/SHA256SUMS.txt`, `${proxy}${DL}/${INSTALLER}`])
     expect(readdirSync(opts.downloadDir)).toEqual([INSTALLER])
     expect(sha(readFileSync(join(opts.downloadDir, INSTALLER)))).toBe(sha(PAYLOAD))
     const last = progress.filter((s) => s.state.status === 'downloading').pop()
     expect(last?.state).toMatchObject({ received: PAYLOAD.byteLength, total: PAYLOAD.byteLength })
+  })
+
+  it('verifies against the digest from the GitHub API without downloading the checksum file', async () => {
+    const proxy = 'https://proxy.example/'
+    const url = `${DL}/${INSTALLER}`
+    const asset = { name: INSTALLER, size: PAYLOAD.byteLength, browser_download_url: url }
+    for (const [digest, expected] of [
+      [`sha256:${sha(PAYLOAD)}`, 'downloaded'],
+      [`sha256:${'0'.repeat(64)}`, 'error']
+    ]) {
+      const fetch = fakeFetch({ [FEED]: json(release({ assets: [{ ...asset, digest }] })), [proxy + url]: bytes(PAYLOAD) })
+      const { updater } = makeUpdater(fetch)
+      await updater.check({ manual: false })
+      expect((await updater.download(proxy)).state.status).toBe(expected)
+      expect(fetch.urls).toEqual([FEED, proxy + url])
+      rmSync(join(dir, 'updates'), { recursive: true, force: true })
+    }
   })
 
   it('rejects an installer whose checksum does not match', async () => {

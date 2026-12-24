@@ -35,6 +35,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from .llm.process import KillOnCloseJob
+
 log = logging.getLogger(__name__)
 
 
@@ -67,7 +69,8 @@ class Component:
 
 
 COMPONENTS: tuple[Component, ...] = (
-    Component(id="qwen", name="Qwen3-ASR", module="qwen_asr", engines=("qwen3-asr",), download_mb=180),
+    # whisper-convert：转换用户自己的原版 Whisper 模型要用其中的 transformers（见 models/custom.py 的 CONVERT_ENGINE）
+    Component(id="qwen", name="Qwen3-ASR", module="qwen_asr", engines=("qwen3-asr", "whisper-convert"), download_mb=180),
 )
 
 # 安装完成后写入运行环境目录，记录组件清单的哈希：清单变化（应用升级改了依赖）视为未安装。
@@ -111,6 +114,7 @@ class ComponentManager:
         self._installed: dict[str, bool] = {}  # 是否已安装的缓存，安装后刷新
         self._locks: dict[str, asyncio.Lock] = {}
         self._procs: dict[str, subprocess.Popen] = {}
+        self._job: KillOnCloseJob | None = None
 
     @classmethod
     def from_env(cls) -> ComponentManager:
@@ -221,6 +225,9 @@ class ComponentManager:
         flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         with log_path.open("w", encoding="utf-8", errors="replace") as out:
             proc = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, env=env, creationflags=flags)
+        # 后端崩溃时随之结束，不留下继续改动运行环境的 uv
+        self._job = self._job or KillOnCloseJob()
+        self._job.assign(proc)
         self._procs[c.id] = proc
         started = time.monotonic()
         try:

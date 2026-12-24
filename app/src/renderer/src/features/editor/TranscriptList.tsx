@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useVirtualizer } from '@tanstack/react-virtual'
+import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual'
 import { LocateFixed } from 'lucide-react'
 import type { Segment, Task } from '@shared/types'
 import { Button } from '@/components/ui/button'
@@ -65,11 +65,22 @@ export function TranscriptList({ task }: { task: Task }): React.JSX.Element {
   }, [matches])
   const currentMatch = matches.length ? matches[Math.min(find.current, matches.length - 1)] : null
 
+  // 正在编辑的行滚出可见范围时仍保留在页面中：卸载会丢掉还没提交的输入
+  const editingIndex = useMemo(() => (editingId ? segments.findIndex((s) => s.id === editingId) : -1), [segments, editingId])
+  const rangeExtractor = useCallback(
+    (range: Range) => {
+      const rows = defaultRangeExtractor(range)
+      if (editingIndex < 0 || editingIndex >= range.count || rows.includes(editingIndex)) return rows
+      return [...rows, editingIndex].sort((a, b) => a - b)
+    },
+    [editingIndex]
+  )
   const virtualizer = useVirtualizer({
     count: segments.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 52,
     overscan: 8,
+    rangeExtractor,
     getItemKey: (i) => segments[i].id
   })
 

@@ -99,7 +99,7 @@ class OpenAICompatibleTranslator(Translator):
         }
         try:
             resp = await self._client.post("/chat/completions", json=payload)
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
             raise TranslationError(f"无法连接翻译服务：{exc}") from exc
         if resp.status_code >= 400:
             raise TranslationError(f"翻译服务返回 {resp.status_code}：{resp.text[:200]}")
@@ -146,23 +146,24 @@ class BuiltinTranslator(Translator):
         from ..llm.server import LlmServerError
 
         try:
-            endpoint = await self._server.ensure(self.model_id)
+            # 请求期间占用服务：别处要换用另一个模型时会等这次请求结束，不会中途结束进程
+            async with self._server.lease(self.model_id) as endpoint:
+                if self._inner is None or endpoint != self._endpoint:
+                    if self._inner is not None:
+                        await self._inner.aclose()
+                    self._inner = OpenAICompatibleTranslator(
+                        endpoint.base_url,
+                        endpoint.model,
+                        endpoint.api_key,
+                        timeout=self._timeout,
+                        profile=get_profile(self._profile_override or endpoint.profile),
+                        glossary=self._glossary,
+                        trust_env=False,
+                    )
+                    self._endpoint = endpoint
+                return await self._inner.translate(text, source=source, target=target, context=context)
         except LlmServerError as exc:
             raise TranslationError(str(exc)) from exc
-        if self._inner is None or endpoint != self._endpoint:
-            if self._inner is not None:
-                await self._inner.aclose()
-            self._inner = OpenAICompatibleTranslator(
-                endpoint.base_url,
-                endpoint.model,
-                endpoint.api_key,
-                timeout=self._timeout,
-                profile=get_profile(self._profile_override or endpoint.profile),
-                glossary=self._glossary,
-                trust_env=False,
-            )
-            self._endpoint = endpoint
-        return await self._inner.translate(text, source=source, target=target, context=context)
 
     async def aclose(self) -> None:
         if self._inner is not None:
@@ -211,10 +212,24 @@ def create_translator(
     timeout: float | None = None,
     llm: LlmService | None = None,
 ) -> Translator:
-    """timeout：单次请求超时（秒），不传则用各实现的默认值（实时翻译要求快速失败）。
+    """按配置创建翻译器；配置有误时一律抛出 TranslationError（中文原因）。
 
+    timeout：单次请求超时（秒），不传则用各实现的默认值（实时翻译要求快速失败）。
     llm：内置推理服务（engine="builtin" 时必需）。DeepL 不支持术语表，glossary 对其无效。
     """
+    # 地址与 Key 是用户手填的，HTTP 客户端在创建时就会解析它们并抛出各自的异常；
+    # 调用方只处理 TranslationError，漏掉会中断转写队列或实时会话
+    try:
+        return _create_translator(cfg, secrets, timeout, llm)
+    except httpx.InvalidURL as exc:
+        raise TranslationError(f"翻译服务地址无效（{cfg.base_url}）：{exc}") from exc
+    except UnicodeEncodeError as exc:
+        raise TranslationError("API Key 含有无效字符（如全角字符或中文），请重新填写") from exc
+
+
+def _create_translator(
+    cfg: TranslatorConfig, secrets: dict[str, str], timeout: float | None, llm: LlmService | None
+) -> Translator:
     llm_timeout = OPENAI_TIMEOUT if timeout is None else timeout
     glossary = [GlossaryTerm(g.source, g.target) for g in cfg.glossary]
     override = None if cfg.profile == "auto" else cfg.profile

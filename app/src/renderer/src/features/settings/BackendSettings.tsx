@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Slider } from '@/components/ui/slider'
 import { api, currentApi, HttpApi } from '@/lib/api'
+import { saveEdits } from '@/lib/leave'
 import { cn } from '@/lib/utils'
 import { backendStatusText, useBackend } from '@/store/backend'
 import { useSettings } from '@/store/settings'
@@ -94,7 +95,12 @@ function DataDirField({ managed, actual }: { managed: boolean; actual: string })
   const change = async (dir: string | null): Promise<void> => {
     setBusy(true)
     try {
-      await bridge.backend.setDataDir(dir)
+      if (!(await saveEdits('dataDir'))) return // 换目录后任务列表不同，未保存的修改无法再补上
+      const result = await bridge.backend.setDataDir(dir)
+      if (!result.ok) {
+        toast.error(t('backend.dataDirInsideApp'))
+        return
+      }
       setInfo(await bridge.backend.getDataDir())
       toast.success(t('backend.dataDirChanged'))
     } catch (err) {

@@ -1,4 +1,4 @@
-import type { ApiEvent, LlmState, ModelInfo, Task } from '@shared/types'
+import type { ApiEvent, CustomModelInfo, LlmState, ModelInfo, Task } from '@shared/types'
 import type { LiveSession } from './types'
 import { MODEL_CATALOG } from '../models'
 import { ApiError } from './http'
@@ -70,6 +70,18 @@ export class OfflineApi implements AudioerApi {
     return Promise.reject(this.wrap())
   }
   importModel(): Promise<ModelInfo> {
+    return Promise.reject(this.wrap())
+  }
+  inspectCustomModel(): Promise<CustomModelInfo> {
+    return Promise.reject(this.wrap())
+  }
+  addCustomModel(): Promise<ModelInfo> {
+    return Promise.reject(this.wrap())
+  }
+  testRemoteService(): Promise<{ timestamps: boolean }> {
+    return Promise.reject(this.wrap())
+  }
+  addRemoteService(): Promise<ModelInfo> {
     return Promise.reject(this.wrap())
   }
   importGguf(): Promise<ModelInfo> {

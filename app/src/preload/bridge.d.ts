@@ -18,6 +18,8 @@ export interface AudioerBridge {
   }): Promise<string | null>
   showItemInFolder(path: string): Promise<void>
   setWindowTheme(theme: 'light' | 'dark'): Promise<void>
+  /** 把主窗口显示到前面（最小化时恢复），用于需要用户回答的询问 */
+  showWindow(): Promise<void>
   getPathForFile(file: File): string
   /** Writes a live-session recording to the app data folder; returns its absolute path */
   saveRecording(name: string, data: Uint8Array): Promise<string>
@@ -34,6 +36,8 @@ export interface AudioerBridge {
   openGgufFile(title?: string): Promise<string | null>
   /** 在资源管理器中打开目录（仅限已存在的目录） */
   openDir(path: string): Promise<void>
+  /** 关闭主窗口前调用 cb（保存内容、询问用户），返回 false 取消关闭；返回取消注册的函数 */
+  onBeforeClose(cb: () => Promise<boolean>): () => void
   /** 以 AUDIOER_DEMO=1 启动：不运行后端，使用演示数据 */
   demo: boolean
   /** 托管后端（由主进程启动 / 重启 / 结束） */
@@ -51,8 +55,8 @@ export interface AudioerBridge {
     /** 测试直连与当前国内镜像的速度（约 10–20 秒），返回结果与推荐的模式 */
     measureMirrors(sources: DownloadSources): Promise<{ results: Record<DownloadMode, SourceSpeed>; recommended: DownloadMode }>
     getDataDir(): Promise<{ current: string; default: string; custom: boolean }>
-    /** null 表示恢复默认；会重启后端 */
-    setDataDir(dir: string | null): Promise<BackendState>
+    /** null 表示恢复默认；会重启后端。inside-app：所选目录在程序目录内，升级时会被删除，不能使用 */
+    setDataDir(dir: string | null): Promise<{ ok: true } | { ok: false; reason: 'inside-app' }>
   }
   /** 下载源测速（设置页）：id 为 'direct'（官方源）或镜像 id，自定义 GitHub 代理时传前缀 */
   downloads: {

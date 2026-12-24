@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertCircle, Check, Download, FileInput, FolderInput, HardDrive, Info, MemoryStick, Package, Sparkles, Trash2, X } from 'lucide-react'
+import { AlertCircle, Check, Cloud, Download, FileInput, FolderInput, HardDrive, Info, MemoryStick, Package, Pencil, Plus, Sparkles, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import type { LanguageCode, ModelInfo } from '@shared/types'
 import { Badge } from '@/components/ui/badge'
@@ -10,12 +10,15 @@ import { api, currentApi, HttpApi } from '@/lib/api'
 import { formatSize } from '@/lib/format'
 import { isAsr, isLlm, recommendedTranslationModelId, resolveBuiltinModel } from '@/lib/models'
 import { isElectron } from '@/lib/platform'
+import { saveRemoteKey } from '@/lib/remote-key'
 import { cn } from '@/lib/utils'
 import { useBackend } from '@/store/backend'
 import { useModels } from '@/store/models'
 import { useSettings } from '@/store/settings'
 import { useUi, type ModelsTab } from '@/store/ui'
+import { AddModelDialog } from './AddModelDialog'
 import { ManualDownloadDialog } from './ManualDownloadDialog'
+import { RemoteServiceDialog } from './RemoteServiceDialog'
 import { RuntimeCard, runAction as run } from './llm-parts'
 
 type Filter = 'all' | Exclude<LanguageCode, 'auto'>
@@ -24,7 +27,8 @@ const ENGINE_LABEL: Record<ModelInfo['engine'], string> = {
   'faster-whisper': 'faster-whisper',
   'qwen3-asr': 'Qwen3-ASR',
   'hf-transformers': 'Transformers',
-  'llama.cpp': 'llama.cpp'
+  'llama.cpp': 'llama.cpp',
+  'openai-api': 'OpenAI API'
 }
 
 /** 显卡总显存（MB），用于推荐翻译模型；未连接真实后端或没有 GPU 信息时为 undefined */
@@ -44,7 +48,10 @@ export function ModelsView(): React.JSX.Element {
   const setTab = useUi((s) => s.setModelsTab)
   const [filter, setFilter] = useState<Filter>('all')
   const [manual, setManual] = useState<ModelInfo | null>(null)
-  const installed = models.filter((m) => m.status === 'installed')
+  const [adding, setAdding] = useState(false)
+  /** 外部服务对话框：new 为接入新服务，否则为正在编辑的服务 */
+  const [remote, setRemote] = useState<ModelInfo | 'new' | null>(null)
+  const installed = models.filter((m) => m.status === 'installed' && !m.remote)
   const asr = models.filter(isAsr)
   const shown = filter === 'all' ? asr : asr.filter((m) => m.languages.includes(filter))
 
@@ -83,24 +90,36 @@ export function ModelsView(): React.JSX.Element {
 
         {tab === 'asr' ? (
           <>
-            <div className="bg-muted mt-4 inline-flex rounded-lg p-0.5">
-              {(['all', 'zh', 'en', 'ja'] as Filter[]).map((f) => (
-                <button
-                  key={f}
-                  onClick={() => setFilter(f)}
-                  className={cn(
-                    'rounded-md px-3 py-1 text-xs font-medium transition-colors',
-                    filter === f ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
-                  )}
-                >
-                  {f === 'all' ? t('models.filterAll') : t(`lang.${f}`)}
-                </button>
-              ))}
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="bg-muted inline-flex rounded-lg p-0.5">
+                {(['all', 'zh', 'en', 'ja'] as Filter[]).map((f) => (
+                  <button
+                    key={f}
+                    onClick={() => setFilter(f)}
+                    className={cn(
+                      'rounded-md px-3 py-1 text-xs font-medium transition-colors',
+                      filter === f ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    {f === 'all' ? t('models.filterAll') : t(`lang.${f}`)}
+                  </button>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <Button variant="outline" size="sm" className="h-7 gap-1.5 text-xs" onClick={() => setRemote('new')}>
+                  <Cloud className="size-3.5" />
+                  {t('remoteAsr.button')}
+                </Button>
+                <Button variant="outline" size="sm" className="h-7 gap-1.5 text-xs" onClick={() => setAdding(true)}>
+                  <Plus className="size-3.5" />
+                  {t('addModel.button')}
+                </Button>
+              </div>
             </div>
 
             <div className="mt-4 grid gap-3 md:grid-cols-2">
               {shown.map((m) => (
-                <ModelCard key={m.id} model={m} onManual={() => setManual(m)} />
+                <ModelCard key={m.id} model={m} onManual={() => setManual(m)} onEdit={() => setRemote(m)} />
               ))}
             </div>
           </>
@@ -109,6 +128,8 @@ export function ModelsView(): React.JSX.Element {
         )}
       </div>
       <ManualDownloadDialog model={manual} onClose={() => setManual(null)} />
+      <AddModelDialog open={adding} onClose={() => setAdding(false)} />
+      <RemoteServiceDialog open={remote !== null} editing={remote === 'new' ? null : remote} onClose={() => setRemote(null)} />
     </div>
   )
 }
@@ -117,8 +138,8 @@ export function ModelsView(): React.JSX.Element {
 function useDownloadSpeed(m: ModelInfo): number | null {
   const last = useRef<{ p: number; t: number } | null>(null)
   const [speed, setSpeed] = useState<number | null>(null)
-  // 安装运行组件阶段的进度按组件下载量估算，不显示速度；进入下载文件阶段后重新计算
-  const files = m.downloadPhase !== 'component'
+  // 安装运行组件阶段的进度按组件下载量估算、转换格式阶段没有进度，都不显示速度；进入下载文件阶段后重新计算
+  const files = m.downloadPhase !== 'component' && m.downloadPhase !== 'convert'
   useEffect(() => {
     if (m.status !== 'downloading' || m.downloadProgress === undefined || !files) {
       last.current = null
@@ -195,15 +216,31 @@ function TranslationModels(props: { models: ModelInfo[]; onManual: (m: ModelInfo
 function ModelCard({
   model: m,
   onManual,
+  onEdit,
   recommended = false
 }: {
   model: ModelInfo
   onManual: () => void
+  /** 外部服务：修改名称、API Key 等 */
+  onEdit?: () => void
   /** 翻译模型：按显存推荐 */
   recommended?: boolean
 }): React.JSX.Element {
   const { t } = useTranslation()
-  const percent = Math.round((m.downloadProgress ?? 0) * 100)
+  const converting = m.downloadPhase === 'convert'
+  const percent = converting ? 100 : Math.round((m.downloadProgress ?? 0) * 100)
+  // 自己添加的模型：引用本地文件的移除时不删除原文件；从仓库下载的删除已下载的文件
+  const removeLabel = m.imported ? 'models.remove' : 'models.delete'
+  const removeHint = m.remote
+    ? t('remoteAsr.removeHint')
+    : m.imported
+      ? t(m.filePath ? 'models.removeHint' : 'models.removeDownloadedHint')
+      : undefined
+  const remove = (): Promise<void> =>
+    run(async () => {
+      await api.deleteModel(m.id)
+      if (m.remote) await saveRemoteKey(m.id, null)
+    })
   const speed = useDownloadSpeed(m)
   // 依赖的运行组件未安装（可在应用内安装）：下载时先装组件；已下载的模型只需装组件
   const component = m.needsComponent
@@ -246,11 +283,15 @@ function ModelCard({
                 {t('models.profileBadge')}
               </Badge>
             )}
-            {m.imported && <Badge variant="outline" className="h-5 px-1.5 text-[11px]">{t('models.importedBadge')}</Badge>}
+            {m.imported && (
+              <Badge variant="outline" className="h-5 px-1.5 text-[11px]">
+                {t(m.remote ? 'remoteAsr.badge' : m.filePath ? 'models.importedBadge' : 'models.addedBadge')}
+              </Badge>
+            )}
           </div>
-          {/* 导入的模型显示文件路径，其余显示仓库 */}
-          <div className="text-muted-foreground mt-0.5 truncate font-mono text-[11px]" title={m.filePath ?? m.repo}>
-            {m.filePath ?? m.repo}
+          {/* 外部服务显示接口地址，导入的模型显示文件路径，其余显示仓库 */}
+          <div className="text-muted-foreground mt-0.5 truncate font-mono text-[11px]" title={m.remote?.baseUrl ?? m.filePath ?? m.repo}>
+            {m.remote?.baseUrl ?? m.filePath ?? m.repo}
           </div>
         </div>
         <div className="flex gap-1">
@@ -268,16 +309,27 @@ function ModelCard({
 
       <dl className="grid grid-cols-4 gap-2 text-xs">
         <Stat label={t('models.engine')} value={ENGINE_LABEL[m.engine]} />
-        <Stat label={t('models.size')} value={formatSize(m.sizeMB)} icon={<HardDrive className="size-3" />} />
-        <Stat label={t('models.vram')} value={`~${formatSize(m.vramMB)}`} icon={<MemoryStick className="size-3" />} />
-        <div className="grid gap-1">
-          <dt className="text-muted-foreground flex items-center justify-between">
-            {t('models.speed')} <Dots value={m.speed} />
-          </dt>
-          <dt className="text-muted-foreground flex items-center justify-between">
-            {t('models.accuracy')} <Dots value={m.accuracy} />
-          </dt>
-        </div>
+        {m.remote ? (
+          <div className="col-span-3 min-w-0">
+            <Stat label={t('remoteAsr.model')} value={m.remote.model} />
+          </div>
+        ) : (
+          <>
+            <Stat label={t('models.size')} value={formatSize(m.sizeMB)} icon={<HardDrive className="size-3" />} />
+            <Stat label={t('models.vram')} value={`~${formatSize(m.vramMB)}`} icon={<MemoryStick className="size-3" />} />
+          </>
+        )}
+        {/* 自己添加的模型没有评分 */}
+        {m.speed > 0 && (
+          <div className="grid gap-1">
+            <dt className="text-muted-foreground flex items-center justify-between">
+              {t('models.speed')} <Dots value={m.speed} />
+            </dt>
+            <dt className="text-muted-foreground flex items-center justify-between">
+              {t('models.accuracy')} <Dots value={m.accuracy} />
+            </dt>
+          </div>
+        )}
       </dl>
 
       <div className="mt-auto flex items-center gap-2 pt-1">
@@ -285,7 +337,7 @@ function ModelCard({
           <>
             <span className="text-success flex items-center gap-1 text-xs font-medium">
               <Check className="size-3.5" />
-              {t(isCurrent ? 'models.currentTranslation' : 'models.installed')}
+              {t(isCurrent ? 'models.currentTranslation' : m.remote ? 'remoteAsr.added' : 'models.installed')}
             </span>
             {component && (
               <Button
@@ -305,15 +357,21 @@ function ModelCard({
               </Button>
             )}
             <div className="flex-1" />
+            {m.remote && (
+              <Button variant="ghost" size="sm" className="text-muted-foreground h-7 gap-1 text-xs" onClick={onEdit}>
+                <Pencil className="size-3.5" />
+                {t('remoteAsr.edit')}
+              </Button>
+            )}
             <Button
               variant="ghost"
               size="sm"
               className="text-muted-foreground hover:text-destructive h-7 gap-1 text-xs"
-              title={m.imported ? t('models.removeHint') : undefined}
-              onClick={() => void run(() => api.deleteModel(m.id))}
+              title={removeHint}
+              onClick={() => void remove()}
             >
               <Trash2 className="size-3.5" />
-              {t(m.imported ? 'models.remove' : 'models.delete')}
+              {t(removeLabel)}
             </Button>
           </>
         )}
@@ -323,15 +381,17 @@ function ModelCard({
               <div className="text-muted-foreground mb-1 flex justify-between text-xs">
                 {/* 先安装运行组件；列文件、解析 CDN 地址期间还没有字节到达，显示“正在连接” */}
                 <span>
-                  {m.downloadPhase === 'component'
-                    ? t('models.installingComponent', { name: component?.name ?? '', percent })
-                    : (m.downloadProgress ?? 0) > 0
-                      ? t('models.downloading', { percent })
-                      : t('models.connecting')}
+                  {converting
+                    ? t('models.converting')
+                    : m.downloadPhase === 'component'
+                      ? t('models.installingComponent', { name: component?.name ?? '', percent })
+                      : (m.downloadProgress ?? 0) > 0
+                        ? t('models.downloading', { percent })
+                        : t('models.connecting')}
                 </span>
                 {speed !== null && speed > 0.05 && <span className="font-mono tabular-nums">{speed.toFixed(1)} MB/s</span>}
               </div>
-              <Progress value={percent} className="h-1.5" />
+              <Progress value={percent} className={cn('h-1.5', converting && 'animate-pulse')} />
             </div>
             <Button variant="ghost" size="sm" className="h-7 gap-1 text-xs" onClick={() => void run(() => api.cancelDownload(m.id))}>
               <X className="size-3.5" />
@@ -348,10 +408,22 @@ function ModelCard({
             onClick={() => void run(() => api.downloadModel(m.id))}
           >
             <Download className="size-3.5" />
-            {t('models.download')}
+            {t(m.needsConversion && m.filePath ? 'models.convert' : 'models.download')}
           </Button>
         )}
-        {m.status === 'available' && !m.unavailableReason && (
+        {m.status === 'available' && m.imported && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="text-muted-foreground hover:text-destructive ml-auto h-7 gap-1 text-xs"
+            title={removeHint}
+            onClick={() => void run(() => api.deleteModel(m.id))}
+          >
+            <Trash2 className="size-3.5" />
+            {t(removeLabel)}
+          </Button>
+        )}
+        {m.status === 'available' && !m.unavailableReason && !m.imported && (
           <Button variant="ghost" size="sm" className="text-muted-foreground h-7 gap-1.5 text-xs" onClick={onManual}>
             <FolderInput className="size-3.5" />
             {t('manual.button')}
@@ -363,7 +435,12 @@ function ModelCard({
       {component && componentArgs && m.status !== 'downloading' && !m.unavailableReason && (
         <p className="text-muted-foreground flex items-start gap-1.5 text-xs" data-testid="component-hint">
           <Info className="mt-px size-3.5 shrink-0" />
-          <span>{t(m.status === 'installed' ? 'models.componentMissing' : 'models.componentHint', componentArgs)}</span>
+          <span>
+            {t(
+              m.needsConversion ? 'models.componentConvert' : m.status === 'installed' ? 'models.componentMissing' : 'models.componentHint',
+              componentArgs
+            )}
+          </span>
         </p>
       )}
 

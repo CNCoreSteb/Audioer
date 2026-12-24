@@ -48,15 +48,20 @@ function setImpl(next: AudioerApi): void {
   for (const cb of listeners) cb()
 }
 
-/** 连接到指定地址的后端；同一地址已连接时只刷新健康信息。 */
-export async function connectBackend(baseUrl: string): Promise<boolean> {
-  const health = await probeBackend(baseUrl, 3000)
+/** 连接到指定地址的后端（token 为主进程给出的访问令牌）；同一地址已连接时只刷新健康信息与令牌。 */
+export async function connectBackend(baseUrl: string, token?: string): Promise<boolean> {
+  const health = await probeBackend(baseUrl, 3000, token)
   if (!health) return false
   if (impl instanceof HttpApi && impl.baseUrl === baseUrl) {
     impl.health = health
+    if (impl.token !== token) {
+      // 令牌每次启动后端时更换：后端刚重启过，内存中的 API Key 要重新下发
+      impl.token = token
+      void impl.syncSecrets().catch(() => {})
+    }
     return true
   }
-  const next = new HttpApi(baseUrl, health)
+  const next = new HttpApi(baseUrl, health, token)
   setImpl(next)
   void next.syncSecrets().catch(() => {})
   return true

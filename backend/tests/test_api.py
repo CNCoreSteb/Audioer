@@ -255,7 +255,7 @@ def test_rejects_non_local_clients(env):
         with pytest.raises(WebSocketDisconnect):
             with remote.websocket_connect("/v1/realtime"):
                 pass
-    with TestClient(app, client=("127.0.0.1", 50000)) as local:
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50000)) as local:
         assert local.get("/v1/health").status_code == 200
 
 
@@ -274,3 +274,121 @@ def test_media_formats_endpoint(env):
     formats = {f["ext"]: f for f in client.get("/v1/media/formats").json()["formats"]}
     assert formats["mp3"] == {"ext": "mp3", "kind": "audio", "handler": "pyav"}
     assert formats["mkv"]["kind"] == "video"
+
+
+def test_web_pages_need_token(env):
+    """用户浏览器里打开的网页也能访问 127.0.0.1：带 Origin 的请求必须携带令牌，Host 必须是本机地址。"""
+    from dataclasses import replace
+
+    from starlette.websockets import WebSocketDisconnect
+
+    from audioer_backend.net import DEV_ORIGINS
+
+    _client, state, *_ = env
+    evil = {"Origin": "https://evil.example"}
+    token = {"X-Audioer-Token": "secret"}
+    state.settings = replace(state.settings, token="secret")
+    with TestClient(create_app(state), base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50000)) as c:
+        assert c.get("/v1/tasks").status_code == 200  # 本机程序（没有 Origin）
+        # 沙箱 iframe 的 Origin 也是 null，与打包后的界面（file://）无法区分，同样要令牌
+        for origin in (evil, {"Origin": "null"}):
+            assert c.get("/v1/tasks", headers=origin).status_code == 403
+            assert c.get("/v1/tasks", headers={**origin, "X-Audioer-Token": "wrong"}).status_code == 403
+            r = c.get("/v1/tasks", headers={**origin, **token})
+            assert r.status_code == 200 and r.headers["access-control-allow-origin"] == "*"
+        # 预检不带令牌：正常应答，否则界面自己的请求也发不出去
+        preflight = {**evil, "Access-Control-Request-Method": "PUT", "Access-Control-Request-Headers": "x-audioer-token"}
+        assert c.options("/v1/secrets", headers=preflight).status_code == 200
+        assert c.put("/v1/secrets", headers=evil, json={"secrets": {}}).status_code == 403
+        # DNS 重绑定：恶意域名解析到 127.0.0.1，此时与后端同源（没有 Origin），靠 Host 识别
+        assert c.get("/v1/tasks", headers={"Host": "evil.example:8765"}).status_code == 403
+        assert c.get("/v1/tasks", headers={"Host": "[::1]:8765"}).status_code == 200
+        assert c.get("/v1/tasks", headers={"Host": "localhost"}).status_code == 200
+        for path in ("ws://127.0.0.1:8765/v1/events", "ws://127.0.0.1:8765/v1/realtime"):
+            for protocols in (None, ["audioer"], ["audioer", "wrong"]):
+                with pytest.raises(WebSocketDisconnect):
+                    with c.websocket_connect(path, headers=dict(evil), subprotocols=protocols):
+                        pass
+            with c.websocket_connect(path, headers=dict(evil), subprotocols=["audioer", "secret"]) as ws:
+                assert ws.accepted_subprotocol == "audioer"  # 不回传令牌
+        dev = {"Origin": "http://localhost:5199"}
+        assert c.get("/v1/tasks", headers=dev).status_code == 403
+    # 手动启动时放行浏览器调试界面
+    state.settings = replace(state.settings, allowed_origins=DEV_ORIGINS)
+    with TestClient(create_app(state), base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50000)) as c:
+        assert c.get("/v1/tasks", headers=dev).status_code == 200
+        assert c.get("/v1/tasks", headers=evil).status_code == 403
+
+
+def test_empty_token_rejects_web_pages(env):
+    _client, state, *_ = env  # 设置中没有令牌
+    with TestClient(create_app(state), base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50000)) as c:
+        assert c.get("/v1/tasks", headers={"Origin": "null", "X-Audioer-Token": ""}).status_code == 403
+
+
+def test_prepare_token(tmp_path):
+    from audioer_backend.net import TOKEN_FILE, prepare_token
+
+    generated = prepare_token(tmp_path, "")
+    assert len(generated) == 48 and (tmp_path / TOKEN_FILE).read_text() == generated
+    assert prepare_token(tmp_path, "") != generated  # 每次启动都不同
+    assert prepare_token(tmp_path, "given") == "given"
+    assert not (tmp_path / TOKEN_FILE).exists()
+
+
+@pytest.mark.parametrize(
+    ("translator", "secret", "reason"),
+    [
+        ({"engine": "local", "provider": "openai-compatible", "baseUrl": "http://127.0.0.1:abc/v1", "model": "m"}, "", "地址无效"),
+        ({"engine": "cloud", "provider": "openai-compatible", "baseUrl": "https://x.example/v1", "model": "m"}, "ｓｋ－１", "无效字符"),
+    ],
+)
+def test_bad_translator_settings_do_not_stop_queue(env, translator, secret, reason):
+    """翻译地址写错 / Key 含全角字符：只记为翻译失败，队列继续处理后面的任务。"""
+    client, state, _engine, media = env
+    client.put("/v1/secrets", json={"secrets": {"translation.openai-compatible.apiKey": secret}})
+    body = {
+        "inputs": [{"filePath": str(media), "fileName": media.name, "kind": "audio"}] * 2,
+        "options": {"modelId": "auto", "language": "zh", "task": "transcribe", "wordTimestamps": True, "vad": True, "prompt": "", "translateTo": "en"},
+        "translator": translator,
+    }
+    ids = [t["id"] for t in client.post("/v1/tasks", json=body).json()]
+    for task_id in ids:
+        wait_for(client, task_id, "done")
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        tasks = {t["id"]: t for t in client.get("/v1/tasks").json()}
+        if all((tasks[i].get("translation") or {}).get("status") == "failed" for i in ids):
+            break
+        time.sleep(0.05)
+    for i in ids:
+        assert tasks[i]["translation"]["status"] == "failed" and reason in tasks[i]["translation"]["error"]
+
+
+def test_custom_model_from_folder(env, tmp_path):
+    """用户自己的模型：识别 → 添加 → 指定它转写 → 移除，界面只依赖这些接口。"""
+    from .test_custom_models import ct2_folder
+
+    client, state, engine, media = env
+    folder = ct2_folder(tmp_path / "my-model", encoder_layers=2, decoder_layers=2)
+    seen = client.post("/v1/models/custom/inspect", json={"path": str(folder)}).json()
+    assert (seen["format"], seen["name"], seen["canTranslate"]) == ("ct2", "my-model", True) and "sizeMB" in seen
+    assert client.post("/v1/models/custom", json={"path": str(folder), "languages": []}).status_code == 422
+    bad = client.post("/v1/models/custom/inspect", json={"path": str(tmp_path)})
+    assert bad.status_code == 400 and "config.json" in bad.json()["detail"]
+
+    added = client.post(
+        "/v1/models/custom", json={"path": str(folder), "name": "会议", "languages": ["zh"], "canTranslate": True}
+    ).json()
+    assert (added["status"], added["imported"], added["filePath"]) == ("installed", True, str(folder))
+    assert added["id"] in [m["id"] for m in client.get("/v1/models").json()]
+    options = {"modelId": added["id"], "language": "zh", "task": "translate", "wordTimestamps": True, "vad": True, "prompt": ""}
+    body = {"inputs": [{"filePath": str(media), "fileName": media.name, "kind": "audio"}], "options": options}
+    task = wait_for(client, client.post("/v1/tasks", json=body).json()[0]["id"], "done")
+    assert task["resolvedModelId"] == added["id"]
+
+    assert client.delete(f"/v1/models/{added['id']}").status_code == 204
+    assert client.delete(f"/v1/models/{added['id']}").status_code == 404
+    assert (folder / "model.bin").is_file()
+    failed = wait_for(client, client.post("/v1/tasks", json=body).json()[0]["id"], "failed")
+    assert "所选的模型已不存在" in failed["error"]

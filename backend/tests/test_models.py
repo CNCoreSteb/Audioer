@@ -277,3 +277,134 @@ def test_validate_sharded_safetensors(tmp_path):
 def test_marker_name_is_stable():
     # 已有安装依赖这个文件名，修改会导致已下载模型被识别为未安装
     assert COMPLETE_MARKER == ".audioer-complete"
+
+
+def test_download_gives_up_when_source_keeps_refusing(tmp_path, monkeypatch):
+    """一直返回 403（限流、被拦截）不是签名过期：重试有限次后报错，不能无限请求。"""
+    from audioer_backend.models import downloader
+
+    monkeypatch.setattr(downloader.time, "sleep", lambda s: None)
+    count = [0]
+
+    def handler(request):
+        if request.headers.get("Range") == "bytes=0-0":
+            return httpx.Response(206, headers={"Content-Range": f"bytes 0-0/{len(BIG)}"}, content=b"x")
+        count[0] += 1
+        return httpx.Response(403)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as c:
+        with pytest.raises(IOError, match="拒绝"):
+            download_file(c, "http://cdn/model.bin", tmp_path / "model.bin", len(BIG), threads=2)
+    assert count[0] <= 2 * downloader.MAX_RETRIES
+
+
+@pytest.mark.parametrize("name", ["../evil.py", "a/../../evil.py", "/etc/passwd", "C:/evil", "C:evil", "..\\evil", "\\\\host\\x", "a.txt:stream", ""])
+async def test_unsafe_file_names_from_source_are_rejected(store, monkeypatch, name):
+    s, _ = store
+    monkeypatch.setitem(FILES, name, b"x")
+    await s.download("whisper-large-v3-turbo", source="test", threads=2)
+    await asyncio.wait_for(s._downloads["whisper-large-v3-turbo"].task, 30)
+    info = s.info("whisper-large-v3-turbo")
+    assert info.status != "installed" and "不安全" in info.download_error
+
+
+async def test_shared_aligner_is_downloaded_once(store, monkeypatch):
+    """两个 Qwen3-ASR 模型共用对齐器：同时下载时只由一个写入，另一个等它完成后跳过。"""
+    s, _ = store
+    active: dict[str, int] = {}
+    order: list[str] = []
+
+    async def fake(dl, entry, *_a):
+        active[entry.id] = active.get(entry.id, 0) + 1
+        assert active[entry.id] == 1
+        await asyncio.sleep(0.1)
+        d = s.home_for(entry.id)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / COMPLETE_MARKER).write_text("ok")
+        order.append(entry.id)
+        active[entry.id] -= 1
+
+    monkeypatch.setattr(s, "_download_entry", fake)
+    models = ["qwen3-asr-1.7b", "qwen3-asr-0.6b"]
+    for m in models:
+        await s.download(m, source="test", threads=2)
+    # 下载 1.7B 期间删除操作也不能动对齐器（0.6B 正在下载）
+    await asyncio.gather(*(d.task for d in list(s._downloads.values())))
+    assert sorted(order) == sorted(["qwen3-forced-aligner-0.6b", *models])
+    assert all(s._entry_installed(m) for m in models)
+
+
+async def test_waiting_for_shared_aligner_can_be_cancelled(store, monkeypatch):
+    s, _ = store
+    release = asyncio.Event()
+
+    async def fake(dl, entry, *_a):
+        await release.wait()
+
+    monkeypatch.setattr(s, "_download_entry", fake)
+    await s.download("qwen3-asr-1.7b", source="test", threads=2)
+    await asyncio.sleep(0.2)
+    await s.download("qwen3-asr-0.6b", source="test", threads=2)
+    await asyncio.sleep(0.2)
+    await asyncio.wait_for(s.cancel("qwen3-asr-0.6b"), 3)
+    assert "qwen3-asr-0.6b" not in s._downloads
+    release.set()
+    await asyncio.gather(*(d.task for d in list(s._downloads.values())))
+
+
+async def test_deleting_model_keeps_aligner_used_by_running_download(store, monkeypatch):
+    s, _ = store
+    for m in ("qwen3-asr-1.7b", "qwen3-forced-aligner-0.6b"):
+        d = s.home_for(m)
+        d.mkdir(parents=True)
+        (d / COMPLETE_MARKER).write_text("ok")
+    release = asyncio.Event()
+
+    async def fake(dl, entry, *_a):
+        await release.wait()
+
+    monkeypatch.setattr(s, "_download_entry", fake)
+    await s.download("qwen3-asr-0.6b", source="test", threads=2)
+    s.delete("qwen3-asr-1.7b")
+    assert s._entry_installed("qwen3-forced-aligner-0.6b")
+    release.set()
+    await asyncio.gather(*(d.task for d in list(s._downloads.values())))
+
+
+def test_download_process_exits_with_backend(tmp_path):
+    """后端崩溃（不经过正常退出）时下载子进程随之结束，不会残留并继续写文件。"""
+    import subprocess
+    import sys
+    import time
+
+    code = (
+        "import multiprocessing as mp, os, sys, time\n"
+        "from tests.test_models import _child\n"
+        "if __name__ == '__main__':\n"
+        "    p = mp.get_context('spawn').Process(target=_child, args=(sys.argv[1],), daemon=True)\n"
+        "    p.start()\n"
+        "    while not os.path.exists(sys.argv[1]): time.sleep(0.05)\n"
+        "    os._exit(3)\n"
+    )
+    script = tmp_path / "parent.py"
+    script.write_text(code, encoding="utf-8")
+    beat = tmp_path / "beat"
+    root = Path(__file__).resolve().parent.parent
+    r = subprocess.run([sys.executable, str(script), str(beat)], cwd=root, env={**os.environ, "PYTHONPATH": str(root)}, timeout=60)
+    assert r.returncode == 3
+    time.sleep(1)
+    size = beat.stat().st_size
+    time.sleep(0.5)
+    assert beat.stat().st_size == size  # 子进程已不再写入
+
+
+def _child(path: str) -> None:
+    import time
+
+    from audioer_backend.models.store import _exit_with_parent
+
+    threading.Thread(target=_exit_with_parent, daemon=True).start()
+    while True:
+        with open(path, "a") as f:
+            f.write("x")
+        time.sleep(0.05)

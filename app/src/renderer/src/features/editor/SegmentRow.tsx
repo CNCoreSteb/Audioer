@@ -268,7 +268,8 @@ function SegmentEditor(props: { segment: Segment; actions: RowActions; field: Ed
   }
 
   return (
-    <div>
+    // data-segment-editor：换掉任务列表前据此提交正在输入的内容（lib/leave.ts 的 commitActiveEdit）
+    <div data-segment-editor>
       <textarea
         ref={ref}
         value={text}

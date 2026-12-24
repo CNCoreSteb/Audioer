@@ -59,7 +59,8 @@ class QwenAsrEngine(AsrEngine):
     ) -> EngineResult:
         # Qwen3-ASR 不支持 translate 任务，调用方应已拦截；这里按转写处理
         want_ts = word_timestamps and self.has_aligner and not fast
-        result = self._model.transcribe(
+        model = self._model  # 识别中途用户删除该模型时 unload 只解除引用，这一次照常完成
+        result = model.transcribe(
             audio=(audio, SAMPLE_RATE),
             context=prompt or "",
             language=QWEN_LANG_NAMES.get(language) if language else None,

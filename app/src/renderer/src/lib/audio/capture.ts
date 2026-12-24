@@ -79,7 +79,19 @@ export class AudioCapture {
       throw toCaptureError(err)
     }
 
-    const ctx = new AudioContext({ sampleRate: LIVE_SAMPLE_RATE, latencyHint: 'interactive' })
+    let ctx: AudioContext | null = null
+    try {
+      ctx = new AudioContext({ sampleRate: LIVE_SAMPLE_RATE, latencyHint: 'interactive' })
+      return await AudioCapture.build(ctx, streams, opts)
+    } catch (err) {
+      // 音源已经打开：初始化失败时必须释放，否则麦克风一直被占用（系统显示正在使用）
+      streams.forEach((s) => s.getTracks().forEach((t) => t.stop()))
+      await ctx?.close().catch(() => {})
+      throw toCaptureError(err)
+    }
+  }
+
+  private static async build(ctx: AudioContext, streams: MediaStream[], opts: CaptureOptions): Promise<AudioCapture> {
     await ctx.audioWorklet.addModule(workletUrl)
     const node = new AudioWorkletNode(ctx, 'pcm-capture', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1 })
     node.port.onmessage = (e: MessageEvent<Int16Array>) => opts.onChunk(e.data, rmsInt16(e.data))

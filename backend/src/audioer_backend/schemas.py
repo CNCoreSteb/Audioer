@@ -12,9 +12,12 @@ from typing import Annotated, Literal, Union
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
+# 用户自己添加的模型 / 外部服务的名称长度上限
+MODEL_NAME_MAX = 100
+
 LanguageCode = Literal["auto", "zh", "en", "ja"]
 TargetLanguage = Literal["zh", "en", "ja"]
-EngineId = Literal["faster-whisper", "qwen3-asr", "hf-transformers", "llama.cpp"]
+EngineId = Literal["faster-whisper", "qwen3-asr", "hf-transformers", "llama.cpp", "openai-api"]
 ModelStatus = Literal["available", "downloading", "installed"]
 ModelKind = Literal["asr", "llm"]
 ProfileId = Literal["generic", "index-translate"]
@@ -42,6 +45,15 @@ class ComponentRef(CamelModel):
     size_mb: float = Field(alias="sizeMB")  # 下载量（约）
 
 
+class RemoteServiceRef(CamelModel):
+    """外部语音识别服务（OpenAI 兼容接口）。API Key 不在其中，由主进程经 /v1/secrets 单独下发。"""
+
+    base_url: str
+    model: str
+    # 实时转写时边说边出中间结果：每说半秒左右发送一次请求，按请求计费的服务建议关闭
+    live_partials: bool = True
+
+
 class ModelInfo(CamelModel):
     id: str
     name: str
@@ -55,8 +67,9 @@ class ModelInfo(CamelModel):
     accuracy: int
     status: ModelStatus
     download_progress: float | None = None
-    # 下载中的阶段：component = 正在安装运行组件（download_progress 为组件进度），files = 正在下载模型文件
-    download_phase: Literal["component", "files"] | None = None
+    # 下载中的阶段：component = 正在安装运行组件（download_progress 为组件进度），files = 正在下载模型文件，
+    # convert = 正在转换格式（没有进度）
+    download_phase: Literal["component", "files", "convert"] | None = None
     # 上一次下载失败的原因（重新下载时清除）
     download_error: str | None = None
     # 引擎依赖缺失等原因导致不可用时的说明（前端可显示）
@@ -69,9 +82,15 @@ class ModelInfo(CamelModel):
     profile: ProfileId | None = None
     # 量化方式（GGUF），如 Q4_K_M
     quant: str | None = None
-    # 用户导入的本地 GGUF（不在精选目录中）；file_path 为其文件路径
+    # 能否直接把语音译为英文（Whisper 的 translate 任务）
+    can_translate: bool = False
+    # 用户自己添加的模型（不在精选目录中）；file_path 为本地 GGUF 文件或模型文件夹，从仓库下载的没有
     imported: bool | None = None
     file_path: str | None = None
+    # 原版 Whisper 尚未转换为 faster-whisper 格式（“下载”时自动转换）
+    needs_conversion: bool | None = None
+    # 外部语音识别服务（engine="openai-api"）：没有本地文件，大小与显存为 0
+    remote: RemoteServiceRef | None = None
 
 
 class ImportModelRequest(CamelModel):
@@ -79,6 +98,55 @@ class ImportModelRequest(CamelModel):
 
     entry_id: str
     path: str
+
+
+class CustomModelSource(CamelModel):
+    """用户自己的语音识别模型的来源：本地文件夹或仓库（“作者/名称”或模型页面网址），二选一。"""
+
+    path: str | None = None
+    repo: str | None = None
+
+
+class AddCustomModelRequest(CustomModelSource):
+    name: str = Field(default="", max_length=MODEL_NAME_MAX)
+    languages: list[TargetLanguage] = Field(min_length=1)
+    can_translate: bool = False
+
+
+class CustomModelInfo(CamelModel):
+    """识别结果：供用户确认；名称、语言、能否译为英文是建议值，可修改。"""
+
+    format: Literal["ct2", "whisper", "qwen3-asr"]
+    engine: EngineId
+    name: str
+    languages: list[TargetLanguage]
+    can_translate: bool
+    size_mb: float = Field(alias="sizeMB")
+    # 还需要下载的对齐器大小（Qwen3-ASR，已安装时为空）
+    aligner_mb: float | None = Field(default=None, alias="alignerMB")
+    # 需要先安装的运行组件
+    needs_component: ComponentRef | None = None
+
+
+class TestRemoteServiceRequest(CamelModel):
+    """测试外部语音识别服务。api_key 为刚填写、尚未保存的 Key；不传时使用该服务已保存的 Key。"""
+
+    base_url: str
+    model: str
+    api_key: str | None = None
+
+
+class RemoteServiceStatus(CamelModel):
+    # 服务是否返回时间戳；没有时字幕时间按字数估算
+    timestamps: bool
+
+
+class AddRemoteServiceRequest(CamelModel):
+    base_url: str = Field(max_length=500)
+    model: str = Field(max_length=200)
+    name: str = Field(default="", max_length=MODEL_NAME_MAX)
+    languages: list[TargetLanguage] = Field(min_length=1)
+    live_partials: bool = True
 
 
 class ImportGgufRequest(CamelModel):

@@ -115,7 +115,17 @@ function LiveToolbar(): React.JSX.Element {
 
         <div className="bg-border mx-1 h-5 w-px" />
 
-        <Select value={live.language} onValueChange={(v) => setLive({ language: v as LanguageCode })} disabled={busy}>
+        <Select
+          value={live.language}
+          onValueChange={(v) => {
+            const language = v as LanguageCode
+            // 所选模型不支持新语言时改回自动选择（与文件转写的选项一致），否则模型框是空白的，开始后才报错
+            const keepModel =
+              live.modelId === 'auto' || language === 'auto' || models.find((m) => m.id === live.modelId)?.languages.includes(language)
+            setLive({ language, ...(keepModel ? {} : { modelId: 'auto' }) })
+          }}
+          disabled={busy}
+        >
           <SelectTrigger size="sm" className="h-8 w-32 text-xs">
             <SelectValue />
           </SelectTrigger>
@@ -309,6 +319,7 @@ function LiveFooter(): React.JSX.Element {
   const latency = useLive((s) => s.latencyMs)
   const finished = useLive((s) => s.finished)
   const { start, stop, clear, saveAsTask } = useLive.getState()
+  const [saving, setSaving] = useState(false)
   const running = status === 'running'
   const busy = status === 'starting' || status === 'stopping'
 
@@ -352,18 +363,24 @@ function LiveFooter(): React.JSX.Element {
         )}
         {!running && finished && (
           <>
-            <Button variant="ghost" size="sm" className="h-8 gap-1.5 text-xs" onClick={clear}>
+            <Button variant="ghost" size="sm" className="h-8 gap-1.5 text-xs" onClick={clear} disabled={saving}>
               <Trash2 className="size-3.5" />
               {t('live.discard')}
             </Button>
             <Button
               size="sm"
               className="h-8 gap-1.5 text-xs"
+              disabled={saving}
               onClick={async () => {
-                const id = await saveAsTask()
-                if (id) {
-                  toast.success(t('live.saved'))
-                  useUi.getState().setView('transcribe')
+                setSaving(true)
+                try {
+                  const id = await saveAsTask()
+                  if (id) {
+                    toast.success(t('live.saved'))
+                    useUi.getState().setView('transcribe')
+                  }
+                } finally {
+                  setSaving(false)
                 }
               }}
             >

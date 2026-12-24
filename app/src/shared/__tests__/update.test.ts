@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { compareVersions, installerAssetName, parseChecksums, parseRelease, viaProxy } from '../update'
+import { compareVersions, installerAssetName, isInstallable, parseChecksums, parseRelease, viaProxy } from '../update'
 
 describe('compareVersions', () => {
   it('orders by major, minor and patch', () => {
@@ -86,5 +86,20 @@ describe('viaProxy', () => {
   it('only proxies github.com urls', () => {
     expect(viaProxy('http://127.0.0.1:9/a', 'https://gh-proxy.com/')).toBe('http://127.0.0.1:9/a')
     expect(viaProxy('https://example.com/a', 'https://gh-proxy.com/')).toBe('https://example.com/a')
+  })
+})
+
+describe('isInstallable', () => {
+  it('needs an installer and a way to verify it', () => {
+    const installer = { name: installerAssetName('1.0.2'), size: 1, browser_download_url: 'https://github.com/x' }
+    const sums = { name: 'SHA256SUMS.txt', size: 1, browser_download_url: 'https://github.com/y' }
+    const parse = (assets: unknown[]): ReturnType<typeof parseRelease> => parseRelease({ tag_name: 'v1.0.2', assets })
+    const digest = `sha256:${'AB'.repeat(32)}`
+    expect(parse([{ ...installer, digest }]).installer?.sha256).toBe('ab'.repeat(32))
+    expect(isInstallable(parse([{ ...installer, digest }]))).toBe(true)
+    expect(isInstallable(parse([installer, sums]))).toBe(true)
+    expect(isInstallable(parse([installer]))).toBe(false)
+    expect(isInstallable(parse([{ ...installer, digest: 'md5:abc' }]))).toBe(false)
+    expect(isInstallable(parse([sums]))).toBe(false)
   })
 })

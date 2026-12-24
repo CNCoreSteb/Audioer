@@ -18,7 +18,7 @@ from pathlib import Path
 class CatalogEntry:
     id: str
     name: str
-    engine: str  # faster-whisper / qwen3-asr / hf-transformers / llama.cpp
+    engine: str  # faster-whisper / qwen3-asr / hf-transformers / llama.cpp / openai-api（外部服务）
     repo: str
     languages: tuple[str, ...]
     recommended_for: tuple[str, ...]

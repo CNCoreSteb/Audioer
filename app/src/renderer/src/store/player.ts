@@ -42,8 +42,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     el.playbackRate = get().rate
 
     let raf = 0
-    // rAF while playing gives smooth word highlighting (timeupdate only fires ~4×/s)
-    const tick = (): void => {
+    const sync = (): void => {
       const t = el.currentTime
       const { stopAt } = get()
       if (stopAt !== null && t >= stopAt) {
@@ -51,6 +50,10 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
         set({ stopAt: null })
       }
       set({ currentTime: t })
+    }
+    // rAF while playing gives smooth word highlighting (timeupdate only fires ~4×/s)
+    const tick = (): void => {
+      sync()
       if (!el.paused) raf = requestAnimationFrame(tick)
     }
     const readDuration = (): void => set({ duration: Number.isFinite(el.duration) ? el.duration : fallbackDuration })
@@ -70,6 +73,8 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
           set({ playing: false, currentTime: el.currentTime })
         }
       ],
+      // 窗口最小化或被盖住时没有动画帧，靠它更新位置，并让“播放这一句”在句尾停下
+      ['timeupdate', sync],
       ['error', () => set({ error: true })],
       ['seeked', () => set({ currentTime: el.currentTime })],
       ['loadedmetadata', readDuration],

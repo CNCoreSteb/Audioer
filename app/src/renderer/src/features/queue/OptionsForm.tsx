@@ -104,7 +104,7 @@ export function OptionsForm({ value, onChange, advancedOpen = false }: Props): R
                 <span
                   className={cn('ml-auto text-xs', m.status === 'installed' ? 'text-success' : 'text-muted-foreground')}
                 >
-                  {m.status === 'installed' ? t('newTask.installed') : t('newTask.needsDownload', { size: formatSize(m.sizeMB) })}
+                  {m.remote ? t('remoteAsr.badge') : m.status === 'installed' ? t('newTask.installed') : t('newTask.needsDownload', { size: formatSize(m.sizeMB) })}
                 </span>
               </SelectItem>
             ))}

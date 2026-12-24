@@ -1,4 +1,6 @@
 import asyncio
+import threading
+import time
 
 import numpy as np
 import pytest
@@ -143,6 +145,58 @@ async def test_long_speech_is_force_split():
     finals = [e for e in events if e["type"] == "final"]
     assert len(finals) == 3  # 12 s + 12 s + 2 s
     assert all(c["seconds"] <= 12.5 for c in engine.calls if not c["fast"])
+
+
+class SlowService(FakeEngine):
+    """外部服务：每句要 0.6 秒，先发出的反而后返回；记录同时进行的请求数。"""
+
+    remote = True
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.lock, self.now, self.peak, self.count = threading.Lock(), 0, 0, 0
+
+    def transcribe(self, audio, *, fast=False, **kw):
+        with self.lock:
+            self.count += not fast
+            n, self.now = self.count, self.now + 1
+            self.peak = max(self.peak, self.now)
+        time.sleep(0.6 - 0.1 * (n % 3))
+        with self.lock:
+            self.now -= 1
+        if n == 2:
+            raise RuntimeError("服务出错")
+        result = super().transcribe(audio, fast=fast, **kw)
+        for s in result.sentences:
+            s.text = f"第{n}句。"
+        return result
+
+
+async def test_slow_service_recognizes_several_sentences_at_once_in_order():
+    engine = SlowService()
+    engine.live_partials = False
+    started = time.perf_counter()
+    events, _ = await run_session([silence(0.3), *[x for _ in range(6) for x in (tone(0.6), silence(0.8))]], engine=engine, translate=False)
+    assert engine.peak == 3 and time.perf_counter() - started < 2.5  # 逐句等待至少要 3 秒
+    assert [e["segment"]["text"] for e in events if e["type"] == "final"] == ["第1句。", "第3句。", "第4句。", "第5句。", "第6句。"]
+    assert [e["message"] for e in events if e["type"] == "error"] == ["识别失败：服务出错"]
+    assert types(events)[-1] == "ended"
+
+
+async def test_stop_does_not_wait_for_a_partial_result():
+    release = threading.Event()
+
+    class Engine(FakeEngine):
+        def transcribe(self, audio, *, fast=False, **kw):
+            if fast:
+                release.wait(5)
+            return super().transcribe(audio, fast=fast, **kw)
+
+    started = time.perf_counter()
+    events, _ = await run_session([silence(0.3), tone(1.5)], engine=Engine(), translate=False)
+    took = time.perf_counter() - started
+    release.set()
+    assert took < 2 and types(events).count("final") == 1 and types(events)[-1] == "ended"
 
 
 async def test_start_reports_missing_model():

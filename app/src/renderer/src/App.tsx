@@ -4,6 +4,7 @@ import { ErrorDetailsDialog } from '@/components/ErrorDetailsDialog'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { Toaster } from '@/components/ui/sonner'
 import { api } from '@/lib/api'
+import { commitActiveEdit, prepareToLeave } from '@/lib/leave'
 import { registerMediaFormats } from '@shared/media'
 import { useApplyTheme } from '@/hooks/use-theme'
 import { useAddFiles } from '@/hooks/use-add-files'
@@ -11,12 +12,13 @@ import { useOverlaySync } from '@/hooks/use-overlay-sync'
 import { initBackend, useBackend } from '@/store/backend'
 import { useLive } from '@/store/live'
 import { useLlm } from '@/store/llm'
-import { useModels } from '@/store/models'
-import { useTasks } from '@/store/tasks'
+import { forgetMissingModels, forgetModel, useModels } from '@/store/models'
+import { flushPendingSaves, useTasks } from '@/store/tasks'
 import { useUi } from '@/store/ui'
 import { useUpdate } from '@/store/update'
 import { TitleBar } from '@/features/layout/TitleBar'
 import { DropOverlay } from '@/features/layout/DropOverlay'
+import { UnsavedDialog } from '@/features/layout/UnsavedDialog'
 import { TaskSidebar } from '@/features/queue/TaskSidebar'
 import { NewTaskDialog } from '@/features/queue/NewTaskDialog'
 import { TaskDialogs } from '@/features/queue/TaskDialogs'
@@ -34,21 +36,30 @@ function useBackendSync(): void {
   const apiVersion = useBackend((s) => s.apiVersion)
   useEffect(() => initBackend(), [])
   useEffect(() => {
+    commitActiveEdit('[data-segment-editor]') // 后端中断时可能正在编辑字幕：先提交，重新连接后补存
     useTasks.getState().reset()
     const unsubscribe = api.subscribe((e) => {
       if (e.type === 'task') useTasks.getState().upsert(e.task)
       else if (e.type === 'task-removed') useTasks.getState().remove(e.id)
       else if (e.type === 'model') useModels.getState().upsert(e.model)
-      else if (e.type === 'model-removed') useModels.getState().remove(e.id)
+      else if (e.type === 'model-removed') forgetModel(e.id)
       else if (e.type === 'llm') useLlm.getState().set(e.state)
     })
-    void api.listModels().then((m) => useModels.getState().setAll(m))
+    // 只有真实后端的列表是完整的：离线与演示时没有用户自己添加的模型，不能据此重置设置
+    const complete = api.mode === 'http'
+    void api.listModels().then((m) => {
+      useModels.getState().setAll(m)
+      if (complete) forgetMissingModels()
+    })
     // 内置推理服务状态；未连接后端时为 null（界面显示为不可用）
     api.getLlmState().then(
       (s) => useLlm.getState().set(s),
       () => useLlm.getState().set(null)
     )
-    void api.listTasks().then((tasks) => tasks.forEach((t) => useTasks.getState().upsert(t)))
+    // 后端中断期间没能保存的字幕修改先补上，再读取任务，否则界面会显示修改前的内容
+    void flushPendingSaves()
+      .then(() => api.listTasks())
+      .then((tasks) => useTasks.getState().load(tasks))
     // 后端挂载的格式处理器可能声明了额外的格式：合并后文件选择与拖放随之放行（旧版后端没有该接口时忽略）
     api.listMediaFormats().then(registerMediaFormats, () => {})
     return unsubscribe
@@ -87,6 +98,7 @@ function MainApp(): React.JSX.Element {
   // 应用更新：同步主进程的检查 / 下载状态，提示上次自动更新的结果（启动页期间也提示）
   useEffect(() => useUpdate.getState().init(), [])
   useUpdateNotices()
+  useEffect(() => window.audioer?.onBeforeClose(() => prepareToLeave('close')), [])
   const view = useUi((s) => s.view)
   // 打包版首次运行（或运行环境需要重装）时显示安装向导，代替其它页面
   const backendState = useBackend((s) => s.state)
@@ -100,6 +112,7 @@ function MainApp(): React.JSX.Element {
     return (
       <TooltipProvider delayDuration={400}>
         <LaunchScreen state={backendState} />
+        <UnsavedDialog />
         <ErrorDetailsDialog />
         <Toaster position="bottom-right" />
       </TooltipProvider>
@@ -131,6 +144,7 @@ function MainApp(): React.JSX.Element {
       <TaskDialogs />
       {/* 检查到新版本时弹出（启动页期间不弹出，进入主界面后再提示） */}
       <UpdateDialog />
+      <UnsavedDialog />
       <ErrorDetailsDialog />
       {/* 转写页底部是播放控制栏：提示框上移到它上方，不遮住右下角的缩放与跟随按钮 */}
       <Toaster position="bottom-right" offset={view === 'transcribe' && !needsSetup ? { bottom: 64 } : undefined} />

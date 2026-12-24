@@ -19,6 +19,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { api } from '@/lib/api'
 import { autoTranslator, currentTranslator, defaultTranslateTarget } from '@/lib/translator'
+import { useModels } from '@/store/models'
 import { useSettings } from '@/store/settings'
 import { flushSave, hasTranslations, isActive, useTasks } from '@/store/tasks'
 import { useUi } from '@/store/ui'
@@ -133,7 +134,13 @@ function RetranscribeDialog({ task, onClose }: DialogProps): React.JSX.Element {
   const { t } = useTranslation()
   const queued = task.status === 'queued'
   // 以该任务自己的设置为起点（不是全局默认设置）
-  const [options, setOptions] = useState<TranscriptionOptions>(() => structuredClone(task.options))
+  const [options, setOptions] = useState<TranscriptionOptions>(() => {
+    const { models, loaded } = useModels.getState()
+    const { modelId } = task.options
+    // 任务用过的模型（自己添加的）可能已被移除：改为自动选择，否则模型框是空白的
+    const gone = loaded && modelId !== 'auto' && !models.some((m) => m.id === modelId)
+    return { ...structuredClone(task.options), ...(gone && { modelId: 'auto' }) }
+  })
   const [busy, setBusy] = useState(false)
   const replacesResult = task.status === 'done' && task.segments.length > 0
 

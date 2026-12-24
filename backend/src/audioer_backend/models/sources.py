@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from pathlib import PureWindowsPath
 from urllib.parse import quote
 
 import httpx
@@ -36,8 +37,26 @@ def resolve_source(entry: CatalogEntry, source: str) -> tuple[str, str]:
     return source, entry.repo
 
 
+def source_for_host(host: str, source: str) -> str:
+    """用户自己指定的仓库实际使用的下载源：给出魔搭网址的总是从魔搭下载；其余是 Hugging Face 上的仓库
+    （魔搭上的同名仓库未必是同一个模型），选了魔搭时改用 hf-mirror。"""
+    on_modelscope = source in MODELSCOPE_ENDPOINTS
+    if host == "modelscope":
+        return source if on_modelscope else "modelscope"
+    return MODELSCOPE_FALLBACK if on_modelscope else source
+
+
 def is_known(source: str) -> bool:
     return source in HF_ENDPOINTS or source in MODELSCOPE_ENDPOINTS
+
+
+def _checked(path: str) -> str:
+    """校验下载源返回的文件路径：只允许仓库内的相对路径，防止恶意或被劫持的镜像把文件写到模型目录之外。"""
+    # PureWindowsPath 同时识别 / 与 \\ 分隔；":" 还可用于盘符与 NTFS 备用数据流
+    p = PureWindowsPath(path)
+    if not p.parts or p.anchor or ".." in p.parts or ":" in path:
+        raise RuntimeError(f"下载源返回了不安全的文件路径：{path!r}，请更换下载源")
+    return path
 
 
 async def list_files(client: httpx.AsyncClient, source: str, repo: str) -> list[tuple[str, int]]:
@@ -53,14 +72,21 @@ async def list_files(client: httpx.AsyncClient, source: str, repo: str) -> list[
             raise RuntimeError(f"魔搭返回错误：{data.get('Message') or data.get('Code')}")
         files = (data.get("Data") or {}).get("Files") or []
         # Type 为 tree 的是目录；Recursive 已展开子目录中的文件
-        return [(f["Path"], int(f["Size"]) if f.get("Size") is not None else -1) for f in files if f.get("Type") == "blob"]
+        return [(_checked(f["Path"]), int(f["Size"]) if f.get("Size") is not None else -1) for f in files if f.get("Type") == "blob"]
 
     resp = await client.get(f"{HF_ENDPOINTS[source]}/api/models/{repo}", params={"blobs": "true"})
     resp.raise_for_status()
     return [
-        (s["rfilename"], int(s["size"]) if s.get("size") is not None else -1)
+        (_checked(s["rfilename"]), int(s["size"]) if s.get("size") is not None else -1)
         for s in resp.json().get("siblings", [])
     ]
+
+
+async def fetch_json(client: httpx.AsyncClient, source: str, repo: str, path: str) -> object:
+    """读取仓库中的一个小 JSON 文件（如 config.json）；内容不是 JSON 时抛出 ValueError。"""
+    resp = await client.get(file_url(source, repo, path))
+    resp.raise_for_status()
+    return resp.json()
 
 
 def file_url(source: str, repo: str, path: str) -> str:

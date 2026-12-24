@@ -1,7 +1,7 @@
 import { app } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 /**
  * 主进程持久化配置（userData/audioer-config.json）。
@@ -10,6 +10,8 @@ import { dirname, join, resolve } from 'node:path'
 interface AppConfig {
   /** 自定义数据目录；为空表示使用默认（运行目录下的 data/） */
   dataDir?: string
+  /** 运行环境的位置：更改数据目录时记下原来的位置继续使用，不必重新下载（约 3 GB）；为空表示 <数据目录>/runtime */
+  runtimeDir?: string
   /** 后端端口 */
   port: number
   /** 本应用启动的后端实例标识，用于识别上次未正常退出时遗留的后端进程 */
@@ -57,6 +59,20 @@ export function defaultDataDir(): string {
 
 export function dataDir(): string {
   return getConfig().dataDir || defaultDataDir()
+}
+
+/** child 是否为 parent 本身或位于其中（Windows 上不区分大小写） */
+export function isInside(parent: string, child: string): boolean {
+  const rel = relative(resolve(parent), resolve(child))
+  return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
+}
+
+/**
+ * 不能用作数据目录的位置：打包版的程序目录内、默认的 data\ 之外。
+ * 安装版升级与卸载时会清空安装目录，只保留 data\（见 resources/installer.nsh），放在别处的模型与任务记录会被删除。
+ */
+export function isUnsafeDataDir(dir: string): boolean {
+  return app.isPackaged && isInside(runDir(), dir) && !isInside(defaultDataDir(), dir)
 }
 
 /** 开发时的后端项目目录（仓库中的 backend/），用 uv run 启动；打包版见 runtime.ts。 */

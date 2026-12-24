@@ -5,7 +5,10 @@
 // - Files: stubs the native open dialog with every media file in <media-dir> and walks the editor.
 // Saves screenshots; exits non-zero on renderer errors or failed checks.
 import { _electron as electron } from 'playwright-core'
+import { spawn } from 'node:child_process'
+import { createRequire } from 'node:module'
 import { readdirSync, mkdirSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { makeTestProfile } from './test-profile.mjs'
 
@@ -101,6 +104,43 @@ await win.waitForTimeout(500)
 check(!(await win.getByRole('button', { name: '悬浮字幕' }).getAttribute('class')).includes('bg-primary'), 'overlay toggle reflects closed overlay')
 check((await win.locator('p.text-\\[17px\\]').count()) === 0, 'live view cleared after saving')
 
+// ---------------- 未保存的实时记录：开始新的转写、关闭窗口之前都要询问 ----------------
+const recordButton = win.locator('button.rounded-full.size-14')
+const unsavedDialog = win.getByTestId('unsaved-dialog')
+const visible = (locator, timeout = 3000) => locator.waitFor({ state: 'visible', timeout }).then(() => true, () => false)
+const recordSomething = async () => {
+  await recordButton.click()
+  await win.locator('p.text-\\[17px\\]').first().waitFor({ timeout: 15000 })
+  await win.waitForTimeout(4000)
+  await recordButton.click()
+  await win.getByRole('button', { name: '保存为任务' }).waitFor({ timeout: 10000 })
+}
+const closeWindow = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close())
+await recordSomething()
+await recordButton.click()
+check(await visible(unsavedDialog), 'starting again asks about the unsaved transcript')
+await win.waitForTimeout(300)
+await shot('04b-unsaved')
+await unsavedDialog.getByRole('button', { name: '取消' }).click()
+check((await win.locator('p.text-\\[17px\\]').count()) >= 1, 'cancelling keeps the transcript')
+await closeWindow()
+check(await visible(unsavedDialog.getByText('退出后这些记录会丢失')), 'closing the window asks about the unsaved transcript')
+await unsavedDialog.getByRole('button', { name: '取消' }).click()
+await win.waitForTimeout(300)
+check(await win.getByRole('button', { name: '保存为任务' }).isVisible(), 'cancelling keeps the window open')
+
+// 同一用户配置再次启动：直接退出，不影响正在运行的窗口
+const second = spawn(createRequire(import.meta.url)('electron'), ['.', profile.arg], {
+  cwd: resolve(import.meta.dirname, '..'),
+  env: { ...process.env, AUDIOER_DEMO: '1' },
+  stdio: 'ignore'
+})
+const secondExit = await Promise.race([new Promise((r) => second.once('exit', r)), win.waitForTimeout(10000).then(() => 'timeout')])
+if (secondExit === 'timeout') second.kill()
+check(secondExit === 0, `second instance exits on its own (${secondExit})`)
+check((await app.windows()).length === 1, 'only one window stays open')
+await win.getByRole('button', { name: '清空' }).click()
+
 // ---------------- Files ----------------
 await win.keyboard.press('Control+o')
 await win.waitForSelector('[role="dialog"]')
@@ -120,6 +160,21 @@ await win.keyboard.press('Space')
 await win.locator('p.cursor-text').nth(2).click()
 await win.waitForTimeout(200)
 await shot('08-editing')
+// 编辑中滚动列表：正在编辑的行离开可见范围也不能丢掉输入
+await win.keyboard.type('未提交的草稿')
+const scrollList = (toEnd) =>
+  win.locator('textarea').first().evaluate((el, end) => {
+    const list = el.closest('.overflow-y-auto')
+    list.scrollTop = end ? list.scrollHeight : 0
+    return list.scrollHeight - list.clientHeight
+  }, toEnd)
+const scrollable = await scrollList(true)
+await win.waitForTimeout(500)
+const rowsAtEnd = await win.locator('p.cursor-text').count()
+await scrollList(false)
+await win.waitForTimeout(300)
+check(scrollable > 1000 && rowsAtEnd > 0, `transcript is long enough to scroll the edited row away (${scrollable}px)`)
+check((await win.locator('textarea').first().inputValue()).includes('未提交的草稿'), 'draft survives scrolling away')
 await win.keyboard.press('Escape')
 
 // ---------------- Task actions：每个任务可单独重命名 / 翻译 / 改设置重新转写 / 删除 ----------------
@@ -262,6 +317,110 @@ await win.getByRole('button', { name: '模型' }).first().click()
 await win.waitForTimeout(300)
 await shot('09-models')
 
+// ---------------- 添加自己的语音识别模型：识别、修改信息、本地文件夹与仓库、移除 ----------------
+const cardNamed = (name) => win.locator('div.bg-card').filter({ has: win.locator('h3', { hasText: name }) })
+const addDialog = win.getByTestId('add-model-dialog')
+const openAddDialog = () => win.getByRole('button', { name: '添加自己的模型' }).click()
+const repoInput = addDialog.getByLabel('从仓库下载')
+await app.evaluate(({ dialog }) => {
+  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: ['D:\\models\\my-whisper-ja'] })
+})
+await openAddDialog()
+check(await addDialog.getByRole('button', { name: '添加', exact: true }).isDisabled(), 'nothing to add before a model is checked')
+await repoInput.fill('someone/whisper-lora')
+await addDialog.getByRole('button', { name: '识别' }).click()
+check(await appears(addDialog.getByText(/这是 LoRA 适配器/)), 'unusable model explained')
+await addDialog.getByRole('button', { name: '选择…' }).click()
+check(await appears(addDialog.getByText(/faster-whisper 格式）/)), 'local folder recognised')
+check(!(await addDialog.getByText(/这是 LoRA 适配器/).isVisible()), 'previous error cleared')
+await addDialog.getByLabel('名称').fill('我的日语模型')
+await addDialog.getByRole('button', { name: '中文' }).click()
+await addDialog.getByRole('button', { name: 'English' }).click()
+await shot('09b-add-model')
+await addDialog.getByRole('button', { name: '添加', exact: true }).click()
+const ownCard = cardNamed('我的日语模型')
+check(await appears(ownCard.getByText('已安装')), 'local model added')
+check((await ownCard.innerText()).includes('D:\\models\\my-whisper-ja'), 'local model shows its folder')
+await win.getByRole('button', { name: 'English', exact: true }).click()
+check((await ownCard.count()) === 0, 'edited languages are used by the filter')
+await win.getByRole('button', { name: '全部', exact: true }).click()
+
+await openAddDialog()
+check((await repoInput.inputValue()) === '' && !(await win.getByTestId('add-model-result').isVisible()), 'dialog starts empty again')
+await repoInput.fill('openai/whisper-hf-test')
+await repoInput.press('Enter')
+check(await appears(addDialog.getByText(/添加后会自动：下载模型（.+）、转换格式/)), 'steps after adding are listed')
+await addDialog.getByRole('button', { name: '添加', exact: true }).click()
+const repoCard = cardNamed('whisper-hf-test')
+await repoCard.getByRole('button', { name: '取消' }).click()
+check(await appears(repoCard.getByRole('button', { name: '下载', exact: true })), 'cancelled download can be resumed')
+await shot('09c-own-models')
+await repoCard.getByRole('button', { name: '移除' }).click()
+
+// ---------------- 接入外部语音识别服务：测试连接、去向提示、编辑、加密保存 API Key、移除 ----------------
+const remoteDialog = win.getByTestId('remote-service-dialog')
+const readSecrets = async () => JSON.parse(await readFile(join(profile.dir, 'secrets.json'), 'utf8').catch(() => '{}'))
+/** 等待条件成立（最多 3 秒） */
+const until = async (test) => {
+  for (let i = 0; i < 30; i++) {
+    if (await test()) return true
+    await win.waitForTimeout(100)
+  }
+  return false
+}
+await win.getByRole('button', { name: '接入外部服务' }).click()
+check(await remoteDialog.getByRole('button', { name: '测试连接' }).isDisabled(), 'service needs an address and a model name')
+await remoteDialog.getByLabel('接口地址').fill('http://127.0.0.1:8000/v1')
+await remoteDialog.getByLabel('模型名').fill('sense-voice')
+const partialsSwitch = remoteDialog.getByRole('switch')
+check(
+  (await partialsSwitch.isChecked()) && !(await win.getByTestId('remote-privacy').isVisible()),
+  'local service: live partials on, no privacy notice'
+)
+await remoteDialog.getByLabel('接口地址').fill('https://bad.example.com/v1')
+check(!(await partialsSwitch.isChecked()), 'metered cloud service: live partials off by default')
+check((await win.getByTestId('remote-privacy').innerText()).includes('录音会发送到 bad.example.com'), 'tells where the audio is sent')
+await remoteDialog.getByRole('button', { name: '测试连接' }).click()
+check(await appears(remoteDialog.getByRole('alert')), 'connection failure is explained')
+await remoteDialog.getByLabel('接口地址').fill('https://asr.example.com/v1')
+check(!(await remoteDialog.getByRole('alert').isVisible()), 'editing the address clears the old result')
+await remoteDialog.getByLabel('模型名').fill('demo-transcribe')
+await remoteDialog.getByLabel('名称').fill('我的云端识别')
+await remoteDialog.getByLabel('API Key').fill('sk-smoke-test')
+await remoteDialog.getByRole('button', { name: '测试连接' }).click()
+check(await appears(remoteDialog.getByText(/不提供时间戳/)), 'missing timestamps are pointed out')
+await shot('09d-remote-service')
+await remoteDialog.getByRole('button', { name: '添加', exact: true }).click()
+const serviceCard = cardNamed('我的云端识别')
+check(await appears(serviceCard.getByText('可以使用')), 'service added')
+const savedKeys = Object.entries(await readSecrets()).filter(([k]) => k.startsWith('asr.custom-'))
+check(savedKeys.length === 1 && !savedKeys[0][1].includes('sk-smoke-test'), 'API key stored encrypted')
+await shot('09e-remote-card')
+await serviceCard.getByRole('button', { name: '编辑' }).click()
+check(await remoteDialog.getByLabel('接口地址').isDisabled(), 'address of an added service is fixed')
+check((await remoteDialog.getByLabel('API Key').getAttribute('placeholder')).includes('已保存'), 'saved key is indicated, not shown')
+await remoteDialog.getByLabel('名称').fill('云端识别 2')
+await remoteDialog.getByRole('button', { name: '保存' }).click()
+check(await appears(cardNamed('云端识别 2').getByText('可以使用')), 'service renamed')
+await cardNamed('云端识别 2').getByRole('button', { name: '移除' }).click()
+check(await until(async () => (await cardNamed('云端识别 2').count()) === 0), 'service removed')
+check(await until(async () => !Object.keys(await readSecrets()).some((k) => k.startsWith('asr.'))), 'its API key is deleted too')
+
+// 在实时转写中选用自己的模型，移除后恢复为自动选择
+await win.getByRole('button', { name: '实时' }).first().click()
+const liveModel = win.getByRole('combobox').filter({ hasText: '自动选择' })
+await liveModel.first().click()
+await win.getByRole('option', { name: '我的日语模型' }).click()
+check(await appears(win.getByRole('combobox').filter({ hasText: '我的日语模型' })), 'own model can be chosen for live transcription')
+await win.getByRole('button', { name: '模型' }).first().click()
+await ownCard.getByRole('button', { name: '移除' }).click()
+await ownCard.waitFor({ state: 'detached', timeout: 3000 }).catch(() => {})
+check((await ownCard.count()) === 0 && (await repoCard.count()) === 0, 'own models removed from the list')
+await win.getByRole('button', { name: '实时' }).first().click()
+check(!(await win.getByRole('combobox').filter({ hasText: '我的日语模型' }).isVisible()), 'removed model no longer selected')
+check(await appears(liveModel.first()), 'live transcription falls back to automatic choice')
+await win.getByRole('button', { name: '模型' }).first().click()
+
 // ---------------- 翻译模型：下载精选模型时自动安装推理程序、导入 GGUF、设为翻译模型、加载、开放给其他程序 ----------------
 const waitFor = (locator, timeout) => locator.waitFor({ state: 'visible', timeout }).then(() => true, () => false)
 await win.getByRole('button', { name: '翻译模型', exact: true }).click()
@@ -344,7 +503,29 @@ await win.getByRole('button', { name: '实时' }).first().click()
 await win.waitForTimeout(300)
 await shot('11-live-dark')
 
-await app.close()
+// 关闭窗口时选择不保存：应用正常退出。此时正在输入的字幕（还没离开输入框）要先提交
+await recordSomething()
+await win.getByRole('button', { name: '保存为任务' }).click()
+await win.locator('p.cursor-text').first().waitFor({ timeout: 10000 })
+await win.getByRole('button', { name: '实时' }).first().click()
+await recordSomething()
+await win.getByRole('button', { name: '转写' }).first().click()
+await win.locator('p.cursor-text').first().click()
+const typing = win.locator('[data-segment-editor] textarea')
+await typing.waitFor({ timeout: 5000 })
+await typing.press('End')
+await typing.pressSequentially('【没有离开输入框】')
+await closeWindow()
+await visible(unsavedDialog)
+check((await typing.count()) === 0 && (await win.getByText('【没有离开输入框】').count()) > 0, 'text being typed is committed before closing')
+await unsavedDialog.getByRole('button', { name: '取消' }).click()
+await win.waitForTimeout(300)
+const exited = app.waitForEvent('close', { timeout: 10000 }).then(() => true, () => false)
+await closeWindow()
+// 点击后窗口随即关闭，Playwright 可能来不及确认点击完成：以应用是否退出为准
+await unsavedDialog.getByRole('button', { name: '不保存，直接退出' }).click().catch(() => {})
+check(await exited, 'app exits after discarding the transcript')
+if (!(await exited)) await app.close()
 profile.cleanup()
 if (errors.length) {
   console.error('Errors:\n' + errors.join('\n'))

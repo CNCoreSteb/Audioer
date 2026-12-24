@@ -5,6 +5,7 @@ import { open } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   compareVersions,
+  isInstallable,
   parseChecksums,
   parseRelease,
   releaseOf,
@@ -188,8 +189,8 @@ export class Updater {
   async download(githubProxy: string | null): Promise<UpdateSnapshot> {
     const release = releaseOf(this.state)
     if (!release || !['available', 'error'].includes(this.state.status)) return this.snapshot()
-    const { installer, checksums } = release
-    if (this.opts.mode !== 'installer' || !installer || !checksums) {
+    const { installer } = release
+    if (this.opts.mode !== 'installer' || !installer || !isInstallable(release)) {
       this.set({ status: 'error', error: { phase: 'download', message: '这个版本不能自动更新，请手动下载' }, release })
       return this.snapshot()
     }
@@ -199,9 +200,7 @@ export class Updater {
     const file = join(this.opts.downloadDir, installer.name)
     const partial = `${file}.partial`
     try {
-      const sums = await this.fetchOk(viaProxy(checksums.url, githubProxy), abort.signal)
-      const expected = parseChecksums(await sums.text()).get(installer.name)
-      if (!expected) throw new Error(`${checksums.name} 中没有 ${installer.name} 的校验值`)
+      const expected = await this.expectedHash(release, abort.signal)
 
       mkdirSync(this.opts.downloadDir, { recursive: true })
       // 只保留这一版本的安装程序
@@ -276,6 +275,19 @@ export class Updater {
     }
     this.opts.quit()
     return { ok: true }
+  }
+
+  /**
+   * 安装程序应有的 SHA-256。不能经加速代理取得：代理是第三方服务，安装程序与校验值都由它提供的话，
+   * 它可以同时替换两者，校验就没有意义了，而安装程序会以管理员权限运行。
+   * 优先使用检查更新时直连 GitHub 接口得到的值，没有时直连下载校验文件。
+   */
+  private async expectedHash({ installer, checksums }: ReleaseInfo, signal: AbortSignal): Promise<string> {
+    if (installer?.sha256) return installer.sha256
+    const sums = await this.fetchOk(checksums!.url, signal)
+    const expected = parseChecksums(await sums.text()).get(installer!.name)
+    if (!expected) throw new Error(`${checksums!.name} 中没有 ${installer!.name} 的校验值`)
+    return expected
   }
 
   private async fetchOk(url: string, signal: AbortSignal): Promise<Response> {

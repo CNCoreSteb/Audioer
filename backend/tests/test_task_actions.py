@@ -114,6 +114,30 @@ def test_retry_without_body_keeps_options_and_clears_translation(env):
     assert all("translation" not in s for s in again["segments"])
 
 
+@pytest.mark.parametrize("problem", ["model", "file", "no-recording"])
+def test_retry_that_cannot_run_keeps_the_result(env, tmp_path, problem):
+    """模型已移除、原文件不在了、没有录音的实时记录：拒绝重新转写，人工修改过的字幕不能丢。"""
+    client, _state, _engine, media = env
+    source = tmp_path / "source.wav"
+    source.write_bytes(media.read_bytes())
+    task = done_task(client, source)
+    edited = [{**s, "text": "人工修改"} for s in task["segments"]]
+    assert client.put(f"/v1/tasks/{task['id']}/segments", json=edited).status_code == 204
+    body = {"options": {"language": "zh"}}
+    if problem == "model":
+        body["options"]["modelId"] = "custom-removed"
+    elif problem == "file":
+        source.unlink()
+    else:
+        imported = {"fileName": "live.webm", "duration": 1, "language": "zh", "segments": edited}
+        task = client.post("/v1/tasks/import", json=imported).json()
+    before = get_task(client, task["id"])
+    resp = client.post(f"/v1/tasks/{task['id']}/retry", json=body)
+    assert resp.status_code == 409 and "custom-removed" not in resp.json()["detail"]
+    after = get_task(client, task["id"])
+    assert after == before and after["segments"][0]["text"] == "人工修改"
+
+
 def test_retry_active_task_is_rejected(env):
     client, state, _engine, media = env
     task = done_task(client, media)

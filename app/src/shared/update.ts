@@ -31,6 +31,8 @@ export interface ReleaseAsset {
   /** 字节数 */
   size: number
   url: string
+  /** GitHub 计算的 SHA-256（小写十六进制）；接口没有返回时为空 */
+  sha256?: string
 }
 
 /** 新版本的信息：提示用户之前必须全部取得 */
@@ -47,7 +49,7 @@ export interface ReleaseInfo {
   url: string
   /** 安装版用来升级的安装程序；Release 中缺少时为 null（只能手动更新） */
   installer: ReleaseAsset | null
-  /** 校验文件；缺少时为 null（不能自动更新） */
+  /** 校验文件，安装程序没有 sha256 时使用；两者都没有时不能自动更新 */
   checksums: ReleaseAsset | null
 }
 
@@ -140,7 +142,14 @@ export function parseRelease(json: unknown): ReleaseInfo {
   const assets: ReleaseAsset[] = Array.isArray(r.assets)
     ? r.assets.flatMap((a: Record<string, unknown>) =>
         typeof a?.name === 'string' && typeof a.browser_download_url === 'string'
-          ? [{ name: a.name, size: typeof a.size === 'number' ? a.size : 0, url: a.browser_download_url }]
+          ? [
+              {
+                name: a.name,
+                size: typeof a.size === 'number' ? a.size : 0,
+                url: a.browser_download_url,
+                sha256: /^sha256:([0-9a-f]{64})$/i.exec(String(a.digest))?.[1].toLowerCase()
+              }
+            ]
           : []
       )
     : []
@@ -155,6 +164,11 @@ export function parseRelease(json: unknown): ReleaseInfo {
     installer: find(installerAssetName(version)),
     checksums: find(CHECKSUMS_ASSET)
   }
+}
+
+/** Release 能否在应用内下载安装：有安装程序，且能取得它的校验值 */
+export function isInstallable(release: ReleaseInfo): boolean {
+  return !!release.installer && (!!release.installer.sha256 || !!release.checksums)
 }
 
 /**
