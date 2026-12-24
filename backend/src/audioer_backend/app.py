@@ -4,6 +4,7 @@ REST:
     GET    /v1/health
     GET    /v1/models                    POST /v1/models/{id}/download?source=&github_proxy=&pypi=   DELETE /v1/models/{id}
     POST   /v1/models/{id}/cancel        POST /v1/models/import-gguf（导入本地 GGUF 翻译模型）
+    POST   /v1/models/custom/inspect     POST /v1/models/custom?source=&pypi=（识别 / 添加用户自己的语音识别模型）
     GET    /v1/llm                       （内置推理服务：推理程序与服务进程状态）
     POST   /v1/llm/runtime/install?github_proxy=|cancel   DELETE /v1/llm/runtime
     POST   /v1/llm/server/start|stop     PUT /v1/llm/server/config
@@ -47,7 +48,9 @@ from .media import supported_formats
 from .models.store import ModelStore
 from .net import WS_PROTOCOL, LocalOnlyMiddleware
 from .schemas import (
+    AddCustomModelRequest,
     CreateTasksRequest,
+    CustomModelSource,
     ImportGgufRequest,
     ImportLiveInput,
     ImportModelRequest,
@@ -240,6 +243,33 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
         if entry is not None and entry.kind == "llm" and state.llm.runtime.info().status in ("missing", "error"):
             await state.llm.runtime.install(proxy)
 
+    @app.post("/v1/models/custom/inspect")
+    async def inspect_custom_model(body: CustomModelSource, source: str = "huggingface") -> dict:
+        """识别用户自己的语音识别模型（本地文件夹或仓库），返回格式、大小与建议的语言，供确认后添加。"""
+        try:
+            return (await state.store.inspect_custom(body.path, body.repo, source)).dump()
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.post("/v1/models/custom")
+    async def add_custom_model(
+        body: AddCustomModelRequest, source: str = "huggingface", threads: int = 8, pypi: str | None = None
+    ) -> dict:
+        """添加用户自己的语音识别模型，并自动开始下载 / 转换（需要时）。本地文件夹原地引用，不复制。
+
+        同一文件夹或仓库重复添加时更新名称、语言等信息。查询参数的含义与下载接口相同。
+        """
+        try:
+            index = normalize_pypi_index(pypi)
+            info = await state.store.add_custom(
+                body.path, body.repo, source, name=body.name, languages=body.languages, can_translate=body.can_translate
+            )
+            if info.unavailable_reason is None:  # 无法使用的原因（如开发环境缺少依赖）显示在模型卡片上
+                await state.store.download(info.id, source, threads, index)
+        except (RuntimeError, ValueError) as exc:
+            raise HTTPException(400, str(exc))
+        return state.store.info(info.id).dump()
+
     @app.post("/v1/models/import-gguf")
     def import_gguf(body: ImportGgufRequest) -> dict:
         """导入本地 GGUF 文件作为翻译模型（原地引用，不复制），按文件名与元数据识别翻译档案。"""
@@ -285,6 +315,7 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
         entry = state.store.entry(model_id)
         if entry is None:
             raise HTTPException(404, "未知模型")
+        await state.store.cancel(model_id)  # 正在下载 / 转换时先停止，否则子进程会继续写入被删除的目录
         try:
             if entry.kind == "llm":
                 # 翻译模型：持服务锁停止正在运行的该模型后再删除，防止删除期间被翻译请求重新加载

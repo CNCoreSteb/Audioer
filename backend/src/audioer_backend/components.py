@@ -69,7 +69,8 @@ class Component:
 
 
 COMPONENTS: tuple[Component, ...] = (
-    Component(id="qwen", name="Qwen3-ASR", module="qwen_asr", engines=("qwen3-asr",), download_mb=180),
+    # whisper-convert：转换用户自己的原版 Whisper 模型要用其中的 transformers（见 models/custom.py 的 CONVERT_ENGINE）
+    Component(id="qwen", name="Qwen3-ASR", module="qwen_asr", engines=("qwen3-asr", "whisper-convert"), download_mb=180),
 )
 
 # 安装完成后写入运行环境目录，记录组件清单的哈希：清单变化（应用升级改了依赖）视为未安装。

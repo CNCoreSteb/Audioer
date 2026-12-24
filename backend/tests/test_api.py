@@ -363,3 +363,32 @@ def test_bad_translator_settings_do_not_stop_queue(env, translator, secret, reas
         time.sleep(0.05)
     for i in ids:
         assert tasks[i]["translation"]["status"] == "failed" and reason in tasks[i]["translation"]["error"]
+
+
+def test_custom_model_from_folder(env, tmp_path):
+    """用户自己的模型：识别 → 添加 → 指定它转写 → 移除，界面只依赖这些接口。"""
+    from .test_custom_models import ct2_folder
+
+    client, state, engine, media = env
+    folder = ct2_folder(tmp_path / "my-model", encoder_layers=2, decoder_layers=2)
+    seen = client.post("/v1/models/custom/inspect", json={"path": str(folder)}).json()
+    assert (seen["format"], seen["name"], seen["canTranslate"]) == ("ct2", "my-model", True) and "sizeMB" in seen
+    assert client.post("/v1/models/custom", json={"path": str(folder), "languages": []}).status_code == 422
+    bad = client.post("/v1/models/custom/inspect", json={"path": str(tmp_path)})
+    assert bad.status_code == 400 and "config.json" in bad.json()["detail"]
+
+    added = client.post(
+        "/v1/models/custom", json={"path": str(folder), "name": "会议", "languages": ["zh"], "canTranslate": True}
+    ).json()
+    assert (added["status"], added["imported"], added["filePath"]) == ("installed", True, str(folder))
+    assert added["id"] in [m["id"] for m in client.get("/v1/models").json()]
+    options = {"modelId": added["id"], "language": "zh", "task": "translate", "wordTimestamps": True, "vad": True, "prompt": ""}
+    body = {"inputs": [{"filePath": str(media), "fileName": media.name, "kind": "audio"}], "options": options}
+    task = wait_for(client, client.post("/v1/tasks", json=body).json()[0]["id"], "done")
+    assert task["resolvedModelId"] == added["id"]
+
+    assert client.delete(f"/v1/models/{added['id']}").status_code == 204
+    assert client.delete(f"/v1/models/{added['id']}").status_code == 404
+    assert (folder / "model.bin").is_file()
+    failed = wait_for(client, client.post("/v1/tasks", json=body).json()[0]["id"], "failed")
+    assert "未安装或不可用" in failed["error"]

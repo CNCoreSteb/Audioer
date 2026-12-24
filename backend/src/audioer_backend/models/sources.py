@@ -37,6 +37,15 @@ def resolve_source(entry: CatalogEntry, source: str) -> tuple[str, str]:
     return source, entry.repo
 
 
+def source_for_host(host: str, source: str) -> str:
+    """用户自己指定的仓库实际使用的下载源：给出魔搭网址的总是从魔搭下载；其余是 Hugging Face 上的仓库
+    （魔搭上的同名仓库未必是同一个模型），选了魔搭时改用 hf-mirror。"""
+    on_modelscope = source in MODELSCOPE_ENDPOINTS
+    if host == "modelscope":
+        return source if on_modelscope else "modelscope"
+    return MODELSCOPE_FALLBACK if on_modelscope else source
+
+
 def is_known(source: str) -> bool:
     return source in HF_ENDPOINTS or source in MODELSCOPE_ENDPOINTS
 
@@ -71,6 +80,13 @@ async def list_files(client: httpx.AsyncClient, source: str, repo: str) -> list[
         (_checked(s["rfilename"]), int(s["size"]) if s.get("size") is not None else -1)
         for s in resp.json().get("siblings", [])
     ]
+
+
+async def fetch_json(client: httpx.AsyncClient, source: str, repo: str, path: str) -> object:
+    """读取仓库中的一个小 JSON 文件（如 config.json）；内容不是 JSON 时抛出 ValueError。"""
+    resp = await client.get(file_url(source, repo, path))
+    resp.raise_for_status()
+    return resp.json()
 
 
 def file_url(source: str, repo: str, path: str) -> str:

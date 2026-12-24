@@ -1,4 +1,4 @@
-"""faster-whisper（CTranslate2）引擎：Whisper large-v3 / turbo、kotoba-whisper。"""
+"""faster-whisper（CTranslate2）引擎：Whisper large-v3 / turbo、kotoba-whisper，以及用户自己的 Whisper 模型。"""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from ..chunking import TimedSentence, TimedToken, align_sentences, split_sentences
+from ..models.ct2 import WhisperShape, read_whisper_shape
 from .base import AsrEngine, EngineResult
 
 if TYPE_CHECKING:
@@ -26,29 +27,60 @@ _STYLE_PROMPTS = {
     "ja": "こんにちは。今日は、よろしくお願いします。",
 }
 
-# 词级时间戳用到的对齐头 [解码器层, 注意力头]，覆盖模型 config.json 中的错误配置。
-# kotoba-whisper v2.0 是蒸馏模型，解码器只有 2 层（每层 20 个头），官方转换版的 config.json 却照搬了 large-v3
-# （32 层）的对齐头，层号为 7~25。CTranslate2 不检查层号，计算词级时间戳时越界访问内存，整个后端进程直接崩溃
-# （0xC0000005，Python 捕获不到）。改用最后一层的全部头：同为 2 层解码器的 distil-large-v3 官方配置即如此。
-_ALIGNMENT_HEADS: dict[str, list[list[int]]] = {
-    "kotoba-whisper-v2.0": [[1, head] for head in range(20)],
-}
+
+def _config_fixes(model_dir: Path) -> dict[str, bytes]:
+    """与权重不符的配置文件的修正内容（文件名 -> 内容）；没有问题时为空。
+
+    - alignment_heads：计算词级时间戳用到的 [解码器层, 注意力头]。蒸馏 / 微调模型常照搬原模型的配置，例如
+      kotoba-whisper v2.0 只有 2 层解码器，官方转换版却照搬了 large-v3（32 层）的层号 7~25。CTranslate2 不检查层号，
+      越界访问内存会使整个后端进程崩溃（0xC0000005，Python 捕获不到）。改用最后一层的全部头：
+      同为 2 层解码器的 distil-large-v3 官方配置即如此。
+    - preprocessor_config.json：缺少时 faster-whisper 按 80 个梅尔频带计算特征，large-v3 系列需要 128 个。
+    """
+    try:
+        shape = read_whisper_shape(model_dir / "model.bin")
+        config = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:  # Ct2Error 也是 ValueError
+        log.warning("无法检查模型配置（%s）：%s", model_dir, exc)
+        return {}
+    fixes: dict[str, bytes] = {}
+    heads = config.get("alignment_heads")
+    if heads is not None and not _valid_heads(heads, shape):  # 没有该字段时 CTranslate2 自行选择，不会越界
+        log.info("模型 %s 的对齐头配置与权重不符（解码器 %d 层），改用最后一层", model_dir.name, shape.decoder_layers)
+        config["alignment_heads"] = [[shape.decoder_layers - 1, head] for head in range(shape.heads)]
+        fixes["config.json"] = json.dumps(config).encode("utf-8")
+    if shape.mels != 80 and not (model_dir / "preprocessor_config.json").is_file():
+        fixes["preprocessor_config.json"] = json.dumps({"feature_size": shape.mels}).encode("utf-8")
+    return fixes
 
 
-def _load_model(model_id: str, model_dir: Path, device: str, compute_type: str) -> WhisperModel:
-    """加载模型；需要修正对齐头的模型只在内存中替换 config.json，不改磁盘文件（手动导入的目录属于用户）。"""
+def _valid_heads(heads: object, shape: WhisperShape) -> bool:
+    return (
+        isinstance(heads, list)
+        and bool(heads)
+        and all(
+            isinstance(h, list)
+            and len(h) == 2
+            and all(isinstance(x, int) for x in h)
+            and 0 <= h[0] < shape.decoder_layers
+            and 0 <= h[1] < shape.heads
+            for h in heads
+        )
+    )
+
+
+def _load_model(model_dir: Path, device: str, compute_type: str) -> WhisperModel:
+    """加载模型；配置与权重不符时只在内存中替换，不改磁盘文件（导入的文件夹属于用户）。"""
     from faster_whisper import WhisperModel
 
-    heads = _ALIGNMENT_HEADS.get(model_id)
-    if heads is None:
+    fixes = _config_fixes(model_dir)
+    if not fixes:
         return WhisperModel(str(model_dir), device=device, compute_type=compute_type)
-    config = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))
-    config["alignment_heads"] = heads
     # 传入 files 后 CTranslate2 不再读取目录，它需要的文件都要给出；
     # tokenizer.json 与 preprocessor_config.json 由 faster-whisper 读取，未给出时仍从目录中读
-    files: dict[str, object] = {p.name: p.read_bytes() for p in model_dir.glob("vocabulary.*")}
-    files["config.json"] = json.dumps(config).encode("utf-8")
-    with open(model_dir / "model.bin", "rb") as weights:  # 传文件句柄边读边加载，不把 1.4 GB 权重整个读进内存
+    files: dict[str, object] = {p.name: p.read_bytes() for p in (*model_dir.glob("vocabulary.*"), model_dir / "config.json")}
+    files.update(fixes)
+    with open(model_dir / "model.bin", "rb") as weights:  # 传文件句柄边读边加载，不把数 GB 权重整个读进内存
         files["model.bin"] = weights
         return WhisperModel(str(model_dir), device=device, compute_type=compute_type, files=files)
 
@@ -59,7 +91,7 @@ class FasterWhisperEngine(AsrEngine):
         self.vram_mb = vram_mb
         compute_type = "float16" if device == "cuda" else "int8"
         log.info("加载 faster-whisper 模型 %s（%s/%s）", model_id, device, compute_type)
-        self._model = _load_model(model_id, model_dir, device, compute_type)
+        self._model = _load_model(model_dir, device, compute_type)
 
     def transcribe(
         self,

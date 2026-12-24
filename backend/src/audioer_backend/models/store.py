@@ -5,6 +5,7 @@
     .audioer-link       （可选）手动导入时指向用户自己的模型目录，此时模型文件不在这里
     .audioer-error      子进程下载失败时写入的原因
     .audioer-gguf.json  （导入的本地 GGUF，id 以 gguf- 开头）文件路径与识别出的名称 / 档案 / 量化方式
+    .audioer-custom.json（用户自己的语音识别模型，id 以 custom- 开头）来源、格式、名称与语言，见 custom.py
 
 下载在独立子进程中进行：取消时直接结束进程；已下载的分段保留，下次继续。
 翻译大模型（kind="llm"）只下载目录中 files 指定的 GGUF 文件，由内置 llama-server 运行（见 llm/）。
@@ -34,10 +35,12 @@ from .. import components
 from ..components import PYPI_OFFICIAL, Component, InstallCancelled
 from ..llm.gguf import GgufError, read_gguf
 from ..llm.server import ServedModel
-from ..schemas import ComponentRef, ModelInfo
+from ..schemas import ComponentRef, CustomModelInfo, ModelInfo
 from ..translate.profiles import match_profile
-from .catalog import ALL_ENTRIES, CATALOG, LLM_CATALOG, CatalogEntry, required_files, validate_model_dir
-from .sources import file_url, is_known, list_files, page_urls, resolve_source
+from . import custom
+from .catalog import ALIGNER, ALL_ENTRIES, CATALOG, LLM_CATALOG, CatalogEntry, required_files, validate_model_dir
+from .custom import CONVERT_ENGINE, CUSTOM_PREFIX, CustomModelError
+from .sources import fetch_json, file_url, is_known, list_files, page_urls, resolve_source, source_for_host
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +49,7 @@ LINK_FILE = ".audioer-link"
 ERROR_FILE = ".audioer-error"
 GGUF_IMPORT_FILE = ".audioer-gguf.json"
 GGUF_PREFIX = "gguf-"
+CONVERT_DIR = ".converting"  # 转换格式的临时输出目录，成功后移入模型目录
 DEFAULT_THREADS = 8
 MAX_THREADS = 32
 
@@ -150,7 +154,7 @@ class _Download:
     cancelled: bool = False
     component: Component | None = None  # 下载前需先安装的运行组件
     pypi: str = ""  # 安装运行组件使用的 PyPI 索引
-    phase: str = "files"  # component / files
+    phase: str = "files"  # component / files / convert
     component_progress: float = 0.0
     task: asyncio.Task | None = field(default=None, repr=False)
 
@@ -201,8 +205,8 @@ class ModelStore:
         if model_id.startswith(GGUF_PREFIX):
             meta = self._gguf_meta(model_id)
             return meta is not None and Path(meta["path"]).is_file()
-        entry = ALL_ENTRIES.get(model_id)
-        if entry is None or not self._entry_installed(model_id):
+        entry = self.entry(model_id)
+        if entry is None or not self._entry_installed(model_id) or self._missing_folder(model_id):
             return False
         return all(self._entry_installed(a) for a in entry.aux)
 
@@ -211,10 +215,13 @@ class ModelStore:
         return [ALL_ENTRIES[a] for a in entry.aux] + [entry]
 
     def entry(self, model_id: str) -> CatalogEntry | None:
-        """目录条目；导入的 GGUF 按其登记信息动态构造。"""
+        """目录条目；导入的 GGUF 与用户自己的语音识别模型按其登记信息动态构造。"""
         if model_id.startswith(GGUF_PREFIX):
             meta = self._gguf_meta(model_id)
             return self._gguf_entry(model_id, meta) if meta is not None else None
+        if model_id.startswith(CUSTOM_PREFIX):
+            meta = self._custom_meta(model_id)
+            return custom.catalog_entry(model_id, meta) if meta is not None else None
         return ALL_ENTRIES.get(model_id)
 
     def info(self, model_id: str) -> ModelInfo:
@@ -222,10 +229,13 @@ class ModelStore:
         if e is None:
             raise KeyError(model_id)
         meta = self._gguf_meta(model_id) if model_id.startswith(GGUF_PREFIX) else None
+        own = self._custom_meta(model_id)
+        missing_folder = self._missing_folder(model_id)
+        convert = self._needs_conversion(model_id)
         dl = self._downloads.get(model_id)
         if dl is not None:
             status, progress = "downloading", self._progress(dl)
-        elif self.is_installed(model_id) or meta is not None:
+        elif self.is_installed(model_id) or meta is not None or missing_folder:
             status, progress = "installed", None
         else:
             status, progress = "available", None
@@ -233,7 +243,11 @@ class ModelStore:
         if meta is not None and not reason and not Path(meta["path"]).is_file():
             reason = f"文件不存在：{meta['path']}"
         comps = components.manager()
-        needs = comps.missing(e.engine)
+        if missing_folder:
+            reason = f"文件夹不存在：{missing_folder}"
+        elif convert and not reason:
+            reason = comps.unavailable_reason(CONVERT_ENGINE)
+        needs = self._missing_component(model_id, e)
         needs_ref = ComponentRef(id=needs.id, name=needs.name, size_mb=needs.download_mb) if (
             needs is not None and comps.installable(needs)
         ) else None
@@ -257,14 +271,168 @@ class ModelStore:
             kind=e.kind,  # type: ignore[arg-type]
             profile=e.profile,  # type: ignore[arg-type]
             quant=e.quant,
-            imported=True if meta is not None else None,
-            file_path=meta["path"] if meta is not None else None,
+            can_translate=e.can_translate,
+            imported=True if meta is not None or own is not None else None,
+            file_path=(meta or own or {}).get("path"),
+            needs_conversion=True if convert else None,
         )
 
     def list(self) -> list[ModelInfo]:
-        """语音识别模型、精选翻译模型、导入的 GGUF（按导入时间）。"""
-        ids = [e.id for e in (*CATALOG, *LLM_CATALOG)] + self._gguf_ids()
+        """语音识别模型（精选、用户自己的）、精选翻译模型、导入的 GGUF；后加入的按添加时间。"""
+        ids = [*(e.id for e in CATALOG), *self.custom_ids(), *(e.id for e in LLM_CATALOG), *self._gguf_ids()]
         return [self.info(i) for i in ids]
+
+    # ------------------------------------------------------------ 用户自己的语音识别模型
+
+    def _custom_meta(self, model_id: str) -> dict | None:
+        return custom.read_meta(self.home_for(model_id)) if model_id.startswith(CUSTOM_PREFIX) else None
+
+    def custom_ids(self) -> list[str]:
+        found = []
+        for f in self.models_dir.glob(f"{CUSTOM_PREFIX}*/{custom.META_FILE}"):
+            meta = self._custom_meta(f.parent.name)
+            if meta is not None:
+                found.append((meta.get("addedAt", 0), f.parent.name))
+        return [i for _t, i in sorted(found)]
+
+    def _missing_folder(self, model_id: str) -> str | None:
+        """原地引用（或尚未转换）的本地文件夹已不存在时返回其路径。转换完成的模型不再需要原文件夹。"""
+        meta = self._custom_meta(model_id)
+        if meta is None or not meta.get("path") or (meta["format"] == "whisper" and self._entry_installed(model_id)):
+            return None
+        return None if (Path(meta["path"]) / "config.json").is_file() else meta["path"]
+
+    def _needs_conversion(self, model_id: str) -> bool:
+        meta = self._custom_meta(model_id)
+        return meta is not None and meta["format"] == "whisper" and not self._entry_installed(model_id)
+
+    def _missing_component(self, model_id: str, entry: CatalogEntry) -> Component | None:
+        """使用（或转换）该模型还缺少的运行组件。"""
+        return components.manager().missing(CONVERT_ENGINE if self._needs_conversion(model_id) else entry.engine)
+
+    def _resolve_source(self, entry: CatalogEntry, source: str) -> tuple[str, str]:
+        """该条目实际使用的（下载源, 仓库名）。"""
+        meta = self._custom_meta(entry.id)
+        if meta is not None:
+            return source_for_host(meta.get("host") or "", source), entry.repo
+        return resolve_source(entry, source)
+
+    async def _detect(self, path: str | None, repo: str | None, source: str) -> tuple[custom.Detected, Path | None, str | None, str | None]:
+        """识别来源处的模型，返回（识别结果, 文件夹, 站点, 仓库名）。"""
+        if bool(path) == bool(repo):
+            raise CustomModelError("请选择模型文件夹或填写仓库名")
+        if not is_known(source):
+            raise ValueError(f"暂不支持的下载源：{source}")
+        if path:
+            folder = Path(path).expanduser().resolve()
+            return await asyncio.to_thread(custom.detect_dir, folder), folder, None, None
+        host, name = custom.parse_repo(repo or "")
+        src = source_for_host(host, source)
+        try:
+            async with httpx.AsyncClient(timeout=30.0, headers={"User-Agent": "audioer-backend"}, follow_redirects=True) as client:
+                files = await list_files(client, src, name)
+                root = [f for f in files if "/" not in f[0]]
+                config = await fetch_json(client, src, name, "config.json") if any(n == "config.json" for n, _s in root) else None
+        except httpx.HTTPStatusError as exc:
+            code = exc.response.status_code
+            if code in (401, 403, 404):  # Hugging Face 对不存在的仓库也返回 401
+                raise CustomModelError(f"找不到 {name}：请检查名称；需要登录或申请权限的仓库暂不支持，可自行下载后选择文件夹") from exc
+            raise CustomModelError(f"下载源返回错误（{code}），请稍后重试或更换下载源") from exc
+        except httpx.HTTPError as exc:
+            raise CustomModelError(_friendly_error(f"{type(exc).__name__}: {exc}")) from exc
+        except RuntimeError as exc:  # 魔搭用 200 + 错误信息表示仓库不存在
+            raise CustomModelError(str(exc)) from exc
+        return custom.detect(root, config), None, host, name
+
+    async def inspect_custom(self, path: str | None, repo: str | None, source: str = "huggingface") -> CustomModelInfo:
+        """识别用户自己的模型，不做任何改动。无法使用时抛出 ValueError（中文原因）。"""
+        found, folder, _host, name = await self._detect(path, repo, source)
+        comps = components.manager()
+        needs = comps.missing(CONVERT_ENGINE if found.format == "whisper" else found.engine)
+        return CustomModelInfo(
+            format=found.format,  # type: ignore[arg-type]
+            engine=found.engine,  # type: ignore[arg-type]
+            name=custom.default_name(folder, name),
+            languages=list(found.languages),  # type: ignore[arg-type]
+            can_translate=found.can_translate,
+            size_mb=round(found.size_bytes / 2**20, 1),
+            aligner_mb=ALIGNER.size_mb if found.format == "qwen3-asr" and not self._entry_installed(ALIGNER.id) else None,
+            needs_component=ComponentRef(id=needs.id, name=needs.name, size_mb=needs.download_mb) if needs is not None else None,
+        )
+
+    async def add_custom(
+        self,
+        path: str | None,
+        repo: str | None,
+        source: str = "huggingface",
+        *,
+        name: str = "",
+        languages: list[str],
+        can_translate: bool = False,
+    ) -> ModelInfo:
+        """登记用户自己的模型。本地文件夹原地引用；从仓库添加或需要转换的，随后由 download 完成。"""
+        found, folder, host, repo_name = await self._detect(path, repo, source)
+        model_id = custom.model_id(folder, host, repo_name)
+        home = self.home_for(model_id)
+        previous = self._custom_meta(model_id) or {}
+        if previous and previous["format"] != found.format:
+            # 同一文件夹 / 仓库的内容换成了另一种格式：之前的引用与转换结果不再适用
+            for name in (COMPLETE_MARKER, LINK_FILE):
+                (home / name).unlink(missing_ok=True)
+        ready = self._entry_installed(model_id)
+        meta = {
+            "format": found.format,
+            "path": str(folder) if folder is not None else None,
+            "host": host,
+            "repo": repo_name,
+            "name": name.strip() or custom.default_name(folder, repo_name),
+            "languages": list(languages),
+            "canTranslate": can_translate,
+            # 已转换的模型保持转换后的大小
+            "sizeBytes": previous["sizeBytes"] if ready and previous.get("sizeBytes") else found.size_bytes,
+            "addedAt": previous.get("addedAt") or int(time.time()),
+        }
+        custom.write_meta(home, meta)
+        if folder is not None and found.format != "whisper":
+            (home / LINK_FILE).write_text(str(folder), encoding="utf-8")
+            (home / COMPLETE_MARKER).write_text("ok", encoding="utf-8")
+            await asyncio.to_thread(self._before_delete, model_id)  # 文件夹内容可能已更新：下次使用时重新加载
+        info = self.info(model_id)
+        self._publish(info)
+        return info
+
+    async def _convert(self, dl: _Download) -> None:
+        """在子进程中把原版 Whisper 转换为 faster-whisper 格式。取消时直接返回，失败时抛出中文原因。"""
+        home = self.home_for(dl.model_id)
+        meta: dict = self._custom_meta(dl.model_id)  # type: ignore[assignment]
+        source = Path(meta["path"]) if meta.get("path") else home / custom.SOURCE_DIR
+        output = home / CONVERT_DIR
+        error_file = home / ERROR_FILE
+        error_file.unlink(missing_ok=True)
+        await asyncio.to_thread(shutil.rmtree, output, True)  # 上次中断留下的
+        dl.phase = "convert"
+        self._publish(self.info(dl.model_id))
+        proc = self._ctx.Process(target=custom.convert_worker, args=(str(source), str(output), str(error_file)), daemon=True)
+        dl.proc = proc
+        proc.start()
+        while proc.is_alive():
+            await asyncio.sleep(0.2)
+        try:
+            if dl.cancelled:
+                return
+            if proc.exitcode != 0:
+                detail = error_file.read_text(encoding="utf-8") if error_file.exists() else f"退出码 {proc.exitcode}"
+                raise RuntimeError(f"格式转换失败：{_friendly_error(detail)}")
+            found = await asyncio.to_thread(custom.detect_dir, output)
+            for f in list(output.iterdir()):
+                f.replace(home / f.name)
+            # 名称等信息可能在转换期间被修改过，重新读取后只更新大小
+            custom.write_meta(home, {**(self._custom_meta(dl.model_id) or meta), "sizeBytes": found.size_bytes})
+            (home / COMPLETE_MARKER).write_text("ok", encoding="utf-8")
+            log.info("模型已转换：%s", source)
+            await asyncio.to_thread(shutil.rmtree, home / custom.SOURCE_DIR, True)
+        finally:
+            await asyncio.to_thread(shutil.rmtree, output, True)
 
     # ------------------------------------------------------------ 翻译大模型（GGUF）
 
@@ -356,7 +524,9 @@ class ModelStore:
 
     # ------------------------------------------------------------ 多线程下载
 
-    def _progress(self, dl: _Download) -> float:
+    def _progress(self, dl: _Download) -> float | None:
+        if dl.phase == "convert":
+            return None
         if dl.phase == "component":
             return dl.component_progress
         current = dl.progress.value if dl.progress is not None else 0  # type: ignore[attr-defined]
@@ -370,24 +540,27 @@ class ModelStore:
         """开始下载（含辅助模型）。source 见 sources.SOURCES；选魔搭时魔搭上没有的条目改用 hf-mirror。
 
         引擎依赖的运行组件未安装时先安装组件（pypi 为其 PyPI 索引）；模型已下载、只缺组件时只安装组件。
+        用户自己的原版 Whisper 模型下载后（本地文件夹则直接）转换格式。
         """
-        entry = ALL_ENTRIES.get(model_id)
-        if entry is None:
+        entry = self.entry(model_id)
+        if entry is None or model_id.startswith(GGUF_PREFIX):
             raise KeyError(model_id)
         comps = components.manager()
-        component = comps.missing(entry.engine)
+        component = self._missing_component(model_id, entry)
         if component is not None and not comps.installable(component):
             component = None  # 无法在应用内安装：由下面的不可用原因拦下
         if model_id in self._downloads or (self.is_installed(model_id) and component is None):
             return
-        reason = self._engine_reason(entry.engine)
+        reason = self.info(model_id).unavailable_reason
         if reason:
             raise RuntimeError(reason)
         if not is_known(source):
             raise ValueError(f"暂不支持的下载源：{source}")
         threads = max(1, min(MAX_THREADS, threads))
 
-        entries = [e for e in self._entries_of(entry) if not self._entry_installed(e.id)]
+        # 本地文件夹不用下载，只需转换（或只缺辅助模型）
+        local = (self._custom_meta(model_id) or {}).get("path")
+        entries = [e for e in self._entries_of(entry) if not self._entry_installed(e.id) and not (local and e.id == model_id)]
         dl = _Download(model_id=model_id, entries=entries, component=component, pypi=pypi)
         if component is not None:
             dl.phase = "component"
@@ -406,9 +579,9 @@ class ModelStore:
 
         await components.manager().install(c, dl.pypi, on_progress, lambda: dl.cancelled)
         dl.phase = "files"
-        for e in CATALOG:
-            if e.engine in c.engines and e.id != dl.model_id:
-                self._publish(self.info(e.id))
+        for model_id in (*(e.id for e in CATALOG if e.engine in c.engines), *self.custom_ids()):
+            if model_id != dl.model_id:
+                self._publish(self.info(model_id))
 
     async def _run(self, dl: _Download, source: str, threads: int) -> None:
         try:
@@ -419,9 +592,12 @@ class ModelStore:
             # follow_redirects：魔搭的文件列表接口偶尔会重定向
             async with httpx.AsyncClient(timeout=30.0, headers={"User-Agent": "audioer-backend"}, follow_redirects=True) as client:
                 for entry in dl.entries:
-                    src, repo = resolve_source(entry, source)
+                    src, repo = self._resolve_source(entry, source)
                     files = await list_files(client, src, repo)
-                    if entry.files:
+                    own = self._custom_meta(entry.id)
+                    if own is not None:
+                        files = custom.select_files(own["format"], files)
+                    elif entry.files:
                         # GGUF 仓库含多种量化版本：只下载目录指定的文件
                         files = [f for f in files if f[0] in entry.files]
                         if len(files) != len(entry.files):
@@ -440,6 +616,8 @@ class ModelStore:
                         return
                 dl.done_before += sum(max(0, size) for _p, size in files)
                 dl.progress = None
+            if self._needs_conversion(dl.model_id) and not dl.cancelled:
+                await self._convert(dl)
         except InstallCancelled:
             pass
         except Exception as exc:
@@ -471,7 +649,8 @@ class ModelStore:
         self, dl: _Download, entry: CatalogEntry, src: str, repo: str, files: list[tuple[str, int]], threads: int
     ) -> None:
         """在子进程中下载一个条目并标记为已安装。取消时直接返回，失败时抛出中文原因。"""
-        target = self.home_for(entry.id)
+        convert = self._needs_conversion(entry.id)  # 原始文件单独存放，转换成功后删除
+        target = self.home_for(entry.id) / custom.SOURCE_DIR if convert else self.home_for(entry.id)
         target.mkdir(parents=True, exist_ok=True)
         (target / ERROR_FILE).unlink(missing_ok=True)
         (target / LINK_FILE).unlink(missing_ok=True)  # 重新下载则取消之前的导入链接
@@ -492,10 +671,14 @@ class ModelStore:
             err_file = target / ERROR_FILE
             detail = err_file.read_text(encoding="utf-8") if err_file.exists() else f"退出码 {proc.exitcode}"
             raise RuntimeError(_friendly_error(detail))
-        missing = validate_model_dir(entry, target)
-        if missing:
-            raise RuntimeError(f"下载完成但缺少文件：{', '.join(missing)}")
-        (target / COMPLETE_MARKER).write_text("ok", encoding="utf-8")
+        if entry.id.startswith(CUSTOM_PREFIX):
+            await asyncio.to_thread(custom.detect_dir, target)  # 下载前只看过 config.json，这里再检查权重文件
+        else:
+            missing = validate_model_dir(entry, target)
+            if missing:
+                raise RuntimeError(f"下载完成但缺少文件：{', '.join(missing)}")
+        if not convert:
+            (target / COMPLETE_MARKER).write_text("ok", encoding="utf-8")
         log.info("模型已下载：%s（下载源 %s）", repo, src)
 
     async def cancel(self, model_id: str) -> None:
@@ -584,7 +767,7 @@ class ModelStore:
             self._remove_entry(model_id)
             self._publish_removed(model_id)
             return
-        entry = ALL_ENTRIES.get(model_id)
+        entry = self.entry(model_id)
         if entry is None:
             raise KeyError(model_id)
         self._remove_entry(model_id)
@@ -595,12 +778,16 @@ class ModelStore:
                 aux in other.aux
                 and other.id != model_id
                 and (self._entry_installed(other.id) or other.id in self._downloads)
-                for other in CATALOG
+                for other in (*CATALOG, *(self.entry(i) for i in self.custom_ids()))
+                if other is not None
             )
             if not still_used:
                 self._remove_entry(aux)
         self._errors.pop(model_id, None)
-        self._publish(self.info(model_id))
+        if model_id.startswith(CUSTOM_PREFIX):
+            self._publish_removed(model_id)  # 不在精选目录中，从列表中消失
+        else:
+            self._publish(self.info(model_id))
 
     async def shutdown(self) -> None:
         for model_id in list(self._downloads):

@@ -11,7 +11,7 @@ from typing import Callable
 import numpy as np
 
 from .. import components
-from ..models.catalog import ALL_ENTRIES, ALIGNER, PREFERENCE
+from ..models.catalog import ALL_ENTRIES, ALIGNER, PREFERENCE, CatalogEntry
 from ..models.store import ModelStore
 from .base import AsrEngine, EngineResult
 
@@ -114,8 +114,12 @@ class EngineManager:
 
     # ------------------------------------------------------------ 模型选择
 
+    def _entry(self, model_id: str) -> CatalogEntry | None:
+        """精选模型或用户自己添加的模型。"""
+        return self.store.entry(model_id)
+
     def usable(self, model_id: str) -> bool:
-        entry = ALL_ENTRIES.get(model_id)
+        entry = self._entry(model_id)
         return (
             entry is not None
             and entry.kind == "asr"  # 翻译大模型不参与语音识别
@@ -128,26 +132,30 @@ class EngineManager:
         """把 'auto' 解析为具体模型；指定模型不可用时报错。"""
         if model_id != "auto":
             if not self.usable(model_id):
-                entry = ALL_ENTRIES.get(model_id)
+                entry = self._entry(model_id)
                 comp = components.manager().missing(entry.engine) if entry is not None else None
                 if comp is not None and self.store.is_installed(model_id):
                     raise NoModelError(f"使用 {entry.name} 需要先安装 {comp.name} 运行组件：请在“模型”页面点击“安装运行组件”")
-                raise NoModelError(f"模型 {model_id} 未安装或不可用")
+                raise NoModelError(f"模型 {entry.name if entry is not None else model_id} 未安装或不可用")
             return model_id
         for candidate in PREFERENCE.get(language, PREFERENCE["auto"]):
             entry = ALL_ENTRIES[candidate]
             if (language == "auto" or language in entry.languages) and self.usable(candidate):
                 return candidate
+        if any(self.usable(i) for i in self.store.custom_ids()):
+            raise NoModelError("自己添加的模型不参与自动选择：请在模型选项中指定它，或在“模型”页面下载推荐的模型")
         raise NoModelError("没有可用的识别模型，请先在“模型”页面下载")
 
     def can_translate(self, model_id: str) -> bool:
-        entry = ALL_ENTRIES.get(model_id)
+        entry = self._entry(model_id)
         return bool(entry and entry.can_translate)
 
     # ------------------------------------------------------------ 加载 / 卸载
 
     def _default_loader(self, model_id: str) -> AsrEngine:
-        entry = ALL_ENTRIES[model_id]
+        entry = self._entry(model_id)
+        if entry is None:
+            raise NoModelError(f"模型 {model_id} 未安装或不可用")
         model_dir = self.store.dir_for(model_id)
         if entry.engine == "faster-whisper":
             from .faster_whisper_engine import FasterWhisperEngine
