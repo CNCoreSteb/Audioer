@@ -24,7 +24,7 @@ A desktop speech-to-text app that runs entirely on your PC: live captions, live 
 - **File transcription** — drop in audio or video files to queue them; cancel, retry or re-run with different settings at any time; word-level timestamps; optionally translate into Chinese / English / Japanese automatically once transcription finishes
 - **Subtitle editor** — edit source text and translation side by side with the player and waveform: split, merge, retime, find & replace, undo / redo
 - **Export** — SRT, bilingual SRT, WebVTT, plain text (optionally timed), JSON with word timestamps
-- **Fully local** — recognition and the built-in translator run on your machine; audio never leaves it, and the backend only accepts local connections
+- **Local by default** — recognition and built-in translation run on your PC and audio is never uploaded, unless you connect an external speech recognition service yourself and choose to use it; the backend only accepts connections from this machine
 - **Built-in translation model** — ships with a llama.cpp inference service: download a curated Index-Translate model in one click or import your own GGUF; or connect a local server (Ollama, LM Studio…) or a cloud API (OpenAI-compatible / DeepL)
 - **Mirror friendly** — switch every download to mainland-China mirrors (ModelScope, TUNA, Aliyun…) in one click, with a speed test to pick the fastest
 
@@ -108,9 +108,18 @@ Under Models → Speech recognition, click “Add your own model”, then enter 
 | Whisper (original transformers format) | Converted automatically; converting needs the Qwen3-ASR dependencies (about 180 MB, installed automatically) |
 | Qwen3-ASR | Used as is, sharing the timestamp aligner with the built-in Qwen3-ASR models |
 
-- Fine-tuned models work in all three formats; merge LoRA adapters into the base model first. Other architectures (wav2vec2, Parakeet…) are not supported yet
+- Fine-tuned models work in all three formats; merge LoRA adapters into the base model first. Other architectures (wav2vec2, Parakeet…) cannot be loaded directly; run them in other software and connect it as described below
 - Local folders are used in place: never copied, changed, or deleted when you remove the model. For repositories that require signing in, download the files yourself and choose the folder
 - Your own models are never picked by “Auto”; select them in the transcription options
+
+**Connecting an external speech recognition service**
+
+Models of any architecture, run by other software or in the cloud, can be used if they offer an OpenAI-compatible transcription endpoint (`/v1/audio/transcriptions`) — vLLM, speaches, whisper.cpp's whisper-server and OpenAI, for example. Under Models → Speech recognition, click “Connect a service”, then enter the API address (usually ending in `/v1`), the model name and an API key if needed. Pick it like any other model:
+
+- Your audio is sent to the service when you use it. The API key is stored encrypted on your PC and only sent to that address
+- Timestamps are used when the service returns them; otherwise (OpenAI's gpt-transcribe, for example) subtitle times are estimated from text length and there is no word highlighting
+- In live transcription, “Show text while you speak” sends about 2 requests per second. It is off by default for addresses outside your local network; when off, text appears after each sentence
+- whisper-server needs the options `--inference-path /v1/audio/transcriptions -l auto` (without `-l auto`, automatic language detection falls back to English)
 
 ## Download sources
 

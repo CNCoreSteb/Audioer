@@ -194,6 +194,32 @@ const ja: Messages = {
     add: '追加',
     added: '{{name}} を追加しました'
   },
+  remoteAsr: {
+    button: '外部サービスに接続',
+    title: '外部の音声認識サービスに接続',
+    editTitle: '外部の音声認識サービスを編集',
+    description:
+      'OpenAI 互換 API を通じて、他のソフトやクラウドで動く音声認識モデルを使います。モデルの種類は問いません。追加後は他のモデルと同じように選べます。',
+    url: 'API アドレス',
+    locked: 'アドレスやモデルを変えるには、新しく接続してからこちらを削除してください',
+    model: 'モデル名',
+    modelPlaceholder: 'サービスでのモデル名',
+    namePlaceholder: 'モデル一覧に表示されます',
+    keyOptional: '不要な場合は空欄',
+    keySaved: '保存済み（空欄なら変更しません）',
+    partials: 'リアルタイム文字起こしで話している途中も表示',
+    partialsHint: '発話 1 秒につき約 2 回リクエストを送ります。従量課金のサービスではオフを推奨します。オフにすると 1 文ごとに表示されます',
+    privacy: 'このサービスを使うと、音声が {{host}} に送信されます',
+    privacyInsecure: 'このサービスを使うと、音声と API キーが暗号化されずに {{host}} に送信されます',
+    test: '接続テスト',
+    ok: '接続できました',
+    okNoTimestamps: '接続できました。このサービスはタイムスタンプを返さないため、字幕の時刻は文字数から推定します',
+    saved: '{{name}} を保存しました',
+    badge: '外部サービス',
+    added: '使用できます',
+    edit: '編集',
+    removeHint: '一覧から外し、保存した API キーを削除します'
+  },
   settings: {
     title: '設定',
     appearance: '外観',

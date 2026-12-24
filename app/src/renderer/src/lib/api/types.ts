@@ -1,4 +1,4 @@
-import type { ApiEvent, CustomModelInfo, CustomModelOptions, CustomModelSource, LlmServerConfig, LlmState, ModelInfo, Segment, Task, TranscriptionOptions } from '@shared/types'
+import type { ApiEvent, CustomModelInfo, CustomModelOptions, CustomModelSource, LlmServerConfig, LlmState, ModelInfo, RemoteServiceOptions, Segment, Task, TranscriptionOptions } from '@shared/types'
 import type { MediaKind } from '@shared/media'
 import type { LiveConfig, LiveEvent, LiveSegment, LiveTranslationSettings, TargetLanguage, TranslatorConfig } from '@shared/realtime'
 
@@ -103,6 +103,13 @@ export interface AudioerApi {
   inspectCustomModel(source: CustomModelSource): Promise<CustomModelInfo>
   /** 添加用户自己的语音识别模型，需要时自动开始下载 / 转换；同一来源重复添加时更新名称、语言等信息 */
   addCustomModel(source: CustomModelSource, options: CustomModelOptions): Promise<ModelInfo>
+  /**
+   * 测试外部语音识别服务（发送 1 秒静音），无法使用时抛出原因。apiKey 为刚填写、尚未保存的 Key，不传则用已保存的。
+   * timestamps：服务是否返回时间戳，没有时字幕时间按字数估算
+   */
+  testRemoteService(service: { baseUrl: string; model: string; apiKey?: string }): Promise<{ timestamps: boolean }>
+  /** 添加外部语音识别服务；同一地址的同一模型重复添加时更新名称、语言等信息 */
+  addRemoteService(service: RemoteServiceOptions): Promise<ModelInfo>
 
   // ---------- 内置推理服务（翻译大模型） ----------
 

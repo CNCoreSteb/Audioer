@@ -7,7 +7,7 @@ import type { MediaKind } from './media'
 import type { TargetLanguage, TranslatorConfig } from './realtime'
 
 export type LanguageCode = 'auto' | 'zh' | 'en' | 'ja'
-export type EngineId = 'faster-whisper' | 'qwen3-asr' | 'hf-transformers' | 'llama.cpp'
+export type EngineId = 'faster-whisper' | 'qwen3-asr' | 'hf-transformers' | 'llama.cpp' | 'openai-api'
 
 export type ModelStatus = 'available' | 'downloading' | 'installed'
 /** asr：语音识别模型；llm：翻译大模型（由内置 llama-server 运行） */
@@ -61,6 +61,22 @@ export interface ModelInfo {
   filePath?: string
   /** 原版 Whisper 尚未转换为 faster-whisper 格式（“下载”时自动转换） */
   needsConversion?: boolean
+  /** 外部语音识别服务（engine 为 openai-api）：没有本地文件，大小与显存为 0 */
+  remote?: RemoteServiceRef
+}
+
+/** 外部语音识别服务（OpenAI 兼容接口）。API Key 加密保存在主进程，不在其中 */
+export interface RemoteServiceRef {
+  /** 接口地址，通常以 /v1 结尾 */
+  baseUrl: string
+  model: string
+  /** 实时转写时边说边出中间结果：每说半秒左右发送一次请求，按请求计费的服务建议关闭 */
+  livePartials: boolean
+}
+
+export interface RemoteServiceOptions extends RemoteServiceRef {
+  name: string
+  languages: TargetLanguage[]
 }
 
 /** 用户自己的语音识别模型的来源：本地文件夹，或仓库（“作者/名称”或模型页面网址） */

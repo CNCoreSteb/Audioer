@@ -1,4 +1,4 @@
-import type { ApiEvent, CustomModelInfo, CustomModelOptions, CustomModelSource, LanguageCode, LlmServerConfig, LlmState, ModelInfo, Segment, Task, TranscriptionOptions, Word } from '@shared/types'
+import type { ApiEvent, CustomModelInfo, CustomModelOptions, CustomModelSource, LanguageCode, LlmServerConfig, LlmState, ModelInfo, RemoteServiceOptions, Segment, Task, TranscriptionOptions, Word } from '@shared/types'
 import { MODEL_CATALOG, recommendedModel, supportsTranslate } from '../models'
 import { uid } from '../format'
 import type { LiveConfig, LiveEvent, TranslatorConfig } from '@shared/realtime'
@@ -308,6 +308,40 @@ export class MockApi implements AudioerApi {
     this.emit({ type: 'model', model })
     await this.downloadModel(model.id)
     return clone(this.models.find((m) => m.id === model.id)!)
+  }
+
+  /** 演示：地址含 bad 的当作连不上，模型名含 transcribe 的当作没有时间戳 */
+  async testRemoteService(service: { baseUrl: string; model: string }): Promise<{ timestamps: boolean }> {
+    if (!/^https?:\/\/./.test(service.baseUrl.trim())) {
+      throw new Error('接口地址要以 http:// 或 https:// 开头，例如 http://127.0.0.1:8000/v1')
+    }
+    await new Promise((r) => setTimeout(r, 300))
+    if (/bad/.test(service.baseUrl)) throw new Error(`无法连接语音识别服务（${service.baseUrl}）：连接被拒绝`)
+    return { timestamps: !/transcribe/.test(service.model) }
+  }
+
+  async addRemoteService(service: RemoteServiceOptions): Promise<ModelInfo> {
+    const baseUrl = service.baseUrl.trim().replace(/\/+$/, '')
+    const existing = this.models.find((m) => m.remote?.baseUrl === baseUrl && m.remote?.model === service.model.trim())
+    const model: ModelInfo = {
+      id: existing?.id ?? uid('custom-'),
+      kind: 'asr',
+      name: service.name.trim() || service.model.trim(),
+      engine: 'openai-api',
+      repo: '',
+      languages: service.languages,
+      recommendedFor: [],
+      sizeMB: 0,
+      vramMB: 0,
+      speed: 0,
+      accuracy: 0,
+      status: 'installed',
+      imported: true,
+      remote: { baseUrl, model: service.model.trim(), livePartials: service.livePartials }
+    }
+    this.models = existing ? this.models.map((m) => (m.id === model.id ? model : m)) : [...this.models, model]
+    this.emit({ type: 'model', model })
+    return clone(model)
   }
 
   async importGguf(path: string): Promise<ModelInfo> {

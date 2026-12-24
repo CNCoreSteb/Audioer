@@ -8,6 +8,7 @@ import { _electron as electron } from 'playwright-core'
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { readdirSync, mkdirSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { makeTestProfile } from './test-profile.mjs'
 
@@ -355,6 +356,55 @@ await repoCard.getByRole('button', { name: '取消' }).click()
 check(await appears(repoCard.getByRole('button', { name: '下载', exact: true })), 'cancelled download can be resumed')
 await shot('09c-own-models')
 await repoCard.getByRole('button', { name: '移除' }).click()
+
+// ---------------- 接入外部语音识别服务：测试连接、去向提示、编辑、加密保存 API Key、移除 ----------------
+const remoteDialog = win.getByTestId('remote-service-dialog')
+const readSecrets = async () => JSON.parse(await readFile(join(profile.dir, 'secrets.json'), 'utf8').catch(() => '{}'))
+/** 等待条件成立（最多 3 秒） */
+const until = async (test) => {
+  for (let i = 0; i < 30; i++) {
+    if (await test()) return true
+    await win.waitForTimeout(100)
+  }
+  return false
+}
+await win.getByRole('button', { name: '接入外部服务' }).click()
+check(await remoteDialog.getByRole('button', { name: '测试连接' }).isDisabled(), 'service needs an address and a model name')
+await remoteDialog.getByLabel('接口地址').fill('http://127.0.0.1:8000/v1')
+await remoteDialog.getByLabel('模型名').fill('sense-voice')
+const partialsSwitch = remoteDialog.getByRole('switch')
+check(
+  (await partialsSwitch.isChecked()) && !(await win.getByTestId('remote-privacy').isVisible()),
+  'local service: live partials on, no privacy notice'
+)
+await remoteDialog.getByLabel('接口地址').fill('https://bad.example.com/v1')
+check(!(await partialsSwitch.isChecked()), 'metered cloud service: live partials off by default')
+check((await win.getByTestId('remote-privacy').innerText()).includes('录音会发送到 bad.example.com'), 'tells where the audio is sent')
+await remoteDialog.getByRole('button', { name: '测试连接' }).click()
+check(await appears(remoteDialog.getByRole('alert')), 'connection failure is explained')
+await remoteDialog.getByLabel('接口地址').fill('https://asr.example.com/v1')
+check(!(await remoteDialog.getByRole('alert').isVisible()), 'editing the address clears the old result')
+await remoteDialog.getByLabel('模型名').fill('demo-transcribe')
+await remoteDialog.getByLabel('名称').fill('我的云端识别')
+await remoteDialog.getByLabel('API Key').fill('sk-smoke-test')
+await remoteDialog.getByRole('button', { name: '测试连接' }).click()
+check(await appears(remoteDialog.getByText(/不提供时间戳/)), 'missing timestamps are pointed out')
+await shot('09d-remote-service')
+await remoteDialog.getByRole('button', { name: '添加', exact: true }).click()
+const serviceCard = cardNamed('我的云端识别')
+check(await appears(serviceCard.getByText('可以使用')), 'service added')
+const savedKeys = Object.entries(await readSecrets()).filter(([k]) => k.startsWith('asr.custom-'))
+check(savedKeys.length === 1 && !savedKeys[0][1].includes('sk-smoke-test'), 'API key stored encrypted')
+await shot('09e-remote-card')
+await serviceCard.getByRole('button', { name: '编辑' }).click()
+check(await remoteDialog.getByLabel('接口地址').isDisabled(), 'address of an added service is fixed')
+check((await remoteDialog.getByLabel('API Key').getAttribute('placeholder')).includes('已保存'), 'saved key is indicated, not shown')
+await remoteDialog.getByLabel('名称').fill('云端识别 2')
+await remoteDialog.getByRole('button', { name: '保存' }).click()
+check(await appears(cardNamed('云端识别 2').getByText('可以使用')), 'service renamed')
+await cardNamed('云端识别 2').getByRole('button', { name: '移除' }).click()
+check(await until(async () => (await cardNamed('云端识别 2').count()) === 0), 'service removed')
+check(await until(async () => !Object.keys(await readSecrets()).some((k) => k.startsWith('asr.'))), 'its API key is deleted too')
 
 // 在实时转写中选用自己的模型，移除后恢复为自动选择
 await win.getByRole('button', { name: '实时' }).first().click()

@@ -1,4 +1,4 @@
-import type { ApiEvent, CustomModelInfo, CustomModelOptions, CustomModelSource, LlmServerConfig, LlmState, ModelInfo, Segment, Task, TranscriptionOptions } from '@shared/types'
+import type { ApiEvent, CustomModelInfo, CustomModelOptions, CustomModelSource, LlmServerConfig, LlmState, ModelInfo, RemoteServiceOptions, Segment, Task, TranscriptionOptions } from '@shared/types'
 import type { LiveConfig, LiveEvent, LiveTranslationSettings, TranslatorConfig } from '@shared/realtime'
 import type { MediaKind } from '@shared/media'
 import { resolveSources } from '@shared/download'
@@ -150,6 +150,14 @@ export class HttpApi implements AudioerApi {
 
   addCustomModel(source: CustomModelSource, options: CustomModelOptions): Promise<ModelInfo> {
     return this.request('POST', `/v1/models/custom?${this.downloadQuery()}`, { ...source, ...options })
+  }
+
+  testRemoteService(service: { baseUrl: string; model: string; apiKey?: string }): Promise<{ timestamps: boolean }> {
+    return this.request('POST', '/v1/models/remote/test', service)
+  }
+
+  addRemoteService(service: RemoteServiceOptions): Promise<ModelInfo> {
+    return this.request('POST', '/v1/models/remote', service)
   }
 
   async cancelDownload(id: string): Promise<void> {

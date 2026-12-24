@@ -78,6 +78,12 @@ export class OfflineApi implements AudioerApi {
   addCustomModel(): Promise<ModelInfo> {
     return Promise.reject(this.wrap())
   }
+  testRemoteService(): Promise<{ timestamps: boolean }> {
+    return Promise.reject(this.wrap())
+  }
+  addRemoteService(): Promise<ModelInfo> {
+    return Promise.reject(this.wrap())
+  }
   importGguf(): Promise<ModelInfo> {
     return Promise.reject(this.wrap())
   }

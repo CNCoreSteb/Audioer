@@ -194,6 +194,32 @@ const en: Messages = {
     add: 'Add',
     added: 'Added {{name}}'
   },
+  remoteAsr: {
+    button: 'Connect a service',
+    title: 'Connect an external speech recognition service',
+    editTitle: 'Edit external speech recognition service',
+    description:
+      'Use a speech recognition model of any architecture, run by other software or in the cloud, through an OpenAI-compatible API. Once added, pick it like any other model.',
+    url: 'API address',
+    locked: 'To change the address or model, connect it as a new service and remove this one',
+    model: 'Model name',
+    modelPlaceholder: 'As named by the service',
+    namePlaceholder: 'Shown in the model list',
+    keyOptional: 'Leave empty if not needed',
+    keySaved: 'Saved; leave empty to keep it',
+    partials: 'Show text while you speak in live transcription',
+    partialsHint: 'Sends about 2 requests per second of speech; best turned off for metered services. When off, text appears after each sentence',
+    privacy: 'When you use this service, your audio is sent to {{host}}',
+    privacyInsecure: 'When you use this service, your audio and API key are sent to {{host}} without encryption',
+    test: 'Test connection',
+    ok: 'Connected',
+    okNoTimestamps: 'Connected. This service does not return timestamps, so subtitle times will be estimated from text length',
+    saved: 'Saved {{name}}',
+    badge: 'External service',
+    added: 'Ready to use',
+    edit: 'Edit',
+    removeHint: 'Removes it from the list and deletes the saved API key'
+  },
   settings: {
     title: 'Settings',
     appearance: 'Appearance',

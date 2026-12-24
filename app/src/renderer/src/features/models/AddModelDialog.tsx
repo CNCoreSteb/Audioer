@@ -13,8 +13,7 @@ import { formatSize } from '@/lib/format'
 import { isElectron } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { useModels } from '@/store/models'
-
-const LANGS = ['zh', 'en', 'ja'] as const
+import { LanguagePicker } from './LanguagePicker'
 
 /**
  * 添加自己的语音识别模型：选择文件夹或填写仓库 → 后端识别格式 → 确认名称、语言等信息 → 添加。
@@ -84,9 +83,6 @@ export function AddModelDialog(props: { open: boolean; onClose: () => void }): R
       setBusy(null)
     }
   }
-
-  const toggleLanguage = (lang: (typeof LANGS)[number]): void =>
-    setOptions((o) => ({ ...o, languages: LANGS.filter((l) => (l === lang) !== o.languages.includes(l)) }))
 
   // 添加后还要做的事：下载、转换、对齐器、运行组件
   const steps = found && [
@@ -175,25 +171,7 @@ export function AddModelDialog(props: { open: boolean; onClose: () => void }): R
                 onChange={(e) => setOptions((o) => ({ ...o, name: e.target.value }))}
               />
             </div>
-            <div className="grid gap-1.5">
-              <Label>{t('addModel.languages')}</Label>
-              <div className="flex gap-1.5">
-                {LANGS.map((l) => (
-                  <Button
-                    key={l}
-                    type="button"
-                    size="sm"
-                    variant={options.languages.includes(l) ? 'default' : 'outline'}
-                    aria-pressed={options.languages.includes(l)}
-                    className="h-7 text-xs"
-                    onClick={() => toggleLanguage(l)}
-                  >
-                    {t(`lang.${l}`)}
-                  </Button>
-                ))}
-              </div>
-              <p className="text-muted-foreground text-xs">{t('addModel.languagesHint')}</p>
-            </div>
+            <LanguagePicker value={options.languages} onChange={(languages) => setOptions((o) => ({ ...o, languages }))} />
             {found.engine === 'faster-whisper' && (
               <label className="flex items-start gap-3">
                 <Switch
