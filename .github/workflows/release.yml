@@ -22,18 +22,21 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
-
-env:
-  # tag 发布时总是构建完整版
-  BUILD_FULL: ${{ startsWith(github.ref, 'refs/tags/') || inputs.full }}
+  contents: read
 
 jobs:
   package:
-    name: 打包 Windows 版本
+    name: 打包（${{ matrix.part }}）
     runs-on: windows-latest
-    # 完整版要压缩约 5 GB 的运行环境两次（7z 便携版 + 安装程序），本机就要约 40 分钟，runner 只有 4 核，留足余量
-    timeout-minutes: 240
+    # 完整版要把约 5 GB 的运行环境压缩两次（便携版与安装程序各约 20 分钟），分到两台机器上同时进行：
+    #   portable  精简版 + 完整便携版
+    #   setup     完整安装版
+    #   lite      只有精简版（手动运行且没有勾选 full）
+    # tag 发布时总是构建完整版
+    strategy:
+      matrix:
+        part: ${{ fromJSON((startsWith(github.ref, 'refs/tags/') || inputs.full) && '["portable", "setup"]' || '["lite"]') }}
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
 
@@ -66,25 +69,51 @@ jobs:
       - name: 安装前端依赖
         working-directory: app
         run: pnpm install --frozen-lockfile
+      # 两台机器检查的是同一份代码，只在其中一台运行；没有通过时另一台随之取消，不会创建 Release
       - name: 类型检查
+        if: matrix.part != 'setup'
         working-directory: app
         run: pnpm typecheck
       - name: 单元测试
+        if: matrix.part != 'setup'
         working-directory: app
         run: pnpm test
 
-      - name: 打包精简版
-        if: env.BUILD_FULL != 'true'
-        working-directory: app
-        run: pnpm dist
       # GitHub 的 runner 位于海外，预装运行环境时直连官方源
-      - name: 打包精简版与完整版
-        if: env.BUILD_FULL == 'true'
+      - name: 打包
         working-directory: app
-        run: pnpm dist:full --mirror=official
+        run: pnpm dist ${{ matrix.part != 'lite' && format('--full={0} --mirror=official', matrix.part) || '' }}
+
+      # 传给下面的 release 任务；手动运行时供下载检查
+      - name: 上传构件
+        uses: actions/upload-artifact@v7
+        with:
+          name: audioer-${{ github.sha }}-${{ matrix.part }}
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && 3 || 1 }}
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: error
+          path: |
+            app/release/Audioer-*-win-x64-*.zip
+            app/release/Audioer-*-win-x64-*.exe
+            app/release/Audioer-*-win-x64-*.7z
+
+  # 全部打包成功后才汇总并创建草稿，草稿中的文件总是齐全的
+  release:
+    name: 校验和与草稿 Release
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: release
+          merge-multiple: true
 
       - name: 生成 SHA-256 校验和
-        working-directory: app/release
+        working-directory: release
         shell: pwsh
         run: |
           Get-ChildItem -File |
@@ -103,11 +132,11 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
-            app/release/Audioer-*-win-x64-lite-portable.zip
-            app/release/Audioer-*-win-x64-lite-setup.exe
-            app/release/Audioer-*-win-x64-full-portable.7z
-            app/release/Audioer-*-win-x64-full-setup.exe
-            app/release/SHA256SUMS.txt
+            release/Audioer-*-win-x64-lite-portable.zip
+            release/Audioer-*-win-x64-lite-setup.exe
+            release/Audioer-*-win-x64-full-portable.7z
+            release/Audioer-*-win-x64-full-setup.exe
+            release/SHA256SUMS.txt
           body: |
             ## 下载哪个？
 
@@ -122,16 +151,3 @@ jobs:
             两种版本都只支持 Windows 10 / 11 x64。语音识别与翻译模型、Qwen3-ASR 运行组件、llama.cpp 推理程序在应用内按需下载，可在“设置 → 下载”中切换国内镜像。
             未做代码签名，首次运行时 Windows SmartScreen 会提示“已保护你的电脑”，点击“更多信息 → 仍要运行”。
             文件的 SHA-256 见 `SHA256SUMS.txt`。
-
-      - name: 上传构件（手动运行）
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v7
-        with:
-          name: audioer-${{ github.sha }}
-          retention-days: 3
-          compression-level: 0
-          path: |
-            app/release/Audioer-*-win-x64-*.zip
-            app/release/Audioer-*-win-x64-*.exe
-            app/release/Audioer-*-win-x64-*.7z
-            app/release/SHA256SUMS.txt

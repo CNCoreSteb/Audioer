@@ -1,6 +1,8 @@
 // 打包 Windows 版本：精简版 / 完整版，各有便携版与安装版。
 //   node scripts/package.mjs                       精简版（首次运行时在线安装运行环境）
 //   node scripts/package.mjs --full                另外生成完整版（预装运行环境，无需安装向导）
+//   node scripts/package.mjs --full=portable       精简版 + 完整便携版；与下一条合起来等于 --full，供 release.yml 在两台机器上
+//   node scripts/package.mjs --full=setup          只生成完整安装版；      同时进行（两次压缩各约 20 分钟）
 //   node scripts/package.mjs --full --mirror=china 预装时使用国内镜像（默认镜像组合见 src/shared/download.ts）；
 //                                                  auto（默认）测速选择，official 直连官方源
 // 两种版本都不预装按需下载的部分：语音识别 / 翻译模型、llama.cpp 推理程序（下载翻译模型时安装）、
@@ -20,7 +22,11 @@ const appDir = resolve(import.meta.dirname, '..')
 const backendDir = resolve(appDir, '..', 'backend')
 const build = join(appDir, 'build')
 const release = join(appDir, 'release')
-const full = process.argv.includes('--full')
+// 要生成的部分：lite 精简版（两种）、portable 完整便携版、setup 完整安装版
+const FULL_PARTS = { '--full': ['lite', 'portable', 'setup'], '--full=portable': ['lite', 'portable'], '--full=setup': ['setup'] }
+const fullArg = process.argv.find((a) => a.startsWith('--full'))
+const parts = fullArg ? FULL_PARTS[fullArg] : ['lite']
+if (!parts) throw new Error(`不支持的参数 ${fullArg}，可用：${Object.keys(FULL_PARTS).join(' ')}`)
 const mirror = process.argv.find((a) => a.startsWith('--mirror='))?.slice('--mirror='.length) ?? 'auto'
 const version = JSON.parse(readFileSync(join(appDir, 'package.json'), 'utf8')).version
 const isWin = process.platform === 'win32'
@@ -98,9 +104,11 @@ console.log(`uv：${uv}（${capture(uv, ['--version'])}）`)
 step('编译（electron-vite build）')
 run('pnpm', ['exec', 'electron-vite', 'build'])
 
-step('electron-builder：便携目录 + 精简安装版')
+const lite = parts.includes('lite')
+step(`electron-builder：便携目录${lite ? ' + 精简安装版' : ''}`)
 rmSync(release, { recursive: true, force: true })
-run('pnpm', ['exec', 'electron-builder', '--win', '--x64', '--publish', 'never'])
+// 不指定目标时按 electron-builder.yml 生成 dir 与 nsis
+run('pnpm', ['exec', 'electron-builder', '--win', ...(lite ? [] : ['dir']), '--x64', '--publish', 'never'])
 
 const unpacked = join(release, 'win-unpacked')
 if (!existsSync(join(unpacked, 'Audioer.exe'))) throw new Error('未找到 release/win-unpacked/Audioer.exe')
@@ -124,11 +132,13 @@ function zipDir(out) {
   console.log(`${out}（${sizeMB(out)} MB）`)
 }
 
-step('精简便携版 zip')
-zipDir(join(release, artifact('lite', 'portable', 'zip')))
+if (lite) {
+  step('精简便携版 zip')
+  zipDir(join(release, artifact('lite', 'portable', 'zip')))
+}
 
 // ---------------------------------------------------------------- 3. 完整版
-if (full) {
+if (fullArg) {
   step(`完整版：预装运行环境（下载源：${mirror}）`)
   const runtime = join(unpacked, 'runtime')
   // 直接调用打包好的程序的安装模式，与用户首次运行时走完全相同的安装逻辑
@@ -154,29 +164,36 @@ if (full) {
   // 完整安装版：用已预装运行环境的目录再做一次 NSIS 安装程序（--prepackaged 跳过重新打包）。
   // 运行环境装在安装目录的 runtime/（exe 旁），主进程优先使用它（src/main/runtime.ts 的 offlineRuntimeDir），不显示安装向导。
   // NSIS 安装程序上限 2 GB：不含 Qwen3-ASR 依赖与 llama.cpp 时压缩后约 1.6 GB（需关闭差分包，见 electron-builder.yml）。
-  // 压缩运行环境较慢（本机约 25 分钟）；electron-builder 自带的 7za 为 32 位版本，实测压缩级别 7 与 9 结果完全相同，调级别无益
-  step('完整安装版')
-  run('pnpm', [
-    'exec', 'electron-builder', '--win', 'nsis', '--x64', '--prepackaged', unpacked, '--publish', 'never',
-    `-c.nsis.artifactName=${artifact('full', 'setup', '${ext}')}`
-  ]) // prettier-ignore
+  // 压缩运行环境较慢（约 20 分钟）；electron-builder 自带的 7za 为 32 位版本，实测压缩级别 7 与 9 结果完全相同，调级别无益
+  if (parts.includes('setup')) {
+    step('完整安装版')
+    // electron-builder 压缩好目录后再把 elevate.exe 加进压缩包，结束时复制一份到目录中。上面生成精简安装版时已经留下一份，
+    // 不先删掉的话，加入就成了替换固实压缩包中的文件，整个包要重新压缩一遍（多花约 20 分钟）
+    rmSync(join(unpacked, 'resources', 'elevate.exe'), { force: true })
+    run('pnpm', [
+      'exec', 'electron-builder', '--win', 'nsis', '--x64', '--prepackaged', unpacked, '--publish', 'never',
+      `-c.nsis.artifactName=${artifact('full', 'setup', '${ext}')}`
+    ]) // prettier-ignore
+  }
 
   // 完整便携版：zip 会超过 2 GB（GitHub Release 单个文件的上限），改用 7z（LZMA2）。
   // 7za 使用 electron-builder 自带的工具（与制作 NSIS 安装程序时相同，首次使用时下载到其缓存目录）
-  step('完整便携版 7z')
-  const builderRequire = createRequire(createRequire(import.meta.url).resolve('electron-builder/package.json'))
-  const { getPath7za } = builderRequire('app-builder-lib/out/toolsets/7zip.js')
-  const out = join(release, artifact('full', 'portable', '7z'))
-  rmSync(out, { force: true })
-  const named = join(release, 'Audioer')
-  renameSync(unpacked, named) // 压缩包内顶层目录为 Audioer/
-  try {
-    run(await getPath7za(), ['a', '-t7z', '-m0=lzma2', '-mx=7', '-mmt=on', '-bso0', '-bsp1', out, 'Audioer'], {
-      cwd: release,
-      shell: false
-    })
-  } finally {
-    renameSync(named, unpacked)
+  if (parts.includes('portable')) {
+    step('完整便携版 7z')
+    const builderRequire = createRequire(createRequire(import.meta.url).resolve('electron-builder/package.json'))
+    const { getPath7za } = builderRequire('app-builder-lib/out/toolsets/7zip.js')
+    const out = join(release, artifact('full', 'portable', '7z'))
+    rmSync(out, { force: true })
+    const named = join(release, 'Audioer')
+    renameSync(unpacked, named) // 压缩包内顶层目录为 Audioer/
+    try {
+      run(await getPath7za(), ['a', '-t7z', '-m0=lzma2', '-mx=7', '-mmt=on', '-bso0', '-bsp1', out, 'Audioer'], {
+        cwd: release,
+        shell: false
+      })
+    } finally {
+      renameSync(named, unpacked)
+    }
   }
 }
 

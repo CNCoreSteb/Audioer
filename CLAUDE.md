@@ -118,7 +118,7 @@ pnpm icons               # 由 resources/icon.svg 与 icon-small.svg 重新生�
   - 基础清单或装过的运行组件清单哈希变化时，主进程不再要求整体重装，而是进入 setup 状态（`install.update`），界面按当前下载源自动在原位置增量更新（`runtime-update.ts` 计划 + `RuntimeInstaller.update`：`uv pip list` 比较已装版本，卸载新清单中没有的包，只安装新增 / 版本变化的包，装过的组件一并更新并改写其标记）；进行中写 `.audioer-runtime-updating`，中断后下次启动继续；失败可重试或“完整重新安装”（装到数据目录）。附带的 Python 换小版本时已装的二进制包不能沿用，需改为整体重装
   - 组件标记格式由后端 `components.py` 定义（主进程更新后按同一格式写入），两边改动时同步
   - llama.cpp 版本（`LLAMA_CPP_BUILD`）变化：后端在 `LlmRuntimeInfo.previousVersion` 报告装过的旧版本，前端 `store/llm.ts` 每次运行自动安装一次新版本并提示结果，装好后后端删除旧版本
-- **CI / 发布**：`.github/workflows/ci.yml` 在推送 dev / main 与 PR 时于 Windows 上跑前端 typecheck + test 与后端 pytest（不装 qwen 可选组）；`release.yml` 在推送 `v*` tag 时校验 tag 与 `app/package.json`、`backend/pyproject.toml` 的版本一致，构建四种产物与 SHA256SUMS.txt 并创建草稿 Release（手动运行只上传构件）。Actions 中的 pnpm / uv 版本固定，升级本地工具链时同步修改
+- **CI / 发布**：`.github/workflows/ci.yml` 在推送 dev / main 与 PR 时于 Windows 上跑前端 typecheck + test 与后端 pytest（不装 qwen 可选组）；`release.yml` 在推送 `v*` tag 时校验 tag 与 `app/package.json`、`backend/pyproject.toml` 的版本一致，在两台机器上同时构建四种产物（`package.mjs --full=portable` 与 `--full=setup`），都成功后生成 SHA256SUMS.txt 并创建草稿 Release（手动运行只上传构件）。Actions 中的 pnpm / uv 版本固定，升级本地工具链时同步修改
 - 许可证 GPL-3.0（根目录 `LICENSE`）；用户文档是根目录 `README.md`（中文）与 `README.en.md`（英文），两份同步修改，截图在 `docs/images/`；开发文档在 `docs/development/`
 
 后端（在 `backend/` 下，一律经 uv）：

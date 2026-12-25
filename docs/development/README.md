@@ -94,6 +94,8 @@ cd app
 pnpm dist                          # 精简版：便携 zip + 安装程序
 pnpm dist:full                     # 另外生成完整版（预装运行环境，会下载约 3 GB）
 pnpm dist:full --mirror=china      # 预装时使用国内镜像；auto（默认）测速选择，official 直连官方源
+pnpm dist --full=portable          # 精简版 + 完整便携版；与下一条合起来等于 dist:full
+pnpm dist --full=setup             # 只生成完整安装版
 ```
 
 产物在 `app/release/`：
@@ -137,7 +139,8 @@ pnpm dist:full --mirror=china      # 预装时使用国内镜像；auto（默认
 
 1. 同时修改 `app/package.json` 与 `backend/pyproject.toml` 的 `version`
 2. 推送 tag：`git tag v<版本> && git push origin v<版本>`（带 `-` 的版本号如 `v0.2.0-beta.1` 标记为预发布）
-3. 流程校验 tag 与版本号一致，运行类型检查与单元测试，构建四种安装包并生成 `SHA256SUMS.txt`，创建**草稿** Release
+3. 流程校验 tag 与版本号一致，运行类型检查与单元测试，构建四种安装包并生成 `SHA256SUMS.txt`，创建**草稿** Release。
+   完整版的运行环境约 5 GB，每压缩一次约 20 分钟：完整安装版（`--full=setup`）与其余三种（`--full=portable`）在两台机器上同时构建，都成功后才汇总创建草稿
 4. 在 Releases 页面检查草稿后手动发布：发布后，1.0.2 及以上版本的应用会在下次检查时（启动时或 6 小时内）提示更新
 
 也可在 Actions 页面手动运行该流程检查打包（只作为构件上传，保留 3 天；勾选“full”才构建完整版）。
