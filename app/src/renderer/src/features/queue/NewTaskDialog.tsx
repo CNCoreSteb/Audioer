@@ -40,8 +40,11 @@ export function NewTaskDialog(): React.JSX.Element {
   const start = async (): Promise<void> => {
     const files = pending
     setPending([])
-    useSettings.getState().setDefaults(options)
-    if (remember) useSettings.getState().set({ skipNewTaskDialog: true })
+    // 没有勾选“记住设置”时只用于这一次，不改动设置中的默认值
+    if (remember) {
+      useSettings.getState().setDefaults(options)
+      useSettings.getState().set({ skipNewTaskDialog: true })
+    }
     const created = await api.createTasks(
       files.map((f) => ({ filePath: f.path, fileName: f.name, kind: f.kind, duration: f.duration })),
       options,

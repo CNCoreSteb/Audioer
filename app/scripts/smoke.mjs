@@ -328,7 +328,14 @@ await app.evaluate(({ dialog }, paths) => {
   dialog.showOpenDialog = async () => ({ canceled: false, filePaths: paths })
 }, [files.find((f) => f.endsWith('.wav')), fakeAvi])
 await win.keyboard.press('Control+o')
+// 改动语言但不勾选“记住设置”：只用于这一次，不改动设置中的默认值
+const savedDefaults = () => win.evaluate(() => JSON.parse(localStorage.getItem('audioer.settings')).state.defaults)
+const defaultsBefore = await savedDefaults()
+await win.getByRole('dialog').getByRole('combobox').first().click()
+await win.getByRole('option', { name: 'English' }).click()
 await win.getByRole('dialog').getByRole('button', { name: /开始转写/ }).click()
+await win.waitForTimeout(300)
+check(JSON.stringify(await savedDefaults()) === JSON.stringify(defaultsBefore), 'options changed for one task do not become the defaults')
 await win.waitForTimeout(500)
 
 await item('clip-not-playable').click()
@@ -394,7 +401,8 @@ const repoCard = cardNamed('whisper-hf-test')
 await repoCard.getByRole('button', { name: '取消' }).click()
 check(await appears(repoCard.getByRole('button', { name: '下载', exact: true })), 'cancelled download can be resumed')
 await shot('09c-own-models')
-await repoCard.getByRole('button', { name: '移除' }).click()
+check((await repoCard.getByRole('button', { name: '移除' }).count()) === 0, 'model downloaded from a repository is deleted, not just unlisted')
+await repoCard.getByRole('button', { name: '删除', exact: true }).click()
 
 // ---------------- 接入外部语音识别服务：测试连接、去向提示、编辑、加密保存 API Key、移除 ----------------
 const remoteDialog = win.getByTestId('remote-service-dialog')

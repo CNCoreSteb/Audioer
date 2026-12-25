@@ -229,8 +229,8 @@ function ModelCard({
   const { t } = useTranslation()
   const converting = m.downloadPhase === 'convert'
   const percent = converting ? 100 : Math.round((m.downloadProgress ?? 0) * 100)
-  // 自己添加的模型：引用本地文件的移除时不删除原文件；从仓库下载的删除已下载的文件
-  const removeLabel = m.imported ? 'models.remove' : 'models.delete'
+  // 引用本地文件的模型与外部服务只是取消登记，称“移除”；会删掉已下载文件的（含自己从仓库添加的）称“删除”
+  const removeLabel = m.imported && (m.remote || m.filePath) ? 'models.remove' : 'models.delete'
   const removeHint = m.remote
     ? t('remoteAsr.removeHint')
     : m.imported
