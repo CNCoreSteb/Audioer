@@ -8,13 +8,15 @@ const updates: LiveTranslationSettings[] = []
 let emit: (e: LiveEvent) => void = () => {}
 const importLiveSession = vi.fn(async (_input: { segments: unknown[] }) => ({ id: 'saved' }))
 const capture = vi.hoisted(() => ({ stopped: 0, recording: null as Blob | null, onStart: () => {} }))
+/** 会话停止时执行：模拟等待剩余结果期间发生的事 */
+const session = vi.hoisted(() => ({ onStop: async (): Promise<void> => {} }))
 vi.mock('@/lib/api', () => ({
   api: {
     importLiveSession,
     startLive: vi.fn(async (config: LiveConfig, onEvent: (e: LiveEvent) => void) => {
       started.push(config)
       emit = onEvent
-      return { sendAudio: () => {}, updateTranslation: (s: LiveTranslationSettings) => updates.push(s), stop: async () => {} }
+      return { sendAudio: () => {}, updateTranslation: (s: LiveTranslationSettings) => updates.push(s), stop: () => session.onStop() }
     })
   }
 }))
@@ -95,6 +97,7 @@ describe('live store: lost connection', () => {
     capture.stopped = 0
     capture.recording = null
     capture.onStart = () => {}
+    session.onStop = async () => {}
   })
 
   const lose = (): void => {
@@ -127,6 +130,30 @@ describe('live store: lost connection', () => {
     emit({ type: 'ended' }) // 正常停止时后端也会发 ended
     await stopping
     expect(useLive.getState().finished).toBeNull()
+  })
+
+  it('keeps a recording when the connection is lost while waiting for the last results', async () => {
+    capture.recording = new Blob(['x'])
+    session.onStop = async () => lose()
+    await useLive.getState().start()
+    await useLive.getState().stop()
+    expect(useLive.getState().finished?.recording).toBe(capture.recording)
+  })
+
+  it('does not count the wait for the last results as recording time', async () => {
+    vi.useFakeTimers()
+    try {
+      session.onStop = () => new Promise((r) => setTimeout(r, 15_000))
+      await useLive.getState().start()
+      emit(final('a'))
+      await vi.advanceTimersByTimeAsync(4_000)
+      const stopping = useLive.getState().stop()
+      await vi.advanceTimersByTimeAsync(15_000)
+      await stopping
+      expect(useLive.getState().finished?.duration).toBeCloseTo(4, 1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('keeps a recording when recognition kept failing, and asks before it is lost', async () => {
@@ -214,6 +241,17 @@ describe('live store: unsaved transcript', () => {
     expect(await leaving).toBe(true)
     expect(importLiveSession.mock.calls[0][0].segments).toHaveLength(1)
     expect(useLive.getState()).toMatchObject({ status: 'idle', finished: null })
+  })
+
+  it('asks when only a partial exists, and does not fail if stopping yields no final', async () => {
+    useLive.getState().clear()
+    await useLive.getState().start()
+    emit({ type: 'partial', text: '正在说的一句话', start: 0 })
+    const leaving = useLive.getState().resolveUnsaved('close')
+    expect(useUnsaved.getState().prompt).toEqual({ kind: 'live', reason: 'close' })
+    answer('save')
+    expect(await leaving).toBe(true) // 后端异常地没有定稿时也不能卡住或报错
+    expect(useLive.getState().status).toBe('idle')
   })
 
   it('saves only once when asked twice, and leaves a newer session alone', async () => {

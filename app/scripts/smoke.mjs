@@ -216,7 +216,7 @@ await shot('13-translated')
 await win.getByRole('button', { name: '更多操作' }).click()
 await win.getByRole('menuitem', { name: '重新转写…' }).click()
 const optionsDialog = win.getByRole('dialog')
-check(await appears(optionsDialog.getByText('将被新的转写结果替换')), 'retranscribe warns about replacing results')
+check(await appears(optionsDialog.getByText('失败或取消时会恢复原来的内容')), 'retranscribe warns that failure or cancellation restores the original content')
 await optionsDialog.locator('[role="combobox"]').first().click()
 await win.getByRole('option', { name: '日本語' }).click()
 await optionsDialog.getByRole('button', { name: '开始转写' }).click()
@@ -238,6 +238,45 @@ await shot('13b-translate-after')
 await optionsDialog.getByRole('button', { name: '开始转写' }).click()
 await win.waitForFunction(() => document.body.innerText.includes('译文：中文'), null, { timeout: 60000 })
 check((await win.locator('p.text-primary\\/90').count()) >= 3, 'translated automatically after transcription')
+
+// 重新转写途中取消：失败恢复机制应保留原来的字幕（这里先改成一句唯一文本，排除碰巧识别出同一句）
+const keptText = '取消恢复检查保留句'
+await win.locator('p.cursor-text').first().click()
+await win.keyboard.press('Control+a')
+await win.keyboard.type(keptText)
+await win.keyboard.press('Enter')
+await win.waitForTimeout(700) // 字幕保存有 600ms 防抖，先让 MockApi 收到这次修改
+await win.getByRole('button', { name: '更多操作' }).click()
+await win.getByRole('menuitem', { name: '重新转写…' }).click()
+await optionsDialog.getByRole('button', { name: '开始转写' }).click()
+await win.locator('section').getByRole('button', { name: '取消任务' }).waitFor({ timeout: 10000 })
+await win.locator('section').getByRole('button', { name: '取消任务' }).click()
+check(await appears(win.locator('section').getByText('已取消重新转写，恢复了原来的字幕')), 'restored cancellation banner shown')
+const keptLine = win.locator('p.cursor-text').filter({ hasText: keptText }) // 波形上的片段里也有同样的文字
+check(await appears(keptLine), 'original subtitles survive cancelling retranscription')
+
+// 重新转写失败（演示数据：名称含 fail 时模拟失败）：字幕同样恢复，侧边栏也看得出失败过，关闭提示后两处一并消失
+const renameItem = async (from, to) => {
+  await openItemMenu(from)
+  await win.getByRole('menuitem', { name: '重命名…' }).click()
+  await nameInput.fill(to)
+  await nameInput.press('Enter')
+  await win.waitForTimeout(300)
+}
+await renameItem('采访（英文）', '采访（英文）-fail.wav')
+await win.getByRole('button', { name: '更多操作' }).click()
+await win.getByRole('menuitem', { name: '重新转写…' }).click()
+await optionsDialog.getByRole('button', { name: '开始转写' }).click()
+const failedBanner = win.locator('section').getByText('重新转写失败，已恢复原来的字幕')
+check(await failedBanner.waitFor({ timeout: 60000 }).then(() => true, () => false), 'failed retranscription is explained')
+check(await keptLine.isVisible(), 'original subtitles survive a failed retranscription')
+const failedItem = item('采访（英文）').getByText('重新转写失败，已恢复原字幕')
+check(await failedItem.isVisible(), 'sidebar shows the failed retranscription')
+await shot('13c-restored')
+await win.locator('section').getByRole('button', { name: '关闭' }).first().click()
+await win.waitForTimeout(200)
+check((await failedBanner.count()) === 0 && (await failedItem.count()) === 0, 'closing the notice clears it everywhere')
+await renameItem('采访（英文）', '采访（英文）.wav')
 
 // 侧边栏拖动调整宽度（保存到设置），双击恢复默认
 const handle = win.getByRole('separator', { name: /拖动调整宽度/ })

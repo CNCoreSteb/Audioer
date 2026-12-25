@@ -66,6 +66,34 @@ describe('access token', () => {
   })
 })
 
+describe('events connection', () => {
+  it('notifies after a reconnect, but not on the first successful connection', async () => {
+    vi.useFakeTimers()
+    const api = new HttpApi(BASE, health)
+    try {
+      const listener = vi.fn()
+      const off = api.onReconnected(listener)
+      FakeSocket.all[0].onopen?.()
+      expect(listener).not.toHaveBeenCalled()
+
+      FakeSocket.all[0].close()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(FakeSocket.all).toHaveLength(2)
+      FakeSocket.all[1].onopen?.()
+      expect(listener).toHaveBeenCalledOnce()
+
+      off()
+      FakeSocket.all[1].close()
+      await vi.advanceTimersByTimeAsync(1000)
+      FakeSocket.all[2].onopen?.()
+      expect(listener).toHaveBeenCalledOnce()
+    } finally {
+      api.dispose()
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('live session connection', () => {
   async function open(): Promise<{ ws: FakeSocket; events: LiveEvent[]; session: { stop(): Promise<void> } }> {
     const api = new HttpApi(BASE, health)
@@ -97,10 +125,19 @@ describe('live session connection', () => {
       await vi.advanceTimersByTimeAsync(20_100)
       await stopping
       expect(events.at(-1)).toMatchObject({ type: 'error', message: expect.stringContaining('20 秒') })
+      expect(events.filter((e) => e.type === 'error')).toHaveLength(1) // 随后主动断开，不再当作断线
       expect(ws.readyState).toBe(3)
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('reports a connection lost after stop but before the remaining results arrived', async () => {
+    const { ws, events, session } = await open()
+    const stopping = session.stop()
+    ws.close() // 后端在识别最后几句时退出
+    await stopping
+    expect(events.map((e) => e.type)).toEqual(['error', 'ended'])
   })
 
   it('does not report closing after a normal stop', async () => {

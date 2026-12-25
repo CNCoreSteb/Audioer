@@ -161,6 +161,8 @@ export const useLive = create<LiveState>()((set, get) => {
     const startedAt = get().startedAt ?? Date.now()
     const recording = (await capture?.stop()) ?? null
     capture = null
+    // 录音到此为止：之后等剩余识别与翻译的时间（外部服务可能要十几秒）不算在时长里
+    const duration = (Date.now() - startedAt) / 1000
     await session?.stop()
     session = null
     const { segments } = get()
@@ -174,7 +176,7 @@ export const useLive = create<LiveState>()((set, get) => {
           ? {
               segments,
               recording,
-              duration: (Date.now() - startedAt) / 1000,
+              duration,
               startedAt,
               language: useSettings.getState().live.language
             }
@@ -281,8 +283,9 @@ export const useLive = create<LiveState>()((set, get) => {
     resolveUnsaved: async (reason) => {
       // 这份记录正在保存时先等它完成（失败或超时则照常询问）
       if (saving && saving.session === get().finished) await withTimeout(saving.done, SAVE_TIMEOUT).catch(() => {})
-      const { status, segments, finished } = get()
-      if (!finished && (status === 'idle' || !(segments.length || (recordingOn && sessionFailed)))) return true
+      const { status, segments, partial, finished } = get()
+      // 只有中间结果时也算有内容：后端收到 stop 会把它定稿，不询问就会直接丢掉这句话
+      if (!finished && (status === 'idle' || !(segments.length || partial?.text.trim() || (recordingOn && sessionFailed)))) return true
       const choice = await askUnsaved({ kind: 'live', reason })
       if (choice !== 'save') return choice === 'discard'
       try {

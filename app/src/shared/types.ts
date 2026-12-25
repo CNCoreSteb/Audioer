@@ -225,6 +225,8 @@ export interface Task {
   finishedAt?: number
   /** 未翻译过时为空（实时会话导入的任务译文直接带在片段里，这里也为空） */
   translation?: TaskTranslation
+  /** 重新转写失败或取消后恢复了原来的字幕；再次转写、保存字幕或开始翻译时清除 */
+  restored?: { reason: 'cancelled' | 'failed'; error?: string }
   /** 自动翻译（options.translateTo）使用的翻译服务：加入队列 / 重新转写时传入的设置（不含 API Key） */
   translator?: TranslatorConfig
 }

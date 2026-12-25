@@ -181,6 +181,30 @@ export function replaceInSegment(segments: Segment[], match: Match, replacement:
   return updateText(segments, s.id, text)
 }
 
+/**
+ * 替换一处后应选中的下一处匹配（segments、matches 都是替换之后的）；没有时为 -1。
+ * 替换后的文字可能仍含有查询词（iphone → iPhone、foo → foobar），这样的匹配要跳过，否则连续替换会一直停在原处、
+ * 越加越长。
+ */
+export function nextMatchAfterReplacement(segments: Segment[], matches: Match[], replaced: Match, replacement: string): number {
+  const position = new Map(segments.map((s, i) => [s.id, i]))
+  const from = position.get(replaced.segmentId) ?? 0
+  const end = replaced.index + replacement.length
+  const isAfter = (m: Match): boolean => {
+    const at = position.get(m.segmentId) ?? 0
+    return at > from || (at === from && m.index >= end)
+  }
+  const insideReplacement = (m: Match): boolean => {
+    const text = segments[position.get(m.segmentId) ?? 0].text
+    for (let at = text.indexOf(replacement); replacement && at >= 0; at = text.indexOf(replacement, at + 1)) {
+      if (at <= m.index && m.index + m.length <= at + replacement.length) return true
+    }
+    return false
+  }
+  const next = matches.findIndex((m) => isAfter(m) && !insideReplacement(m))
+  return next >= 0 ? next : matches.findIndex((m) => !insideReplacement(m))
+}
+
 export function replaceAll(
   segments: Segment[],
   query: string,

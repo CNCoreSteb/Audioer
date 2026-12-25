@@ -43,7 +43,9 @@ export class ApiError extends Error {
 export class HttpApi implements AudioerApi {
   readonly mode = 'http' as const
   private listeners = new Set<(e: ApiEvent) => void>()
+  private reconnectListeners = new Set<() => void>()
   private reconnectDelay = 1000
+  private eventsConnected = false
   private closed = false
 
   constructor(
@@ -74,6 +76,9 @@ export class HttpApi implements AudioerApi {
     this.events = ws
     ws.onopen = () => {
       this.reconnectDelay = 1000
+      // 服务端不会补发断线期间的事件：重连成功后由上层重新拉取列表；第一次连上时本来就同步
+      if (this.eventsConnected) for (const l of this.reconnectListeners) l()
+      this.eventsConnected = true
     }
     ws.onmessage = (msg) => {
       const event = JSON.parse(msg.data as string) as ApiEvent
@@ -89,6 +94,11 @@ export class HttpApi implements AudioerApi {
   subscribe(listener: (event: ApiEvent) => void): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
+  }
+
+  onReconnected(listener: () => void): () => void {
+    this.reconnectListeners.add(listener)
+    return () => this.reconnectListeners.delete(listener)
   }
 
   // ------------------------------------------------------------ REST
@@ -275,7 +285,8 @@ const STOP_TIMEOUT = 20_000
 class WsLiveSession implements LiveSession {
   private ended: Promise<void>
   private resolveEnded!: () => void
-  /** 正常结束：已请求停止，或后端已发完 ended；此后连接关闭不算断线 */
+  /** 已经有了结论：后端已发完 ended，或已通知过断线 / 超时；此后连接关闭不再通知。
+   *  只请求了停止还不算：这时断开说明最后几句没有识别出来，界面要据此保留录音 */
   private finishing = false
   /** 最近一次收到消息的时刻 */
   private lastMessage = 0
@@ -343,7 +354,6 @@ class WsLiveSession implements LiveSession {
   }
 
   async stop(): Promise<void> {
-    this.finishing = true
     if (this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'stop' }))
     // 等后端把剩余的定稿与翻译发完（外部服务较慢时可能积压了几句）；一直没有新的结果则直接断开
     this.lastMessage = Date.now()
@@ -359,6 +369,7 @@ class WsLiveSession implements LiveSession {
       })
     ])
     if (timedOut) {
+      this.finishing = true
       this.onEvent({ type: 'error', message: `超过 ${STOP_TIMEOUT / 1000} 秒没有新的识别结果，最后几句可能没有识别出来` })
     }
     if (this.ws.readyState === WebSocket.OPEN) this.ws.close()

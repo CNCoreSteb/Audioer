@@ -5,7 +5,9 @@ import {
   findIndexAtOrBefore,
   findMatches,
   mergeWithNext,
+  nextMatchAfterReplacement,
   replaceAll,
+  replaceInSegment,
   retime,
   splitSegment,
   updateText,
@@ -118,6 +120,46 @@ describe('find & replace', () => {
     expect(count).toBe(2)
     expect(segments[0].text).toBe('Hi world')
     expect(segments[2].text).toBe('Hi again')
+  })
+
+  const locateAfterReplace = (
+    segments: Segment[],
+    query: string,
+    replacement: string,
+    current: number,
+    caseSensitive = false
+  ): { segments: Segment[]; current: number } => {
+    const matches = findMatches(segments, query, caseSensitive)
+    const updated = replaceInSegment(segments, matches[current], replacement)
+    const next = findMatches(updated, query, caseSensitive)
+    return { segments: updated, current: nextMatchAfterReplacement(updated, next, matches[current], replacement) }
+  }
+
+  it('moves past a replacement that still matches the query', () => {
+    const input: Segment[] = [{ id: 'a', start: 0, end: 1, text: 'iphone one iphone two' }]
+    const out = locateAfterReplace(input, 'iphone', 'iPhone', 0)
+    expect(out.current).toBe(1) // 第一处变成 iPhone 后仍匹配（不区分大小写），不能停在原处
+  })
+
+  it('moves across segments and wraps to the first match after the end', () => {
+    const input: Segment[] = [
+      { id: 'a', start: 0, end: 1, text: 'foo' },
+      { id: 'b', start: 2, end: 3, text: 'xx foo' }
+    ]
+    expect(locateAfterReplace(input, 'foo', 'bar', 0).current).toBe(0) // 第一处不再匹配后列表前移，后一段成为第 0 个
+    expect(locateAfterReplace(input, 'foo', 'bar', 1).current).toBe(0)
+  })
+
+  it('never feeds foo back into foobar on repeated replace clicks', () => {
+    let state: { segments: Segment[]; current: number } = {
+      segments: [{ id: 'a', start: 0, end: 1, text: 'foo and foo' }],
+      current: 0
+    }
+    state = locateAfterReplace(state.segments, 'foo', 'foobar', state.current)
+    expect(state.current).toBe(1)
+    state = locateAfterReplace(state.segments, 'foo', 'foobar', state.current)
+    expect(state.segments[0].text).toBe('foobar and foobar')
+    expect(state.current).toBe(-1) // 两处 replacement 里的 foo 都不能再作为目标，否则 bar 会越加越多
   })
 })
 

@@ -70,7 +70,7 @@ export function ManualDownloadDialog(props: { model: ModelInfo | null; onClose: 
       <DialogContent className="gap-4 sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{t('manual.title', { name: model?.name ?? '' })}</DialogTitle>
-          <DialogDescription>{t('manual.steps')}</DialogDescription>
+          <DialogDescription>{t(model?.kind === 'llm' ? 'manual.stepsLlm' : 'manual.stepsAsr')}</DialogDescription>
         </DialogHeader>
 
         {!entries && !error && (

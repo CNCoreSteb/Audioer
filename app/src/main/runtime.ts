@@ -193,6 +193,18 @@ function dirSizeMB(dir: string): number {
   return total / 2 ** 20
 }
 
+/**
+ * 删除下载缓存。刚下载的大文件常被杀毒软件短暂占用：稍后重试，仍删不掉就留下，只记日志——
+ * 不能因此把已经装好的运行环境当作安装失败，让用户重新下载约 3 GB，也不能盖掉真正的错误。
+ */
+export function removeCache(dir: string, onLog: (line: string) => void): void {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
+  } catch (err) {
+    onLog(`[audioer] 下载缓存没有删除干净，可手动删除：${dir}（${(err as Error).message}）`)
+  }
+}
+
 export class RuntimeInstaller {
   private child: ChildProcess | null = null
   private cancelled = false
@@ -245,8 +257,8 @@ export class RuntimeInstaller {
       onLog(`[audioer] 运行环境已安装到 ${target}`)
     } finally {
       clearInterval(timer)
-      rmSync(cache, { recursive: true, force: true })
-      if (existsSync(staging)) rmSync(staging, { recursive: true, force: true })
+      removeCache(cache, onLog)
+      if (existsSync(staging)) removeCache(staging, onLog)
     }
   }
 
@@ -342,7 +354,7 @@ export class RuntimeInstaller {
       onLog(`[audioer] 运行环境已更新：${target}`)
     } finally {
       clearInterval(timer)
-      rmSync(cache, { recursive: true, force: true })
+      removeCache(cache, onLog)
     }
   }
 

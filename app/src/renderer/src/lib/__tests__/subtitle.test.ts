@@ -18,6 +18,9 @@ describe('textWidth', () => {
     expect(textWidth('ab')).toBe(1)
     expect(textWidth('日本語abc')).toBe(4.5)
   })
+  it('counts full-width punctuation in U+3000..U+303F as 1', () => {
+    expect(textWidth('　、。「」『』【】')).toBe(9)
+  })
 })
 
 describe('wrapCue', () => {
@@ -49,6 +52,18 @@ describe('exports', () => {
   })
   it('VTT has a header', () => {
     expect(toVtt(segments, { maxLineWidth: 0 }).startsWith('WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n开始')).toBe(true)
+  })
+  it('VTT escapes cue text without touching timestamps; SRT stays unchanged', () => {
+    const special = [seg(0, 1, 'A&B <tag> &lt;')]
+    expect(toVtt(special, { maxLineWidth: 0 })).toBe(
+      'WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nA&amp;B &lt;tag&gt; &amp;lt;\n'
+    )
+    expect(toSrt(special, { maxLineWidth: 0 })).toContain('A&B <tag> &lt;')
+  })
+  it('VTT wrapping uses the unescaped width and never breaks an entity', () => {
+    expect(toVtt([seg(0, 1, '<&>')], { maxLineWidth: 2 })).toBe(
+      'WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n&lt;&amp;&gt;\n'
+    )
   })
   it('plain text joins CJK without spaces, Latin with spaces, and breaks paragraphs on long pauses', () => {
     expect(toPlainText([seg(0, 1, '开始'), seg(1.1, 2, '你好。')])).toBe('开始你好。\n')

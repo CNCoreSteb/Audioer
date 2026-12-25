@@ -36,6 +36,25 @@ export function stripExtension(name: string): string {
   return i > 0 ? name.slice(0, i) : name
 }
 
+const WINDOWS_RESERVED_STEM = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
+
+/**
+ * 转成 Windows 可接受的文件名（输入不含目录）。保存对话框不接受禁用字符、结尾空格 / 句点
+ * 与 CON 等保留设备名；截断按 UTF-16 码元计算，并退掉末尾落单的高代理，避免切断emoji等字符。
+ */
+export function sanitizeFileName(name: string, maxLength = 180): string {
+  let clean = name.replace(/[<>:"/\\|?*\x00-\x1f\x7f-\x9f]/g, '_')
+  if (clean.length > maxLength) {
+    clean = clean.slice(0, maxLength)
+    if (/[\uD800-\uDBFF]$/.test(clean)) clean = clean.slice(0, -1)
+  }
+  clean = clean.replace(/[. ]+$/u, '')
+  if (!clean) return 'untitled'
+  // Windows 按第一个句点之前的主名判断保留设备名，因此 CON.txt 同样不可用
+  if (WINDOWS_RESERVED_STEM.test(clean.split('.', 1)[0])) clean = `_${clean}`
+  return clean
+}
+
 export function uid(prefix = ''): string {
   return prefix + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4)
 }

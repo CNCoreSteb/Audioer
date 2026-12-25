@@ -37,6 +37,8 @@ function StatusIcon({ task }: { task: Task }): React.JSX.Element {
     case 'done':
       return isTranslating(task) ? (
         <Loader2 className="text-primary size-3.5 animate-spin" />
+      ) : task.restored?.reason === 'failed' ? (
+        <AlertCircle className="text-destructive size-3.5" />
       ) : (
         <CheckCircle2 className="text-success size-3.5" />
       )
@@ -70,6 +72,8 @@ const TaskItem = memo(function TaskItem({ task, selected }: { task: Task; select
     if (task.detectedLanguage) parts.push(t(`lang.${task.detectedLanguage}`))
     if (task.translation?.status === 'done') parts.push(`→ ${t(`lang.${task.translation.target}`)}`)
     detail = parts.filter(Boolean).join(' · ') || detail
+    // 字幕已恢复、状态仍是完成：这里不提示的话，看着别的任务时不会发现重新转写失败了
+    if (task.restored?.reason === 'failed') detail = t('task.retranscribeFailed')
   }
   if (translating && task.translation) {
     detail = `${t('task.translating', { lang: t(`lang.${task.translation.target}`) })} · ${Math.round(task.translation.progress * 100)}%`
