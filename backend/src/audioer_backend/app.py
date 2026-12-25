@@ -46,7 +46,7 @@ from .llm.server import LlmServerError
 from .llm.service import LlmService
 from .media import supported_formats
 from .models import remote
-from .models.store import ModelStore
+from .models.store import ModelDeleteError, ModelStore
 from .net import WS_PROTOCOL, LocalOnlyMiddleware
 from .schemas import (
     AddCustomModelRequest,
@@ -73,7 +73,7 @@ from .schemas import (
     UpdateTaskRequest,
 )
 from .tasks import TRANSLATE_TIMEOUT, TaskBusyError, TaskManager
-from .translate import BuiltinTranslator, TranslationError, Translator, create_translator
+from .translate import BuiltinTranslator, TranslationError, Translator, create_translator, missing_key_reason
 
 log = logging.getLogger(__name__)
 
@@ -137,9 +137,13 @@ def build_state(
         vad_factory=vad_factory,
         translator_factory=functools.partial(create_translator, llm=llm),
     )
-    # 转写完成后自动翻译：经 state 取工厂与密钥（测试会替换 state.translator_factory，密钥随时由主进程更新）
-    engines.secret = lambda name: state.secrets.get(name)
-    tasks.translator_factory = lambda cfg: state.translator_factory(cfg, state.secrets, timeout=TRANSLATE_TIMEOUT)
+    # 转写完成后自动翻译：经 state 取工厂与密钥（测试会替换 state.translator_factory，密钥随时由主进程更新）。
+    # /v1/secrets 每次整体替换 state.secrets，必须按名称现查，不能把当时的字典传给长期存在的翻译器
+    def secret(name: str) -> str | None:
+        return state.secrets.get(name)
+
+    engines.secret = secret
+    tasks.translator_factory = lambda cfg: state.translator_factory(cfg, secret, timeout=TRANSLATE_TIMEOUT)
     return state
 
 
@@ -355,6 +359,8 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
                 await asyncio.to_thread(state.store.delete, model_id)
         except KeyError:
             raise HTTPException(404, "未知模型")
+        except ModelDeleteError as exc:
+            raise HTTPException(409, str(exc))
 
     # ------------------------------------------------------------ 内置推理服务
 
@@ -466,7 +472,9 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
         """翻译整个任务（覆盖已有译文），进度经 /v1/events 推送。异步接口：翻译协程运行在事件循环中。"""
         _task_or_404(task_id)
         try:
-            translator = state.translator_factory(body.translator, state.secrets, timeout=TRANSLATE_TIMEOUT)
+            translator = state.translator_factory(
+                body.translator, lambda name: state.secrets.get(name), timeout=TRANSLATE_TIMEOUT
+            )
         except TranslationError as exc:
             raise HTTPException(400, str(exc))
         try:
@@ -517,6 +525,10 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
         translator: Translator | None = None
         translator_cfg: TranslatorConfig | None = None
 
+        def secret(name: str) -> str | None:
+            # /v1/secrets 每次整体替换字典；按 state 现查才能在会话进行中换上新 Key
+            return state.secrets.get(name)
+
         def prepare_translator(translation: LiveTranslation, requested: TranslatorConfig | None) -> str | None:
             """按翻译设置准备 translator（开启翻译且用内置模型时立即开始加载模型）。配置有误时返回原因。
 
@@ -533,13 +545,14 @@ def create_app(state: AppState, extra_allowed_clients: frozenset[str] = frozense
                 warmup = None
             translator, translator_cfg = None, cfg
             try:
-                translator = state.translator_factory(cfg, state.secrets)
+                # 实时会话允许先缺 Key：主进程可能尚未下发；之后补上下发，后面的句子即可翻译
+                translator = state.translator_factory(cfg, secret, defer_missing_key=True)
             except TranslationError as exc:
                 return str(exc)
             if isinstance(translator, BuiltinTranslator) and (warmup is None or warmup.done()):
                 # 一开启翻译就加载翻译模型，第一句话说完时模型已就绪
                 warmup = asyncio.create_task(translator.warmup())
-            return None
+            return missing_key_reason(cfg, secret)
 
         try:
             try:

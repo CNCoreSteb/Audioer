@@ -205,6 +205,13 @@ class TaskTranslation(CamelModel):
     error: str | None = None
 
 
+class TaskRestored(CamelModel):
+    """重新转写失败或取消后恢复了原有内容；error 为转写失败原因。"""
+
+    reason: Literal["cancelled", "failed"]
+    error: str | None = None
+
+
 class Task(CamelModel):
     id: str
     file_path: str
@@ -224,6 +231,8 @@ class Task(CamelModel):
     finished_at: int | None = None
     # 未翻译过时为空；实时会话导入的任务译文直接带在片段里，这里也为空
     translation: TaskTranslation | None = None
+    # 重新转写失败或取消后恢复了原有内容；下一次重新转写、编辑或开始翻译时清除
+    restored: TaskRestored | None = None
     # 自动翻译（options.translate_to）使用的翻译服务：加入队列 / 重新转写时由前端传入当时设置中的
     # 翻译服务（不含 API Key，Key 由主进程单独同步给后端）
     translator: TranslatorConfig | None = None

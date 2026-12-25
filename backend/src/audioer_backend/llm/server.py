@@ -28,7 +28,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, AsyncIterator, Callable
+from typing import IO, AsyncIterator, Callable, Coroutine
 
 import httpx
 
@@ -44,6 +44,7 @@ STARTUP_TIMEOUT = 180.0  # 首次从机械硬盘加载大模型可能较慢
 HEALTH_POLL = 0.25
 WATCH_INTERVAL = 1.0
 LOG_TAIL_LINES = 6
+REMOVE_WAIT = 20.0  # 删除模型时最多等进行中的翻译请求多久：与内置翻译单次请求的超时相同
 # 除权重外运行时还要的显存：KV 缓存、循环状态、计算缓冲与 CUDA 上下文
 # （Index-Translate 9B 在上面的上下文与槽位设置下实测约 450 MB，取整）
 RUNTIME_OVERHEAD_MB = 512
@@ -54,6 +55,13 @@ FIT_MARGIN_MB = 1024
 
 class LlmServerError(RuntimeError):
     pass
+
+
+class LlmStoppedError(LlmServerError):
+    """启动被用户打断（停止服务、删除该模型），不是启动失败。"""
+
+    def __init__(self) -> None:
+        super().__init__("翻译模型已被停止")
 
 
 def cuda_free_mb() -> int | None:
@@ -127,6 +135,7 @@ class LlamaServer:
         self._status = "stopped"
         self._error: str | None = None
         self._lock = asyncio.Lock()
+        self._abort = asyncio.Event()  # 见 _abort_starts
         self._leases = 0  # 正在使用当前服务的翻译请求数（见 lease）
         self._unused = asyncio.Event()
         self._unused.set()
@@ -160,6 +169,7 @@ class LlamaServer:
 
     async def update_config(self, idle_seconds: int | None, expose: bool | None, port: int | None) -> None:
         """修改服务设置；运行中则用新设置重启（端口、Key、空闲时间都只在启动时生效）。"""
+        abort = self._abort
         async with self._lock:
             patch = {k: v for k, v in (("idle_seconds", idle_seconds), ("expose", expose), ("port", port)) if v is not None}
             new = self._config.model_copy(update=patch)
@@ -170,7 +180,7 @@ class LlamaServer:
             self._save_config()
             if changed and self._running() and self._model_id is not None:
                 try:
-                    await self._start_locked(self._model_id)
+                    await self._start_locked(self._model_id, abort)
                 except LlmServerError:
                     pass  # 设置已保存；重启失败的原因体现在服务状态里（如端口被占用）
         self._on_change()
@@ -212,12 +222,35 @@ class LlamaServer:
 
     # ------------------------------------------------------------ 启停
 
+    def _abort_starts(self) -> None:
+        """让此刻之前发出的启动请求都作废：正在加载的立即中止，等锁的轮到时不再启动。
+
+        加载期间一直持有锁（最长 STARTUP_TIMEOUT），停止不能只排队等锁。每个请求在等锁之前取得当时的 _abort，
+        这里只发信号；进程与状态仍然只在持有锁时修改。
+        """
+        self._abort.set()
+        self._abort = asyncio.Event()
+
+    async def _unless_aborted(self, work: Coroutine, abort: asyncio.Event) -> None:
+        """等待启动过程中的一步，被 _abort_starts 打断时抛出 LlmStoppedError（不会取消调用方自己的协程）。"""
+        tasks = [asyncio.create_task(work), asyncio.create_task(abort.wait())]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            if abort.is_set():  # 与“刚好加载完”同时发生时以停止为准
+                raise LlmStoppedError
+            await tasks[0]
+        finally:
+            for t in tasks:
+                if not t.cancel() and not t.cancelled():
+                    t.exception()  # 已结束的任务：取走异常，避免“从未取回”的警告
+
     async def ensure(self, model_id: str) -> Endpoint:
         """确保服务以指定模型运行，返回访问地址。首次调用会启动进程并等待模型加载完成。"""
+        abort = self._abort
         async with self._lock:
             if self._running() and self._model_id == model_id and self._endpoint is not None:
                 return self._endpoint
-            await self._start_locked(model_id)
+            await self._start_locked(model_id, abort)
             assert self._endpoint is not None
             return self._endpoint
 
@@ -229,11 +262,13 @@ class LlamaServer:
         """在一次翻译请求期间使用服务（没有以该模型运行时先启动）。
 
         同一时间只运行一个模型：两处使用不同模型时（如文件翻译用 9B、实时翻译用 2B），切换前等正在进行的
-        请求结束，避免互相结束对方的进程导致请求失败。来回切换仍会反复加载模型，只保证结果正确。
+        请求结束，避免互相结束对方的进程导致请求失败。来回切换仍会反复加载模型，只保证结果正确；
+        因此请求另一个模型时也不打断正在进行的加载，否则两边会不断互相打断，谁都用不上。
         """
+        abort = self._abort
         async with self._lock:
             if not (self._running() and self._model_id == model_id and self._endpoint is not None):
-                await self._start_locked(model_id)
+                await self._start_locked(model_id, abort)
             assert self._endpoint is not None
             endpoint = self._endpoint
             # 仍持有锁：从取得地址到计数之间服务不会被切换
@@ -246,11 +281,13 @@ class LlamaServer:
             if self._leases == 0:
                 self._unused.set()
 
-    async def _start_locked(self, model_id: str) -> None:
+    async def _start_locked(self, model_id: str, abort: asyncio.Event) -> None:
+        if abort.is_set():  # 等锁期间用户点了停止
+            raise LlmStoppedError
         model = self.check(model_id)
         if self._running():
             # 切换模型或用新设置重启：等进行中的请求结束（请求都有超时；新请求此时在等锁）
-            await self._unused.wait()
+            await self._unless_aborted(self._unused.wait(), abort)
         await self._stop_process()
         self._model_id = model_id
         self._status, self._error = "starting", None
@@ -296,7 +333,13 @@ class LlamaServer:
         log.info("llama-server 启动中：模型 %s，端口 %s，pid %s", model.id, port, self._proc.pid)
 
         try:
-            await self._wait_healthy(port)
+            await self._unless_aborted(self._wait_healthy(port), abort)
+        except LlmStoppedError:
+            await self._stop_process()
+            self._model_id = None
+            self._status, self._error = "stopped", None
+            self._on_change()
+            raise
         except LlmServerError as exc:
             await self._stop_process()
             self._fail(str(exc))
@@ -423,6 +466,7 @@ class LlamaServer:
         await asyncio.to_thread(self._terminate, proc, handle)
 
     async def stop(self) -> None:
+        self._abort_starts()
         async with self._lock:
             await self._stop_process()
             self._model_id = None
@@ -432,11 +476,15 @@ class LlamaServer:
     async def remove_model(self, model_id: str, delete: Callable[[], None]) -> None:
         """删除翻译模型：持锁停止正在运行的该模型，再在线程池中执行 delete。
 
-        持锁保证删除期间不会有翻译请求把该模型重新启动（它们等到锁释放后会因模型已不存在而失败）；
-        模型正在加载时会先等加载结束再停止。
+        持锁保证删除期间不会有翻译请求把该模型重新启动（它们等到锁释放后会因模型已不存在而失败）。
+        正在加载该模型时先打断加载；正在使用时与切换模型一样，等已发出的请求结束。
         """
+        if self._status == "starting" and self._model_id == model_id:
+            self._abort_starts()
         async with self._lock:
             if self._model_id == model_id:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._unused.wait(), REMOVE_WAIT)
                 await self._stop_process()
                 self._model_id = None
                 self._status, self._error = "stopped", None

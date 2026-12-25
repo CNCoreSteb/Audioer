@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -14,7 +15,7 @@ import pytest
 from audioer_backend.models import sources as sources_mod
 from audioer_backend.models.catalog import ALL_ENTRIES, validate_model_dir
 from audioer_backend.models.downloader import DownloadCancelled, download_file, plan_segments, resolve_url
-from audioer_backend.models.store import COMPLETE_MARKER, ModelStore
+from audioer_backend.models.store import COMPLETE_MARKER, ModelDeleteError, ModelStore
 
 BIG = os.urandom(40 * 2**20 + 12345)  # 大于分段阈值，且不是整 MB
 FILES = {
@@ -158,6 +159,19 @@ def test_skips_complete_files(tmp_path, hub):
     assert hub.requests == []
 
 
+def test_small_download_checks_size_before_replacing(tmp_path):
+    """小文件不经过分段拼接，同样不能把偏短的响应当作完整文件。"""
+    dest = tmp_path / "config.json"
+
+    def handler(request):
+        return httpx.Response(200, content=b"short")
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as c:
+        with pytest.raises(IOError, match="大小不符"):
+            download_file(c, "http://cdn/config.json", dest, 100)
+    assert not dest.exists()
+
+
 @pytest.fixture
 def store(tmp_path, monkeypatch, hub):
     # "test" 模拟 HF 接口，"test-ms" 模拟魔搭；魔搭缺少的模型退回 "test"（代替真实的 hf-mirror）
@@ -225,6 +239,13 @@ def write_model(path: Path) -> None:
         (path / name).write_bytes(data[:64])
 
 
+def write_qwen_model(path: Path, weight: str = "model.safetensors") -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    for name in ("config.json", "preprocessor_config.json", "tokenizer_config.json", "vocab.json", "merges.txt"):
+        (path / name).write_text("{}")
+    (path / weight).write_bytes(b"x")
+
+
 def test_manual_verify_lists_missing_then_installs(store):
     s, _ = store
     entries = s.manual_info("whisper-large-v3-turbo")
@@ -259,18 +280,155 @@ def test_import_links_external_dir_and_delete_keeps_user_files(store, tmp_path):
     assert (external / "model.bin").exists()  # 用户自己的文件不能被删
 
 
+def test_imported_external_folder_missing_is_unavailable_and_recovers(store, tmp_path):
+    """手动导入只登记链接：文件夹被移走后立即不可用，放回原处后自动恢复。"""
+    s, _ = store
+    main = tmp_path / "qwen-main"
+    aux = tmp_path / "qwen-aligner"
+    write_qwen_model(main)
+    write_qwen_model(aux)
+    s.import_dir("qwen3-asr-1.7b", "qwen3-asr-1.7b", str(main))
+    s.import_dir("qwen3-asr-1.7b", "qwen3-forced-aligner-0.6b", str(aux))
+    assert s.is_installed("qwen3-asr-1.7b")
+
+    moved = tmp_path / "main-moved"
+    main.rename(moved)
+    assert not s.is_installed("qwen3-asr-1.7b")
+    reason = s.info("qwen3-asr-1.7b").unavailable_reason
+    assert "文件夹不存在" in reason and str(main) in reason
+    moved.rename(main)
+    assert s.is_installed("qwen3-asr-1.7b")
+
+    moved_aux = tmp_path / "aligner-moved"
+    aux.rename(moved_aux)
+    assert not s.is_installed("qwen3-asr-1.7b")
+    reason = s.info("qwen3-asr-1.7b").unavailable_reason
+    assert "文件夹不存在" in reason and str(aux) in reason
+    moved_aux.rename(aux)
+    assert s.is_installed("qwen3-asr-1.7b")
+
+
+def test_verify_cleans_download_leftovers_in_managed_dir(store):
+    s, _ = store
+    home = Path(s.manual_info("whisper-large-v3-turbo")[0]["dir"])
+    write_model(home)
+    leftovers = [
+        "model.bin.part",
+        "model.bin.part.json",
+        "model.bin.part0",
+        "model.bin.part12",
+        "model.bin.assembling",
+        "sub/weights.safetensors.part3",
+    ]
+    for name in leftovers:
+        path = home / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"partial")
+    keep = home / "notes.part.txt"
+    keep.write_text("不是下载分段", encoding="utf-8")
+
+    assert s.verify("whisper-large-v3-turbo").status == "installed"
+    assert all(not (home / name).exists() for name in leftovers)
+    assert keep.is_file()
+
+
+def test_import_cleans_managed_leftovers_but_never_external_files(store, tmp_path):
+    s, _ = store
+    home = s.home_for("whisper-large-v3-turbo")
+    home.mkdir(parents=True)
+    managed = home / "model.bin.part0"
+    managed.write_bytes(b"partial")
+    external = tmp_path / "external"
+    write_model(external)
+    external_leftover = external / "model.bin.part0"
+    external_leftover.write_bytes("用户文件".encode("utf-8"))
+
+    assert s.import_dir("whisper-large-v3-turbo", "whisper-large-v3-turbo", str(external)).status == "installed"
+    assert not managed.exists()
+    assert external_leftover.read_bytes() == "用户文件".encode("utf-8")  # 外部文件夹一律不动
+
+
+def test_delete_retries_while_file_is_briefly_in_use(store, monkeypatch):
+    s, _ = store
+    home = s.home_for("whisper-large-v3-turbo")
+    write_model(home)
+    (home / COMPLETE_MARKER).write_text("ok")
+    held = open(home / "model.bin", "rb")  # 杀毒 / 索引程序扫描时就是这样占用文件的
+    waits: list[float] = []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        if len(waits) == 2:
+            held.close()
+
+    monkeypatch.setattr("audioer_backend.files.time.sleep", sleep)
+    s.delete("whisper-large-v3-turbo")
+    assert len(waits) == 2 and not home.exists()
+
+
+def test_delete_leaves_model_intact_while_file_stays_in_use(store, monkeypatch):
+    """文件一直被占用：报告失败，模型一个文件都不少、仍可使用，之后可以再次删除。"""
+    s, _ = store
+    home = s.home_for("whisper-large-v3-turbo")
+    write_model(home)
+    (home / COMPLETE_MARKER).write_text("ok")
+    before = sorted(p.name for p in home.iterdir())
+    monkeypatch.setattr("audioer_backend.files.time.sleep", lambda _seconds: None)
+    with open(home / "model.bin", "rb"):
+        with pytest.raises(ModelDeleteError, match="占用.*稍后重试"):
+            s.delete("whisper-large-v3-turbo")
+    assert sorted(p.name for p in home.iterdir()) == before and s.is_installed("whisper-large-v3-turbo")
+
+    s.delete("whisper-large-v3-turbo")
+    assert not home.exists() and not list(s.models_dir.glob(".removed-*"))
+
+
+def test_leftovers_of_removed_dirs_are_purged_on_start(tmp_path):
+    """改名后没能删掉的残留（如仍在运行的 exe）下次启动时清理，不长期占用磁盘。"""
+    leftover = tmp_path / "models" / ".removed-abc"
+    write_model(leftover)
+    ModelStore(tmp_path / "models", publish=lambda _info: None, engine_unavailable_reason=lambda _engine: None)
+    assert not leftover.exists()
+
+
 def test_validate_sharded_safetensors(tmp_path):
     entry = ALL_ENTRIES["qwen3-asr-1.7b"]
     d = tmp_path / "q"
-    d.mkdir()
-    for name in ("config.json", "preprocessor_config.json", "tokenizer_config.json", "vocab.json", "merges.txt"):
-        (d / name).write_text("{}")
-    (d / "model-00001-of-00002.safetensors").write_bytes(b"x")
+    write_qwen_model(d, weight="model-00001-of-00002.safetensors")
+    assert validate_model_dir(entry, d) == ["model.safetensors.index.json"]
     (d / "model.safetensors.index.json").write_text(
         json.dumps({"weight_map": {"a": "model-00001-of-00002.safetensors", "b": "model-00002-of-00002.safetensors"}})
     )
     assert validate_model_dir(entry, d) == ["model-00002-of-00002.safetensors"]
     (d / "model-00002-of-00002.safetensors").write_bytes(b"x")
+    assert validate_model_dir(entry, d) == []
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "不是 json",
+        json.dumps({}),
+        json.dumps({"weight_map": []}),
+        json.dumps({"weight_map": {"a": 1}}),
+    ],
+)
+def test_validate_sharded_safetensors_reports_broken_index(tmp_path, content):
+    entry = ALL_ENTRIES["qwen3-asr-1.7b"]
+    d = tmp_path / "q"
+    write_qwen_model(d, weight="model-00001-of-00002.safetensors")
+    (d / "model.safetensors.index.json").write_text(content)
+    assert validate_model_dir(entry, d) == ["model.safetensors.index.json（已损坏，请重新下载）"]
+
+
+def test_validate_single_file_safetensors_does_not_require_index(tmp_path):
+    entry = ALL_ENTRIES["qwen3-asr-1.7b"]
+    d = tmp_path / "q"
+    write_qwen_model(d)
+    assert validate_model_dir(entry, d) == []
+    # openai/whisper-large-v3 等仓库除 model.safetensors 外还附带一套 fp32 分片，索引是另一个名字
+    (d / "model.fp32-00001-of-00002.safetensors").write_bytes(b"x")
+    (d / "model.safetensors.index.fp32.json").write_text("{}")
     assert validate_model_dir(entry, d) == []
 
 
@@ -390,7 +548,9 @@ def test_download_process_exits_with_backend(tmp_path):
     script.write_text(code, encoding="utf-8")
     beat = tmp_path / "beat"
     root = Path(__file__).resolve().parent.parent
-    r = subprocess.run([sys.executable, str(script), str(beat)], cwd=root, env={**os.environ, "PYTHONPATH": str(root)}, timeout=60)
+    # 子进程也要优先使用当前克隆的 src：uv 环境中的可编辑安装可能指向另一个克隆
+    pythonpath = os.pathsep.join((str(root), str(root / "src"), os.environ.get("PYTHONPATH", "")))
+    r = subprocess.run([sys.executable, str(script), str(beat)], cwd=root, env={**os.environ, "PYTHONPATH": pythonpath}, timeout=60)
     assert r.returncode == 3
     time.sleep(1)
     size = beat.stat().st_size

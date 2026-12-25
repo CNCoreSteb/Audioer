@@ -121,6 +121,44 @@ def encode(path, layouts=("stereo",), seconds=20, rate=48000, codec="aac", fmt=N
     path.write_bytes(b"".join((path.parent / f"{path.name}.{i}").read_bytes() for i in range(len(layouts))))
 
 
+def encode_two_audio_tracks(path, seconds=2, rate=48000):
+    """生成两条音轨的 MKV：第一条静音，第二条 880 Hz 并标记为默认音轨。"""
+    import av
+    from av.stream import Disposition
+
+    with av.open(str(path), "w", format="matroska") as out:
+        streams = [out.add_stream("aac", rate=rate, layout="mono") for _ in range(2)]
+        streams[0].disposition = Disposition(0)
+        streams[1].disposition = Disposition.default
+        for start in range(0, rate * seconds, 1024):
+            n = min(1024, rate * seconds - start)
+            t = (np.arange(n) + start) / rate
+            for index, stream in enumerate(streams):
+                samples = 0.5 * np.sin(2 * np.pi * 880 * t) if index == 1 else np.zeros(n)
+                frame = av.AudioFrame.from_ndarray(samples.astype(np.float32)[None, :], format="fltp", layout="mono")
+                frame.sample_rate = rate
+                frame.pts = start
+                out.mux(stream.encode(frame))
+        for stream in streams:
+            out.mux(stream.encode(None))
+
+
+def test_decodes_default_audio_track(tmp_path):
+    """多音轨视频优先解容器标记的默认音轨；第一条静音、第二条有声，选错会很明显。"""
+    import av
+    from av.stream import Disposition
+
+    path = tmp_path / "two-tracks.mkv"
+    encode_two_audio_tracks(path)
+    with av.open(str(path)) as container:  # 顺便确认当前 PyAV 写出 / 读回 disposition 的方式
+        assert not container.streams.audio[0].disposition & Disposition.default
+        assert container.streams.audio[1].disposition & Disposition.default
+
+    audio = PyAVHandler().decode(path)
+    assert len(audio) / 16000 == pytest.approx(2, abs=0.3)
+    assert np.max(np.abs(audio)) > 0.1
+
+
 def onsets(audio):
     """每次响起的时刻（秒）。"""
     level = np.abs(audio[: len(audio) // 1600 * 1600]).reshape(-1, 1600).max(axis=1) > 0.1

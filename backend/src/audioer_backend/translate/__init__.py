@@ -9,10 +9,12 @@ from __future__ import annotations
 import logging
 import re
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import httpx
 
+from ..models.remote import is_local_network
 from ..schemas import TranslatorConfig
 from .profiles import GlossaryTerm, PromptInput, TranslationProfile, get_profile, match_profile, relevant_terms
 
@@ -49,9 +51,12 @@ class Translator(ABC):
 def clean_output(text: str) -> str:
     """去掉思考过程（含未闭合的 <think> 开头）、包裹引号和多余空白。"""
     text = _THINK.sub("", text)
-    if "</think>" in text:  # 只有结束标记：之前的都是思考内容
-        text = text.split("</think>", 1)[1]
-    text = text.strip().removeprefix("<think>").strip()
+    # 模型输出被截断时会留下没有结束标记的 <think>：从它到末尾都是推理内容，不能当作译文
+    text = re.sub(r"<think>.*\Z", "", text, flags=re.DOTALL | re.IGNORECASE)
+    end = re.search(r"</think>", text, re.IGNORECASE)
+    if end is not None:  # 只有结束标记（开头的 <think> 由模板预填）：之前的都是思考内容
+        text = text[end.end() :]
+    text = text.strip()
     if len(text) >= 2 and _QUOTE_PAIRS.get(text[0]) == text[-1]:
         text = text[1:-1].strip()
     return text
@@ -62,25 +67,35 @@ class OpenAICompatibleTranslator(Translator):
         self,
         base_url: str,
         model: str,
-        api_key: str | None = None,
+        api_key: str | Callable[[], str | None] | None = None,
         timeout: float = 20.0,
         transport: httpx.AsyncBaseTransport | None = None,  # 测试注入
         *,
         profile: TranslationProfile | None = None,
         glossary: list[GlossaryTerm] | None = None,
-        trust_env: bool = True,  # 访问内置服务（回环地址）时为 False，不走系统代理
+        trust_env: bool | None = None,  # 默认按地址判断；访问内置服务时显式传 False，不走系统代理
+        missing_key_error: str | None = None,  # 云端服务必须带 Key；本地服务可为空
     ) -> None:
         if not model:
             raise TranslationError("未配置翻译模型名称")
         self.model = model
         self.profile = profile or get_profile("generic")
         self.glossary = glossary or []
-        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        # 每次请求时再取 Key：会话或翻译进行中更换 Key 后立即生效，也不抓住 /v1/secrets 替换前的旧字典
+        self._api_key = api_key if callable(api_key) else lambda: api_key
+        self._missing_key_error = missing_key_error
         self._client = httpx.AsyncClient(
-            base_url=base_url.rstrip("/"), headers=headers, timeout=timeout, transport=transport, trust_env=trust_env
+            base_url=base_url.rstrip("/"),
+            timeout=timeout,
+            transport=transport,
+            trust_env=not is_local_network(base_url) if trust_env is None else trust_env,
+            follow_redirects=False,  # Key 只能发给用户填写的地址
         )
 
     async def translate(self, text: str, *, source: str | None, target: str, context: list[str]) -> str:
+        key = (self._api_key() or "").strip()
+        if self._missing_key_error is not None and not key:
+            raise TranslationError(self._missing_key_error)
         prompt = PromptInput(
             text=text,
             source=source,
@@ -98,7 +113,11 @@ class OpenAICompatibleTranslator(Translator):
             **self.profile.request_extra,
         }
         try:
-            resp = await self._client.post("/chat/completions", json=payload)
+            resp = await self._client.post(
+                "/chat/completions", json=payload, headers={"Authorization": f"Bearer {key}"} if key else None
+            )
+        except UnicodeEncodeError as exc:
+            raise TranslationError("API Key 含有无效字符（如全角字符或中文），请重新填写") from exc
         except (httpx.HTTPError, httpx.InvalidURL) as exc:
             raise TranslationError(f"无法连接翻译服务：{exc}") from exc
         if resp.status_code >= 400:
@@ -171,26 +190,34 @@ class BuiltinTranslator(Translator):
 
 
 class DeepLTranslator(Translator):
-    def __init__(self, api_key: str, timeout: float = 15.0, transport: httpx.AsyncBaseTransport | None = None) -> None:
-        if not api_key:
+    def __init__(
+        self,
+        api_key: str | Callable[[], str | None],
+        timeout: float = 15.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        if not callable(api_key) and not api_key:
             raise TranslationError("未设置 DeepL API Key")
-        # 免费版 Key 以 :fx 结尾，使用独立域名
-        host = "https://api-free.deepl.com" if api_key.endswith(":fx") else "https://api.deepl.com"
-        self._client = httpx.AsyncClient(
-            base_url=host,
-            headers={"Authorization": f"DeepL-Auth-Key {api_key}"},
-            timeout=timeout,
-            transport=transport,
-        )
+        # 每次请求时再取 Key；免费版（:fx）与 Pro 的域名也随之切换
+        self._api_key = api_key if callable(api_key) else lambda: api_key
+        self._client = httpx.AsyncClient(timeout=timeout, transport=transport, follow_redirects=False)
 
     async def translate(self, text: str, *, source: str | None, target: str, context: list[str]) -> str:
+        key = (self._api_key() or "").strip()
+        if not key:
+            raise TranslationError("未设置 DeepL API Key")
+        host = "https://api-free.deepl.com" if key.endswith(":fx") else "https://api.deepl.com"
         data: dict = {"text": [text], "target_lang": DEEPL_TARGET.get(target, target.upper())}
         if source in DEEPL_SOURCE:
             data["source_lang"] = DEEPL_SOURCE[source]
         if context:
             data["context"] = " ".join(context)
         try:
-            resp = await self._client.post("/v2/translate", json=data)
+            resp = await self._client.post(
+                f"{host}/v2/translate", json=data, headers={"Authorization": f"DeepL-Auth-Key {key}"}
+            )
+        except UnicodeEncodeError as exc:
+            raise TranslationError("API Key 含有无效字符（如全角字符或中文），请重新填写") from exc
         except httpx.HTTPError as exc:
             raise TranslationError(f"无法连接 DeepL：{exc}") from exc
         if resp.status_code >= 400:
@@ -206,29 +233,52 @@ def secret_key_for(provider: str) -> str:
     return f"translation.{provider}.apiKey"
 
 
+def _lookup(secrets: dict[str, str] | Callable[[str], str | None]) -> Callable[[str], str | None]:
+    """统一密钥来源。实时 / 任务翻译传入按名称查询的函数，避免抓住 /v1/secrets 替换前的旧字典。"""
+    return secrets if callable(secrets) else lambda name: secrets.get(name)
+
+
+def missing_key_reason(
+    cfg: TranslatorConfig, secrets: dict[str, str] | Callable[[str], str | None]
+) -> str | None:
+    """云端翻译当前缺少 API Key 时的原因；其他配置或已有 Key 时为 None。"""
+    if cfg.engine != "cloud":
+        return None
+    message = "未设置 DeepL API Key" if cfg.provider == "deepl" else "未设置云端翻译 API Key"
+    return None if (_lookup(secrets)(secret_key_for(cfg.provider)) or "").strip() else message
+
+
 def create_translator(
     cfg: TranslatorConfig,
-    secrets: dict[str, str],
+    secrets: dict[str, str] | Callable[[str], str | None],
     timeout: float | None = None,
     llm: LlmService | None = None,
+    *,
+    defer_missing_key: bool = False,
 ) -> Translator:
     """按配置创建翻译器；配置有误时一律抛出 TranslationError（中文原因）。
 
     timeout：单次请求超时（秒），不传则用各实现的默认值（实时翻译要求快速失败）。
     llm：内置推理服务（engine="builtin" 时必需）。DeepL 不支持术语表，glossary 对其无效。
+    defer_missing_key：实时会话使用——Key 可能尚未由主进程下发，先创建翻译器，每次请求时再读取；
+    文件任务与手动翻译不传，缺 Key 仍在这里立即报错。
     """
     # 地址与 Key 是用户手填的，HTTP 客户端在创建时就会解析它们并抛出各自的异常；
     # 调用方只处理 TranslationError，漏掉会中断转写队列或实时会话
     try:
-        return _create_translator(cfg, secrets, timeout, llm)
-    except httpx.InvalidURL as exc:
-        raise TranslationError(f"翻译服务地址无效（{cfg.base_url}）：{exc}") from exc
-    except UnicodeEncodeError as exc:
+        return _create_translator(cfg, secrets, timeout, llm, defer_missing_key)
+    except UnicodeEncodeError as exc:  # 属于 ValueError，须在它之前处理
         raise TranslationError("API Key 含有无效字符（如全角字符或中文），请重新填写") from exc
+    except (httpx.InvalidURL, ValueError) as exc:  # ValueError：判断是否内网时 urlsplit 拒绝的地址（如 http://[abc）
+        raise TranslationError(f"翻译服务地址无效（{cfg.base_url}）：{exc}") from exc
 
 
 def _create_translator(
-    cfg: TranslatorConfig, secrets: dict[str, str], timeout: float | None, llm: LlmService | None
+    cfg: TranslatorConfig,
+    secrets: dict[str, str] | Callable[[str], str | None],
+    timeout: float | None,
+    llm: LlmService | None,
+    defer_missing_key: bool,
 ) -> Translator:
     llm_timeout = OPENAI_TIMEOUT if timeout is None else timeout
     glossary = [GlossaryTerm(g.source, g.target) for g in cfg.glossary]
@@ -250,14 +300,28 @@ def _create_translator(
 
     profile = get_profile(override or match_profile(cfg.model))
     if cfg.engine == "local":
-        return OpenAICompatibleTranslator(
-            cfg.base_url, cfg.model, timeout=llm_timeout, profile=profile, glossary=glossary
-        )
-    api_key = secrets.get(secret_key_for(cfg.provider))
+        return OpenAICompatibleTranslator(cfg.base_url, cfg.model, timeout=llm_timeout, profile=profile, glossary=glossary)
+
+    missing = missing_key_reason(cfg, secrets)
+    if missing is not None and not defer_missing_key:
+        raise TranslationError(missing)
+    name = secret_key_for(cfg.provider)
+    lookup = _lookup(secrets)
+
+    def api_key() -> str | None:
+        return lookup(name)
+
+    current = (api_key() or "").strip()
+    if current:
+        httpx.Headers({"Authorization": f"Bearer {current}"})  # 尽早发现无法编码的 Key；值本身不进错误信息
     if cfg.provider == "deepl":
-        return DeepLTranslator(api_key or "", timeout=DEEPL_TIMEOUT if timeout is None else timeout)
-    if not api_key:
-        raise TranslationError("未设置云端翻译 API Key")
+        return DeepLTranslator(api_key, timeout=DEEPL_TIMEOUT if timeout is None else timeout)
     return OpenAICompatibleTranslator(
-        cfg.base_url, cfg.model, api_key, timeout=llm_timeout, profile=profile, glossary=glossary
+        cfg.base_url,
+        cfg.model,
+        api_key,
+        timeout=llm_timeout,
+        profile=profile,
+        glossary=glossary,
+        missing_key_error="未设置云端翻译 API Key",
     )

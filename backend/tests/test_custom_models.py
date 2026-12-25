@@ -15,7 +15,7 @@ from audioer_backend.models import custom
 from audioer_backend.models.catalog import ALIGNER
 from audioer_backend.models.ct2 import Ct2Error, read_whisper_shape
 from audioer_backend.models.custom import CustomModelError, detect, detect_dir, parse_repo, select_files
-from audioer_backend.models.store import COMPLETE_MARKER
+from audioer_backend.models.store import COMPLETE_MARKER, ModelDeleteError
 from tests import test_models
 from tests.test_models import hub, store  # noqa: F401 - pytest 夹具
 
@@ -217,6 +217,22 @@ async def test_missing_folder_is_reported(store, tmp_path):  # noqa: F811
     s.delete(info.id)  # 仍可移除
 
 
+async def test_missing_linked_aligner_makes_custom_qwen_unavailable(store, tmp_path):  # noqa: F811
+    s, _ = store
+    folder = write(tmp_path / "qwen-ft", QWEN_CONFIG, QWEN_FILES)
+    info = await s.add_custom(str(folder), None, languages=["zh"])
+    aligner = write(tmp_path / "aligner", QWEN_CONFIG, QWEN_FILES)
+    s.import_dir("qwen3-asr-1.7b", ALIGNER.id, str(aligner))
+    assert s.is_installed(info.id)
+
+    moved = tmp_path / "aligner-moved"
+    aligner.rename(moved)
+    assert not s.is_installed(info.id)
+    assert "文件夹不存在" in s.info(info.id).unavailable_reason
+    moved.rename(aligner)
+    assert s.is_installed(info.id)
+
+
 async def test_local_qwen_downloads_only_the_aligner(store, tmp_path, monkeypatch):  # noqa: F811
     s, _ = store
     monkeypatch.setattr(components, "_manager", components.ComponentManager(components=()))
@@ -240,6 +256,24 @@ async def test_local_qwen_downloads_only_the_aligner(store, tmp_path, monkeypatc
     assert s.is_installed(info.id)
     s.delete(info.id)
     assert not s._entry_installed(ALIGNER.id)
+
+
+async def test_custom_model_stays_listed_when_aligner_cannot_be_removed(store, tmp_path, monkeypatch):  # noqa: F811
+    """对齐器被占用而删不掉：模型仍在列表中，之后可以再次删除，不会只剩一个没人用的对齐器。"""
+    s, _ = store
+    folder = write(tmp_path / "qwen-ft", QWEN_CONFIG, QWEN_FILES)
+    info = await s.add_custom(str(folder), None, languages=["zh"])
+    aligner_home = s.home_for(ALIGNER.id)
+    aligner_home.mkdir(parents=True, exist_ok=True)
+    (aligner_home / COMPLETE_MARKER).write_text("ok")
+    monkeypatch.setattr("audioer_backend.files.time.sleep", lambda _seconds: None)
+    with open(aligner_home / COMPLETE_MARKER, "rb"):
+        with pytest.raises(ModelDeleteError, match="稍后重试"):
+            s.delete(info.id)
+    assert s.is_installed(info.id)
+
+    s.delete(info.id)
+    assert s.entry(info.id) is None and not aligner_home.exists()
 
 
 # ---------------------------------------------------------------- 从仓库下载、转换

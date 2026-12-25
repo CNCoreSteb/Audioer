@@ -91,6 +91,22 @@ async def test_install_downloads_verifies_and_extracts(tmp_path, served_zip):
     assert rt.info().status == "missing"
 
 
+def test_remove_reports_files_in_use_and_can_be_retried(tmp_path, monkeypatch):
+    """文件一直被占用：报告失败，推理程序保持完整（不会删了一半却仍显示已安装），之后可以再次卸载。"""
+    rt, _ = make_runtime(tmp_path, "http://x", "0" * 64, 1)
+    rt.install_dir.mkdir(parents=True)
+    (rt.install_dir / SERVER_EXE).write_bytes(b"exe")
+    (rt.install_dir / COMPLETE_MARKER).write_text(LLAMA_CPP_BUILD, encoding="utf-8")
+    monkeypatch.setattr("audioer_backend.files.time.sleep", lambda _seconds: None)
+    with open(rt.install_dir / SERVER_EXE, "rb"):
+        with pytest.raises(RuntimeError, match="其他程序占用"):
+            rt.remove()
+    assert rt.info().status == "installed" and (rt.install_dir / COMPLETE_MARKER).is_file()
+
+    rt.remove()
+    assert rt.info().status == "missing" and not rt.install_dir.exists()
+
+
 async def test_previous_version_is_reported_and_removed_after_upgrade(tmp_path, served_zip):
     url, sha, size = served_zip
     rt, _ = make_runtime(tmp_path, url, sha, size)

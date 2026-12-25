@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from audioer_backend.llm.runtime import LlamaRuntime
-from audioer_backend.llm.server import LlamaServer, LlmServerError, ServedModel
+from audioer_backend.llm.server import LlamaServer, LlmServerError, LlmStoppedError, ServedModel
 from audioer_backend.translate import BuiltinTranslator, TranslationError
 from audioer_backend.translate.profiles import GlossaryTerm
 
@@ -212,16 +212,19 @@ async def test_remove_model_stops_server_and_unknown_model_is_rejected(tmp_path,
         await server.shutdown()
 
 
-async def test_remove_model_while_loading_waits_then_stops(tmp_path, monkeypatch):
-    """加载中删除：等加载结束后停止并删除，不会留下运行着已删除模型的进程。"""
-    server, _ = make_server(tmp_path, monkeypatch, FAKE_LLAMA_LOAD_SECONDS="1")
+async def test_remove_model_while_loading_interrupts_and_stops(tmp_path, monkeypatch):
+    """加载中删除：及时打断加载并结束进程，已删除的模型不会继续占用显存。"""
+    server, _ = make_server(tmp_path, monkeypatch, FAKE_LLAMA_LOAD_SECONDS="60")
     try:
         loading = asyncio.create_task(server.ensure("a"))
-        while server.info().status != "starting":
+        while server._proc is None:
             await asyncio.sleep(0.02)
-        await server.remove_model("a", lambda: None)
-        await loading  # 加载本身正常完成，随后被删除流程停止
-        assert server.info().status == "stopped" and server._proc is None
+        proc = server._proc
+        await asyncio.wait_for(server.remove_model("a", lambda: None), 5)
+        with pytest.raises(LlmStoppedError):
+            await loading
+        assert server.info().status == "stopped" and server.info().error is None
+        assert server._proc is None and proc.poll() is not None
     finally:
         await server.shutdown()
 
@@ -246,6 +249,136 @@ async def test_cancelled_start_kills_process(tmp_path, monkeypatch):
         monkeypatch.setenv("FAKE_LLAMA_LOAD_SECONDS", "0")
         await server.ensure("a")
         assert server.info().status == "running"
+    finally:
+        await server.shutdown()
+
+
+async def test_stop_during_loading_interrupts_waiters_without_cancelling_or_restarting(tmp_path, monkeypatch):
+    """停止加载：发起加载与排在锁后的翻译请求都得到明确错误，而不是被取消或悬挂；停止后新请求仍可启动。"""
+    server, _ = make_server(tmp_path, monkeypatch, FAKE_LLAMA_LOAD_SECONDS="60")
+
+    async def use_model() -> None:
+        async with server.lease("a"):
+            pass
+
+    try:
+        loading = asyncio.create_task(server.ensure("a"))
+        while server._proc is None:
+            await asyncio.sleep(0.02)
+        proc = server._proc
+        waiting = asyncio.create_task(use_model())
+        await asyncio.sleep(0)  # 让 waiting 进入锁等待；它排队在 stop 前，不能之后又自动启动模型
+        await asyncio.wait_for(server.stop(), 5)
+        with pytest.raises(LlmStoppedError, match="停止"):
+            await loading
+        with pytest.raises(LlmStoppedError, match="停止"):
+            await waiting
+        assert not loading.cancelled() and not waiting.cancelled()  # 没有把调用方自己的协程取消掉
+        assert server.info().status == "stopped" and server.info().error is None
+        assert server._proc is None and proc.poll() is not None
+        monkeypatch.setenv("FAKE_LLAMA_LOAD_SECONDS", "0")
+        await server.ensure("a")
+        assert server.info().status == "running"
+    finally:
+        await server.shutdown()
+
+
+async def test_stop_racing_load_completion_wins(tmp_path, monkeypatch):
+    """停止与“刚好加载完成”同时发生：最终结果仍是 stopped，而不是 running。"""
+    server, _ = make_server(tmp_path, monkeypatch)
+    stopping: list[asyncio.Task] = []
+
+    async def healthy(port: int) -> None:
+        # 下一轮事件循环就“加载完成”，stop 也在这一轮发出信号
+        stopping.append(asyncio.create_task(server.stop()))
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(server, "_wait_healthy", healthy)
+    try:
+        with pytest.raises(LlmStoppedError, match="停止"):
+            await server.ensure("a")
+        assert stopping
+        await asyncio.wait_for(stopping[0], 5)
+        assert server.info().status == "stopped" and server.info().error is None and server._proc is None
+    finally:
+        await server.shutdown()
+
+
+async def test_request_for_other_model_does_not_abort_loading(tmp_path, monkeypatch):
+    """文件翻译用 9B、实时翻译用 2B：加载中请求另一个模型时排队等候，不打断，否则两边互相打断谁都加载不完。"""
+    server, _ = make_server(tmp_path, monkeypatch, FAKE_LLAMA_LOAD_SECONDS="0.5")
+    served: list[str] = []
+
+    async def use(model_id: str) -> None:
+        async with server.lease(model_id) as endpoint:
+            served.append(endpoint.model)
+
+    try:
+        first = asyncio.create_task(use("a"))
+        while server._proc is None:
+            await asyncio.sleep(0.02)
+        await asyncio.gather(first, use("b"))
+        assert served == ["a", "b"]
+    finally:
+        await server.shutdown()
+
+
+async def test_stop_interrupts_switch_waiting_for_running_request(tmp_path, monkeypatch):
+    """切换正在等在途请求时也能停止：不会因为某个请求一直不结束而卡住。"""
+    server, _ = make_server(tmp_path, monkeypatch)
+    try:
+        await server.ensure("a")
+        async with server.lease("a"):
+            switching = asyncio.create_task(server.ensure("b"))
+            while not server._lock.locked():
+                await asyncio.sleep(0.02)
+            await asyncio.wait_for(server.stop(), 5)
+            with pytest.raises(LlmStoppedError, match="停止"):
+                await switching
+        assert server.info().status == "stopped" and server.info().error is None
+    finally:
+        await server.shutdown()
+
+
+async def test_remove_model_waits_for_running_requests(tmp_path, monkeypatch):
+    """删除正在使用的模型：先等已取得的请求结束，再停止进程并删除。"""
+    server, _ = make_server(tmp_path, monkeypatch)
+    try:
+        await server.ensure("a")
+        real_stop = server._stop_process
+        stop_started = asyncio.Event()
+
+        async def stop_spy() -> None:
+            stop_started.set()
+            await real_stop()
+
+        monkeypatch.setattr(server, "_stop_process", stop_spy)
+        deleted: list[str] = []
+        async with server.lease("a"):
+            removing = asyncio.create_task(server.remove_model("a", lambda: deleted.append("a")))
+            for _ in range(20):
+                if server._lock.locked():
+                    break
+                await asyncio.sleep(0)
+            assert server._lock.locked()  # 删除已持锁，新请求无法进入
+            await asyncio.sleep(0)
+            assert not stop_started.is_set() and not deleted  # 仍在等这次请求结束
+        await asyncio.wait_for(removing, 5)
+        assert stop_started.is_set() and deleted == ["a"]
+        assert server.info().status == "stopped"
+    finally:
+        await server.shutdown()
+
+
+async def test_remove_model_does_not_wait_forever_for_requests(tmp_path, monkeypatch):
+    """请求迟迟不结束时，等待有上限，之后照常停止并删除。"""
+    monkeypatch.setattr("audioer_backend.llm.server.REMOVE_WAIT", 0.05)
+    server, _ = make_server(tmp_path, monkeypatch)
+    try:
+        deleted: list[str] = []
+        async with server.lease("a"):
+            await asyncio.wait_for(server.remove_model("a", lambda: deleted.append("a")), 5)
+            assert deleted == ["a"] and server.info().status == "stopped"
     finally:
         await server.shutdown()
 

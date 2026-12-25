@@ -111,7 +111,11 @@ class PyAVHandler(MediaHandler):
         with container:
             if not container.streams.audio:
                 raise DecodeError("文件中没有音频轨")
-            stream = container.streams.audio[0]
+            # 多音轨视频按容器标记解“默认”音轨（常见于配音 / 原声并存）；没有标记时沿用第一条
+            stream = next(
+                (s for s in container.streams.audio if s.disposition & av.stream.Disposition.default),
+                container.streams.audio[0],
+            )
             stream.thread_type = "AUTO"
             out = _Mono16k(container.duration / av.time_base if container.duration else None)
             # 逐个数据包解码：损坏的只跳过它自己。用 container.decode 的话第一处损坏就会结束解码，

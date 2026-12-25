@@ -29,6 +29,7 @@ from typing import Callable
 
 import httpx
 
+from ..files import purge_removed, remove_dir
 from ..schemas import LlmRuntimeInfo
 from ..models.downloader import DownloadCancelled, download_file
 
@@ -99,6 +100,7 @@ class LlamaRuntime:
         unavailable_reason: Callable[[], str | None] = platform_unavailable_reason,
     ) -> None:
         self.runtimes_dir = runtimes_dir
+        purge_removed(runtimes_dir)
         self._on_change = on_change
         # 显式指定的下载地址（参数或环境变量）优先，不再套用 GitHub 代理
         self._url_override = url or os.environ.get("AUDIOER_LLAMA_CPP_URL") or None
@@ -277,7 +279,10 @@ class LlamaRuntime:
         """卸载已下载的推理程序（预装的不能卸载）。调用方需先停止服务。"""
         if self._installing:
             raise RuntimeError("正在安装，请先取消")
-        shutil.rmtree(self.install_dir, ignore_errors=True)
+        try:
+            remove_dir(self.install_dir)
+        except PermissionError as exc:
+            raise RuntimeError("无法卸载推理程序：文件被其他程序占用，请稍后重试") from exc
         shutil.rmtree(self.runtimes_dir / ".download", ignore_errors=True)
         self._error = None
         self._on_change()
