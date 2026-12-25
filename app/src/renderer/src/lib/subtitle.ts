@@ -16,7 +16,8 @@ export function isCjk(text: string): boolean {
 /** Visual width: CJK / full-width = 1, everything else = 0.5. */
 export function textWidth(text: string): number {
   let w = 0
-  for (const ch of text) w += CJK.test(ch) || /[！-｠]/.test(ch) ? 1 : 0.5
+  // U+3000–U+303F 是全角空白与中文标点（、。「」『』【】等），不在 CJK 表意文字范围内
+  for (const ch of text) w += CJK.test(ch) || /[！-｠\u3000-\u303f]/.test(ch) ? 1 : 0.5
   return w
 }
 
@@ -94,9 +95,19 @@ export function toBilingualSrt(segments: Segment[], opts: ExportOptions): string
     .join('\n')
 }
 
+/** WebVTT cue 正文按 XML 规则转义；必须先转 &，否则后面的实体会被二次转义 */
+function escapeVtt(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+/** 折行按未转义的原文计算宽度；转义在折行后逐行进行，实体不会被从中间折断 */
+function wrapVttCue(text: string, maxLineWidth: number): string {
+  return wrapCue(text, maxLineWidth).split('\n').map(escapeVtt).join('\n')
+}
+
 export function toVtt(segments: Segment[], opts: ExportOptions): string {
   const body = cues(segments)
-    .map((s) => `${timestamp(s.start, '.')} --> ${timestamp(s.end, '.')}\n${wrapCue(s.text, opts.maxLineWidth)}\n`)
+    .map((s) => `${timestamp(s.start, '.')} --> ${timestamp(s.end, '.')}\n${wrapVttCue(s.text, opts.maxLineWidth)}\n`)
     .join('\n')
   return `WEBVTT\n\n${body}`
 }

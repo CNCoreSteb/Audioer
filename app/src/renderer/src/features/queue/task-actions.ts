@@ -82,7 +82,7 @@ export async function cancelTask(task: Task): Promise<void> {
   }
 }
 
-// 被取消的任务状态变化时给出结果：已取消，或在取消生效前已经处理完
+// 被取消的任务状态变化时给出结果：已取消（含取消重新转写后恢复原字幕），或在取消生效前已经处理完
 useTasks.subscribe((state, prev) => {
   for (const [id, name] of cancelWatch) {
     const task = state.tasks[id]
@@ -92,6 +92,9 @@ useTasks.subscribe((state, prev) => {
     } else if (task.status === 'cancelled') {
       cancelWatch.delete(id)
       toast.success(i18n.t('task.cancelledToast', { name }))
+    } else if (task.status === 'done' && task.restored?.reason === 'cancelled') {
+      cancelWatch.delete(id)
+      toast.success(i18n.t('task.cancelledRestoredToast', { name }))
     } else if (task.status === 'done' || task.status === 'failed') {
       cancelWatch.delete(id)
       toast.info(i18n.t('task.finishedBeforeCancel', { name }))

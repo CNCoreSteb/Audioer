@@ -95,6 +95,8 @@ def download_file(
         # 小文件不分段：省掉一次探测请求（每次往返经代理 / CDN 可能要 1 秒以上），直接整文件下载
         part = dest.with_name(dest.name + ".part")
         _download_single(client, url, part, on_bytes, cancel)
+        if part.stat().st_size != size:
+            raise IOError(f"{dest.name} 大小不符：期望 {size}，实际 {part.stat().st_size}")
         part.replace(dest)
         return
 

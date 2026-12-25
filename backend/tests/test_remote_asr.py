@@ -4,22 +4,28 @@ import json
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from audioer_backend import tasks as tasks_mod
 from audioer_backend.app import build_state, create_app
+from audioer_backend.audio import SAMPLE_RATE
+from audioer_backend.chunking import TimedSentence
 from audioer_backend.config import Settings
 from audioer_backend.engines import openai_engine
+from audioer_backend.engines.base import AsrEngine, EngineResult
 from audioer_backend.engines.manager import EngineManager, InferenceCancelled, NoModelError
 from audioer_backend.engines.openai_engine import RemoteAsrEngine, RemoteAsrError, parse_result
 from audioer_backend.live import LiveSession
 from audioer_backend.models.custom import CustomModelError
 from audioer_backend.models.remote import is_local_network, model_id, normalize_base_url, secret_name
-from audioer_backend.schemas import LiveConfig, LiveTranslation
-from audioer_backend.tasks import sentences_to_segments
+from audioer_backend.models.store import COMPLETE_MARKER, ModelStore
+from audioer_backend.schemas import LiveConfig, LiveTranslation, NewTaskInput, TranscriptionOptions
+from audioer_backend.tasks import TaskManager, sentences_to_segments
 
 from .fakes import EnergyVad, FakeEngine, silence, to_pcm16, tone
 
@@ -62,6 +68,103 @@ class Service:
     @property
     def formats(self) -> list[tuple]:
         return [(f["response_format"], len(f.get("timestamp_granularities[]", []))) for f in self.forms]
+
+
+# ---------------------------------------------------------------- 文件任务并行测试替身
+
+
+# 长度 1～5 秒，用长度辨认块；间隔 3 秒，超过 group_regions 的 2 秒合并阈值
+PARALLEL_CHUNKS = [(0.0, 1.0), (4.0, 6.0), (9.0, 12.0), (15.0, 19.0), (22.0, 27.0)]
+
+
+def chunk_result(n: int, language: str | None = "zh") -> EngineResult:
+    return EngineResult(sentences=[TimedSentence(text=f"第{n}段。", start=0.0, end=float(n), words=[])], language=language)
+
+
+class ControlledAsrEngine(AsrEngine):
+    """由测试用事件控制每块何时返回；active / max_active 记录真实并发数。"""
+
+    remote = True
+    vram_mb = 0.0
+
+    def __init__(self, respond=None) -> None:
+        self.respond = respond
+        self.active = 0
+        self.max_active = 0
+        self.starts: list[int] = []
+        self.languages: dict[int, list[str | None]] = {}
+        self._lock = threading.Lock()
+
+    def transcribe(self, audio, *, language, prompt="", word_timestamps=False, fast=False, task="transcribe", should_stop=None):
+        n = int(round(len(audio) / SAMPLE_RATE))
+        with self._lock:
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+            self.starts.append(n)
+            self.languages.setdefault(n, []).append(language)
+        try:
+            if self.respond is not None:
+                return self.respond(n, audio, language, should_stop)
+            return chunk_result(n, language or "zh")
+        finally:
+            with self._lock:
+                self.active -= 1
+
+    def active_now(self) -> int:
+        with self._lock:
+            return self.active
+
+
+def make_file_task(tmp_path, engine, chunks, *, remote=True, language="zh"):
+    """直接驱动 TaskManager._process：外部服务 / 本机模型都经过真实的 EngineManager 计数。"""
+    store = ModelStore(tmp_path / "models", publish=lambda _info: None, engine_unavailable_reason=lambda _engine: None)
+    if remote:
+        model = store.add_remote("http://x/v1", "m", languages=["zh", "en", "ja"], live_partials=False)
+        model_id = model.id
+    else:
+        model_id = "whisper-large-v3-turbo"
+        home = store.home_for(model_id)
+        home.mkdir(parents=True)
+        (home / COMPLETE_MARKER).write_text("ok")
+    engines = EngineManager(store, "cpu", loader=lambda _id: engine)
+    duration = max(end for _start, end in chunks) + 0.5
+    audio = np.zeros(int(duration * SAMPLE_RATE), dtype=np.float32)
+    events = []
+    tm = TaskManager(
+        tmp_path / "tasks.json",
+        engines,
+        publish=events.append,
+        decoder=lambda *_a, **_k: audio,
+        vad=lambda _audio: chunks,
+    )
+    media = tmp_path / "a.wav"
+    media.write_bytes(b"fake")
+    task = tm.create(
+        [NewTaskInput(file_path=str(media), file_name="a.wav", kind="audio")],
+        TranscriptionOptions(model_id=model_id, language=language),
+    )[0]
+    return tm, engines, task, events, model_id
+
+
+def start_file_task(tm, task):
+    cancel = threading.Event()
+    thread = threading.Thread(target=tm._process, args=(task, cancel), daemon=True)
+    thread.start()
+    return thread, cancel
+
+
+def spy_submissions(monkeypatch) -> list[int]:
+    """记录并行调度提交的块下标；串行路径不应出现任何提交。"""
+    submissions = []
+    real_submit = ThreadPoolExecutor.submit
+
+    def submit(self, fn, /, *args, **kwargs):
+        if args and isinstance(args[0], int):
+            submissions.append(args[0])
+        return real_submit(self, fn, *args, **kwargs)
+
+    monkeypatch.setattr(ThreadPoolExecutor, "submit", submit)
+    return submissions
 
 
 @pytest.fixture(autouse=True)
@@ -302,6 +405,228 @@ def test_check_and_prepare():
     with pytest.raises(RemoteAsrError):
         down.engine().prepare()
     assert len(down.requests) == 1  # 用户在等，不重试
+
+
+# ---------------------------------------------------------------- 文件任务并行
+
+
+def test_remote_file_chunks_run_in_parallel_and_merge_in_order(tmp_path, monkeypatch):
+    """前三块同时发出；第二块先完成也不能先出现在界面，第一块补齐后才按顺序合并。"""
+    monkeypatch.setattr(tasks_mod, "PUBLISH_INTERVAL", -1)  # 每次合并都推送，便于检查顺序
+    chunks = PARALLEL_CHUNKS[:4]
+    started = {n: threading.Event() for n in range(1, 5)}
+    release = {n: threading.Event() for n in range(1, 5)}
+
+    def respond(n, _audio, language, _should_stop):
+        started[n].set()
+        release[n].wait(2)
+        return chunk_result(n, language or "zh")
+
+    engine = ControlledAsrEngine(respond)
+    tm, _engines, task, events, _model_id = make_file_task(tmp_path, engine, chunks)
+    two_ready = threading.Event()
+    original_publish = tm._publish_raw
+
+    def publish(event):
+        original_publish(event)
+        if len(event.get("task", {}).get("segments", [])) == 2:
+            two_ready.set()
+
+    tm._publish_raw = publish
+    thread, _cancel = start_file_task(tm, task)
+    try:
+        for n in (1, 2, 3):
+            assert started[n].wait(2)
+        assert not started[4].is_set()  # 最多 3 块同时进行
+        release[2].set()
+        assert started[4].wait(2)  # 空出的位置立即补上下一块
+        assert task.segments == []  # 第 2 块已完成，但第 1 块未完成时不能提前合并
+        release[1].set()
+        assert two_ready.wait(2)
+        seen = [[s["text"] for s in e["task"].get("segments", [])] for e in events]
+        seen = [texts for texts in seen if texts]
+        assert seen[:2] == [["第1段。"], ["第1段。", "第2段。"]]
+        release[3].set()
+        release[4].set()
+        thread.join(2)
+        assert not thread.is_alive()
+    finally:
+        for event in release.values():
+            event.set()
+        thread.join(2)
+    assert task.status == "done", task.error
+    assert [s.text for s in task.segments] == [f"第{n}段。" for n in range(1, 5)]
+    assert engine.max_active == tasks_mod.REMOTE_FILE_PARALLEL
+    progresses = [e["task"]["progress"] for e in events if "progress" in e["task"]]
+    assert all(a <= b for a, b in zip(progresses, progresses[1:]))
+
+
+def test_remote_auto_language_is_detected_serially_before_parallel(tmp_path, monkeypatch):
+    submissions = spy_submissions(monkeypatch)
+    engine = ControlledAsrEngine()
+    tm, _engines, task, _events, _model_id = make_file_task(tmp_path, engine, PARALLEL_CHUNKS[:4], language="auto")
+    tm._process(task, threading.Event())
+    assert task.status == "done", task.error
+    assert task.detected_language == "zh"
+    assert submissions == [1, 2, 3]  # 第 0 块没有进入并行池：先由它确定语言
+    assert engine.languages[1] == [None]
+    assert engine.languages[2] == ["zh"] and engine.languages[3] == ["zh"] and engine.languages[4] == ["zh"]
+
+
+def test_remote_service_without_language_still_runs_in_parallel(tmp_path, monkeypatch):
+    """gpt-4o-transcribe 等服务只返回文字、不返回语言：不能为了等语言而整份逐段识别。"""
+    submissions = spy_submissions(monkeypatch)
+    engine = ControlledAsrEngine(lambda n, _audio, _language, _stop: chunk_result(n, None))
+    tm, _engines, task, _events, _model_id = make_file_task(tmp_path, engine, PARALLEL_CHUNKS[:4], language="auto")
+    tm._process(task, threading.Event())
+    assert task.status == "done", task.error
+    assert submissions == [1, 2, 3]
+    assert [s.text for s in task.segments] == [f"第{n}段。" for n in range(1, 5)]
+
+
+def test_remote_file_rate_limit_falls_back_to_serial(tmp_path, monkeypatch):
+    """429 已耗尽引擎自己的重试：等正在进行的请求结束，再从失败块开始逐段识别。"""
+    submissions = spy_submissions(monkeypatch)
+    chunks = PARALLEL_CHUNKS
+    started = {n: threading.Event() for n in (1, 2)}
+    release = {n: threading.Event() for n in (1, 2)}
+    rate_failed = threading.Event()
+    retry_started = threading.Event()
+    retry_release = threading.Event()
+    attempts: dict[int, int] = {}
+    attempts_lock = threading.Lock()
+    active_at_retry = []
+
+    def respond(n, _audio, language, _should_stop):
+        with attempts_lock:
+            attempts[n] = attempts.get(n, 0) + 1
+            attempt = attempts[n]
+        if n in (1, 2) and attempt == 1:
+            started[n].set()
+            release[n].wait(2)
+            return chunk_result(n, language or "zh")
+        if n == 3:
+            if attempt == 1:
+                started[1].wait(2)
+                started[2].wait(2)
+                rate_failed.set()
+                raise RemoteAsrError("请求过于频繁或额度已用完（429）", 429)
+            active_at_retry.append(engine.active_now())
+            retry_started.set()
+            retry_release.wait(2)
+            return chunk_result(n, language or "zh")
+        return chunk_result(n, language or "zh")
+
+    engine = ControlledAsrEngine(respond)
+    tm, _engines, task, _events, _model_id = make_file_task(tmp_path, engine, chunks)
+    thread, _cancel = start_file_task(tm, task)
+    try:
+        assert started[1].wait(2) and started[2].wait(2)
+        assert rate_failed.wait(2)
+        release[1].set()
+        release[2].set()
+        assert retry_started.wait(2)
+        retry_release.set()
+        thread.join(2)
+        assert not thread.is_alive()
+    finally:
+        release[1].set()
+        release[2].set()
+        retry_release.set()
+        thread.join(2)
+    assert task.status == "done", task.error
+    assert attempts[3] == 2  # 并行时的 429 之后又重试了一次
+    assert active_at_retry == [1]  # 重试时其它进行中的请求已经结束
+    assert submissions == [0, 1, 2]  # 429 后不再提交新的并行块
+    assert [s.text for s in task.segments] == [f"第{n}段。" for n in range(1, 6)]
+
+
+def test_remote_file_other_error_stops_inflight_and_releases_engine(tmp_path, monkeypatch):
+    submissions = spy_submissions(monkeypatch)
+    chunks = PARALLEL_CHUNKS[:4]
+    started = {n: threading.Event() for n in (1, 2, 3)}
+    release = {n: threading.Event() for n in (1, 3)}
+    stopped = {n: threading.Event() for n in (1, 3)}
+
+    def respond(n, _audio, language, should_stop):
+        if n in (1, 3):
+            started[n].set()
+            while not (should_stop and should_stop()):
+                if release[n].wait(0.01):
+                    return chunk_result(n, language or "zh")
+            stopped[n].set()
+            raise InferenceCancelled
+        if n == 2:
+            started[n].set()
+            started[1].wait(2)
+            started[3].wait(2)
+            raise RuntimeError("服务故障")
+        return chunk_result(n, language or "zh")
+
+    engine = ControlledAsrEngine(respond)
+    tm, engines, task, _events, model_id = make_file_task(tmp_path, engine, chunks)
+    thread, _cancel = start_file_task(tm, task)
+    try:
+        for n in (1, 2, 3):
+            assert started[n].wait(2)
+        thread.join(2)
+        assert not thread.is_alive()  # 没有放行第 1、3 块：能返回说明它们被停止信号中止了
+    finally:
+        for event in release.values():
+            event.set()
+        thread.join(2)
+    assert task.status == "failed" and task.error == "服务故障"
+    assert stopped[1].is_set() and stopped[3].is_set()
+    assert 4 not in engine.starts
+    assert submissions == [0, 1, 2]
+    assert engine.active_now() == 0
+    assert engines._in_use[model_id] == 0
+
+
+def test_remote_file_cancel_stops_without_leaking_engine_use(tmp_path):
+    chunks = PARALLEL_CHUNKS[:4]
+    started = {n: threading.Event() for n in (1, 2, 3)}
+    release = {n: threading.Event() for n in (1, 2, 3)}
+    stopped = {n: threading.Event() for n in (1, 2, 3)}
+
+    def respond(n, _audio, language, should_stop):
+        started[n].set()
+        while not (should_stop and should_stop()):
+            if release[n].wait(0.01):
+                return chunk_result(n, language or "zh")
+        stopped[n].set()
+        raise InferenceCancelled
+
+    engine = ControlledAsrEngine(respond)
+    tm, engines, task, _events, model_id = make_file_task(tmp_path, engine, chunks)
+    thread, cancel = start_file_task(tm, task)
+    try:
+        for n in (1, 2, 3):
+            assert started[n].wait(2)
+        cancel.set()
+        thread.join(2)
+        assert not thread.is_alive()  # 没有放行任何请求：能返回说明取消足够及时
+    finally:
+        cancel.set()
+        for event in release.values():
+            event.set()
+        thread.join(2)
+    assert task.status == "cancelled"
+    assert all(stopped[n].is_set() for n in (1, 2, 3))
+    assert 4 not in engine.starts
+    assert engine.active_now() == 0
+    assert engines._in_use[model_id] == 0
+
+
+def test_local_model_file_chunks_stay_serial(tmp_path, monkeypatch):
+    submissions = spy_submissions(monkeypatch)
+    engine = ControlledAsrEngine()
+    engine.remote = False
+    tm, _engines, task, _events, _model_id = make_file_task(tmp_path, engine, PARALLEL_CHUNKS[:3], remote=False)
+    tm._process(task, threading.Event())
+    assert task.status == "done", task.error
+    assert submissions == []
+    assert engine.max_active == 1 and engine.starts == [1, 2, 3]
 
 
 # ---------------------------------------------------------------- 实时转写

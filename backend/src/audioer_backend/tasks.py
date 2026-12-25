@@ -18,13 +18,15 @@ import shutil
 import threading
 import time
 import uuid
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Literal
 
 import numpy as np
 
 from .audio import SAMPLE_RATE, duration_of
 from .chunking import TimedSentence, group_regions
+from .engines.base import EngineResult
 from .engines.manager import EngineManager, InferenceCancelled, NoModelError
 from .files import read_text_with_retry, replace_with_retry
 from .media import DecodeCancelled, decode_file
@@ -35,6 +37,7 @@ from .schemas import (
     Task,
     TaskEvent,
     TaskRemovedEvent,
+    TaskRestored,
     TaskTranslation,
     TranscriptionOptions,
     TranslatorConfig,
@@ -59,6 +62,13 @@ TRANSLATE_WORKERS = 3  # 同时进行的翻译请求数（只用原文作上下�
 TRANSLATE_CONTEXT = 3  # 附带的前文句数，保持术语与指代一致
 TRANSLATE_ATTEMPTS = 3  # 单句失败时的尝试次数（含首次），仍失败则整体停止
 TRANSLATE_RETRY_DELAY = 1.0  # 重试等待（秒），逐次递增
+TRANSLATION_SAVE_INTERVAL = 3.0  # 翻译过程中落盘的部分进度间隔（秒）
+
+# 重新转写前的内容快照只写入 tasks.json，不在接口 / 事件中暴露（Task 模型里没有这个字段）
+SNAPSHOT_FIELD = "restoreSnapshot"
+
+# 与实时转写一致取 3：足以掩盖外部服务的网络等待，又不至于用过多并发触发限流
+REMOTE_FILE_PARALLEL = 3
 
 
 def _now_ms() -> int:
@@ -95,6 +105,74 @@ def sentences_to_segments(sentences: list[TimedSentence], offset: float) -> list
     return out
 
 
+def _recognize_remote_chunks(
+    start: int,
+    count: int,
+    recognize: Callable[[int, Callable[[], bool]], EngineResult],
+    merge: Callable[[int, EngineResult], None],
+    should_stop: Callable[[], bool],
+) -> None:
+    """并行识别外部服务的第 start 块及之后的内容，merge 仍按块顺序调用。
+
+    429（引擎自己的重试已经用完）说明并发超过了服务承受能力：停止提交新块，等已发出的请求结束，
+    再从失败块开始逐段识别。其它错误会经 abort 让进行中的请求尽快退出；退出前关闭线程池，保证
+    EngineManager 的“使用中”计数都已经归还。
+    """
+    abort = threading.Event()
+
+    def stop_requested() -> bool:
+        return should_stop() or abort.is_set()
+
+    results: dict[int, EngineResult] = {}
+    active: dict[Future[EngineResult], int] = {}
+    next_submit = start
+    next_merge = start
+    rate_limited_at: int | None = None
+    pool = ThreadPoolExecutor(max_workers=REMOTE_FILE_PARALLEL, thread_name_prefix="remote-file-asr")
+    try:
+        while next_merge < count:
+            while rate_limited_at is None and len(active) < REMOTE_FILE_PARALLEL and next_submit < count:
+                if stop_requested():
+                    raise InferenceCancelled
+                future = pool.submit(recognize, next_submit, stop_requested)
+                active[future] = next_submit
+                next_submit += 1
+            if not active:
+                break
+            done, _pending = wait(tuple(active), return_when=FIRST_COMPLETED)
+            for index, future in sorted((active[f], f) for f in done):
+                active.pop(future)
+                try:
+                    results[index] = future.result()
+                except Exception as exc:
+                    if isinstance(exc, InferenceCancelled) or should_stop():
+                        raise
+                    if getattr(exc, "status", None) == 429:
+                        rate_limited_at = index if rate_limited_at is None else min(rate_limited_at, index)
+                    else:
+                        raise
+            while next_merge in results:
+                merge(next_merge, results.pop(next_merge))
+                next_merge += 1
+            if rate_limited_at is not None and not active:
+                break
+        if rate_limited_at is not None:
+            # 进行中的请求都已结束；自此逐段进行，失败就不再容忍
+            for index in range(rate_limited_at, count):
+                if stop_requested():
+                    raise InferenceCancelled
+                if index in results:
+                    result = results.pop(index)
+                else:
+                    result = recognize(index, stop_requested)
+                merge(index, result)
+    except BaseException:
+        abort.set()
+        raise
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
 class TaskManager:
     def __init__(
         self,
@@ -124,6 +202,12 @@ class TaskManager:
         self._worker: asyncio.Task | None = None
         # 进行中的翻译（任务 id -> 事件循环中的协程任务）
         self._translations: dict[str, asyncio.Task] = {}
+        # 重新转写前的完整内容（任务 id -> 任务快照）：只随 tasks.json 持久化，不发给界面
+        self._snapshots: dict[str, Task] = {}
+        # 翻译进度的落盘请求合并到一个 worker 中串行执行：多句同时完成时不会重复占线写入
+        self._translation_save_requested = False
+        self._translation_save_worker: asyncio.Task | None = None
+        self._translation_save_timer: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         # 保护任务字典与 tasks.json 写入：FastAPI 线程池（多个请求并发，如“清除已完成”）和推理线程
         # 会同时修改 / 保存。可重入，便于在持锁时调用 _save
@@ -133,9 +217,12 @@ class TaskManager:
     # ------------------------------------------------------------ 持久化
 
     def _load(self) -> None:
-        # 清理异常退出时残留的临时文件
+        # 清理异常退出时残留的临时文件；文件仍被杀毒软件等占用时不应让后端无法启动
         for leftover in self._file.parent.glob(f"{self._file.stem}*.tmp"):
-            leftover.unlink(missing_ok=True)
+            try:
+                leftover.unlink(missing_ok=True)
+            except OSError:
+                log.warning("清理临时文件 %s 失败", leftover, exc_info=True)
         if not self._file.exists():
             return
         crashed_id = self._take_running()
@@ -148,28 +235,44 @@ class TaskManager:
             self._backup_unreadable()
             return
         skipped = 0
+        invalid_snapshot = False
         for raw in data:
+            has_snapshot = isinstance(raw, dict) and SNAPSHOT_FIELD in raw
+            snapshot_raw = None
+            if isinstance(raw, dict):
+                raw = dict(raw)
+                snapshot_raw = raw.pop(SNAPSHOT_FIELD, None)
             try:
                 task = Task.model_validate(raw)
             except ValueError as exc:  # 一条记录不合法（如由其它版本写入）只跳过它，不影响其余任务
                 log.error("tasks.json 中的一条任务记录无效，已跳过：%s", exc)
                 skipped += 1
                 continue
-            # 上次退出时还在处理的任务重新排队
+            # 只有还没处理完的重新转写才用得到快照；已完成任务上残留的（恰好在完成时保存）不能留到下一次恢复
+            if has_snapshot and task.status in ("queued", *ACTIVE):
+                try:
+                    snapshot = Task.model_validate(snapshot_raw)
+                except ValueError as exc:  # 快照损坏只放弃它，任务本身与其它记录仍照常读取
+                    log.error("tasks.json 中任务 %s 的恢复快照无效，已忽略：%s", task.id, exc)
+                    invalid_snapshot = True
+                else:
+                    self._snapshots[task.id] = snapshot
+            # 上次退出时还在处理的任务重新排队；重新转写的快照留在快照字典中，失败或取消时仍可恢复
             if task.status in ACTIVE:
                 task.status = "queued"
                 task.progress = 0
                 task.segments = []
             # 上次是在处理它时崩溃的：不再自动重跑，否则每次启动都会再次崩溃，界面也来不及删除它
             if task.id == crashed_id and task.status == "queued":
-                task.status = "failed"
-                task.error = CRASHED_MESSAGE
+                if not self._restore_snapshot(task, "failed", CRASHED_MESSAGE):
+                    task.status = "failed"
+                    task.error = CRASHED_MESSAGE
             task.cancel_requested = None
             # 上次退出时翻译未完成：已翻译的句子保留，状态记为已取消
             if task.translation is not None and task.translation.status == "running":
                 task.translation.status = "cancelled"
             self._tasks[task.id] = task
-        if skipped:
+        if skipped or invalid_snapshot:
             self._backup_unreadable()
         if crashed_id is not None:
             self._save_quietly()  # 立即落盘：崩溃记录已删除，再次异常退出时不能又变回排队
@@ -212,6 +315,46 @@ class TaskManager:
         self._clear_running()
         return data.get("id") if isinstance(data, dict) else None
 
+    def _snapshot_for_retry(self, task: Task) -> None:
+        """首次重新转写已有字幕时留下完整快照；再次修改排队中的任务时不能用空字幕覆盖它。"""
+        if not task.segments or task.id in self._snapshots:
+            return
+        snapshot = task.model_copy(deep=True)
+        # 重新转写会取消正在进行的翻译且无法续跑；快照保留已译出的句子，状态记为已取消
+        if snapshot.translation is not None and snapshot.translation.status == "running":
+            snapshot.translation.status = "cancelled"
+        self._snapshots[task.id] = snapshot
+
+    def _restore_snapshot(self, task: Task, reason: Literal["cancelled", "failed"], error: str | None = None) -> bool:
+        """把任务恢复到重新转写前的内容。调用方持锁；没有快照时返回 False。
+
+        失败时保留这次使用的转写设置与翻译服务：“重试”重做的是刚才失败的操作，修改设置也以它为起点。
+        """
+        snapshot = self._snapshots.pop(task.id, None)
+        if snapshot is None:
+            return False
+        # 快照是完整任务记录：恢复设置、识别结果、译文、完成时间、速度与媒体时长等全部结果相关字段。
+        # 名称除外：转写期间可以重命名，不能改回旧名
+        keep = {"id", "file_name", "status", "error", "cancel_requested", "restored"}
+        if reason == "failed":
+            keep |= {"options", "translator"}
+        for name in Task.model_fields:
+            if name not in keep:
+                setattr(task, name, getattr(snapshot, name))
+        task.status = "done"
+        task.error = None
+        task.cancel_requested = None
+        task.restored = TaskRestored(reason=reason, error=error)
+        return True
+
+    def _persisted_task(self, task: Task) -> dict:
+        """tasks.json 中的任务：对外字段之外附加仅供后端恢复用的快照。"""
+        data = task.dump()
+        snapshot = self._snapshots.get(task.id)
+        if snapshot is not None:
+            data[SNAPSHOT_FIELD] = snapshot.dump()
+        return data
+
     def _save(self) -> None:
         """原子写入 tasks.json。
 
@@ -224,7 +367,7 @@ class TaskManager:
                 self._backup_unreadable()
                 if self._backup_pending:
                     raise OSError(f"{self._file} 中有未能读入的任务，且暂时无法备份，本次没有保存")
-            payload = json.dumps([t.dump() for t in self._tasks.values()], ensure_ascii=False)
+            payload = json.dumps([self._persisted_task(t) for t in self._tasks.values()], ensure_ascii=False)
             self._file.parent.mkdir(parents=True, exist_ok=True)
             tmp = self._file.with_name(f"{self._file.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
             tmp.write_text(payload, encoding="utf-8")
@@ -283,9 +426,10 @@ class TaskManager:
         with self._lock:
             event = self._cancel.get(task_id)
             if task.status == "queued":
-                task.status = "cancelled"
                 if event is not None:
                     event.set()  # 已被队列取出、尚未开始处理：让它不要开始
+                if not self._restore_snapshot(task, "cancelled"):
+                    task.status = "cancelled"
                 self._save()
             elif task.status in ACTIVE and event is not None:
                 if task.cancel_requested:
@@ -306,12 +450,21 @@ class TaskManager:
         字幕可能经过人工修改，不能清空之后才发现无法重新转写。
         """
         task = self._tasks[task_id]
-        if task.status in ACTIVE:
-            raise TaskBusyError("任务正在处理，请先取消再重新转写")
-        if task.segments:
-            self._check_can_transcribe(task, options or task.options)
-        self._stop_translation(task_id)
+        # 先在锁内读取状态与检查依据；文件 / 模型检查可能较慢，不在这段时间占用任务锁
         with self._lock:
+            if task.status in ACTIVE:
+                raise TaskBusyError("任务正在处理，请先取消再重新转写")
+            check_needed = bool(task.segments)
+            check_options = options or task.options
+        if check_needed:
+            self._check_can_transcribe(task, check_options)
+        # 检查期间队列线程可能已接管任务：真正决定重新排队前必须在同一把锁内再次判断，
+        # 否则会把处理中状态写回 queued，新设置随后又被处理结果覆盖
+        with self._lock:
+            if task.status in ACTIVE:
+                raise TaskBusyError("任务正在处理，请先取消再重新转写")
+            self._stop_translation(task_id)  # 所有拒绝都发生在这一步之前，被拒绝时不能停掉翻译
+            self._snapshot_for_retry(task)
             if options is not None:
                 task.options = options.model_copy()
             if translator is not None:
@@ -321,6 +474,7 @@ class TaskManager:
             task.speed = None
             task.error = None
             task.cancel_requested = None
+            task.restored = None
             task.segments = []
             task.translation = None
             task.resolved_model_id = None
@@ -358,6 +512,7 @@ class TaskManager:
         self._stop_translation(task_id)
         with self._lock:
             self._tasks.pop(task_id, None)
+            self._snapshots.pop(task_id, None)
             self._save()  # 先落盘再通知界面：保存失败时界面不会显示“已删除”
         self._publish_raw(TaskRemovedEvent(id=task_id).dump())
 
@@ -366,7 +521,9 @@ class TaskManager:
             # 翻译过程中按片段写入译文，此时整体替换片段会丢失译文
             if self._translating(task_id):
                 raise TaskBusyError("正在翻译，请等翻译完成或取消翻译后再编辑")
-            self._tasks[task_id].segments = segments
+            task = self._tasks[task_id]
+            task.segments = segments
+            task.restored = None  # 用户已在恢复后的内容上继续编辑，不再需要提示本次恢复
             self._save()
 
     # ------------------------------------------------------------ 翻译
@@ -374,6 +531,39 @@ class TaskManager:
     def _translating(self, task_id: str) -> bool:
         task = self._tasks.get(task_id)
         return task is not None and task.translation is not None and task.translation.status == "running"
+
+    def _queue_translation_save(self) -> None:
+        """请求把翻译进度落盘。多个翻译 worker 同时完成时只合并成串行保存，不并发写同一个文件。"""
+        self._translation_save_requested = True
+        worker = self._translation_save_worker
+        if worker is None or worker.done():
+            self._translation_save_worker = asyncio.create_task(self._run_translation_saves())
+
+    async def _run_translation_saves(self) -> None:
+        try:
+            while self._translation_save_requested:
+                self._translation_save_requested = False
+                # 保存失败只记日志：翻译结果仍在内存与事件里，不能因此让翻译失败
+                await asyncio.to_thread(self._save_quietly)
+        finally:
+            if self._translation_save_worker is asyncio.current_task():
+                self._translation_save_worker = None
+
+    def _ensure_translation_save_timer(self) -> None:
+        timer = self._translation_save_timer
+        if timer is None or timer.done():
+            self._translation_save_timer = asyncio.create_task(self._translation_save_clock())
+
+    async def _translation_save_clock(self) -> None:
+        """翻译期间每隔几秒落盘一次：桌面应用退出会强制结束后端，不能只靠结束时的 finally。"""
+        try:
+            while self._translations:
+                await asyncio.sleep(TRANSLATION_SAVE_INTERVAL)
+                if self._translations:
+                    self._queue_translation_save()
+        finally:
+            if self._translation_save_timer is asyncio.current_task():
+                self._translation_save_timer = None
 
     def start_translation(self, task_id: str, target: str, translator: Translator) -> Task:
         """开始翻译整个任务（覆盖已有译文），须在事件循环线程中调用。进度经事件推送。
@@ -391,6 +581,9 @@ class TaskManager:
             for seg in task.segments:
                 seg.translation = None
             task.translation = TaskTranslation(status="running", target=target)  # type: ignore[arg-type]
+            task.restored = None  # 用户已在恢复后的内容上开始新的翻译
+        self._queue_translation_save()  # 开始状态立即落盘，强杀后不会连“正在翻译”都丢失
+        self._ensure_translation_save_timer()
         self._emit(task)
         self._translations[task_id] = asyncio.create_task(self._run_translation(task, translator))
         return task
@@ -475,7 +668,7 @@ class TaskManager:
                 del self._translations[task.id]
             if task.id in self._tasks:
                 self._emit(task)
-                await asyncio.to_thread(self._save)
+                await asyncio.to_thread(self._save_quietly)
 
     def import_live(self, inp: ImportLiveInput) -> Task:
         languages = [s.language for s in inp.segments if s.language]
@@ -506,10 +699,13 @@ class TaskManager:
     def start(self) -> None:
         self._loop = asyncio.get_running_loop()
         self._worker = asyncio.create_task(self._run_queue())
-        if any(t.status == "queued" for t in self._tasks.values()):
+        if self._next_queued() is not None:
             self._wake.set()
 
     async def stop(self) -> None:
+        if self._translation_save_timer is not None:
+            self._translation_save_timer.cancel()
+            await asyncio.gather(self._translation_save_timer, return_exceptions=True)
         for ev in self._cancel.values():
             ev.set()
         jobs = list(self._translations.values())
@@ -520,8 +716,17 @@ class TaskManager:
         if self._worker is not None:
             self._worker.cancel()
             await asyncio.gather(self._worker, return_exceptions=True)
+        # 等正在线程池中执行的翻译进度落盘结束，避免事件循环关闭后留下任务
+        if self._translation_save_worker is not None:
+            await asyncio.gather(self._translation_save_worker, return_exceptions=True)
         self._clear_running()  # 正常退出：被中断的任务下次启动照常重新排队
         self._save()
+
+    def _next_queued(self) -> Task | None:
+        """下一个排队中的任务。须持锁遍历：接口在线程池中增删任务，遍历途中字典大小变化会抛出异常，
+        队列协程随之结束，之后的任务会一直停在排队中。"""
+        with self._lock:
+            return next((t for t in self._tasks.values() if t.status == "queued"), None)
 
     async def _run_queue(self) -> None:
         if self.secrets_ready is not None:
@@ -531,7 +736,7 @@ class TaskManager:
             await self._wake.wait()
             self._wake.clear()
             while True:
-                nxt = next((t for t in self._tasks.values() if t.status == "queued"), None)
+                nxt = self._next_queued()
                 if nxt is None:
                     break
                 cancel = threading.Event()
@@ -560,6 +765,7 @@ class TaskManager:
             target is None
             or direct_english
             or task.status != "done"
+            or task.restored is not None  # 这是失败 / 取消后恢复的旧内容，不是本次转写完成的结果
             or task.id not in self._tasks  # 转写期间被删除
             or not task.segments
             or target == task.detected_language
@@ -638,19 +844,24 @@ class TaskManager:
             task.status = "transcribing"
             total_speech = sum(e - s for s, e in chunks) or 1.0
             done_speech = 0.0
-            for start, end in chunks:
-                check()
+
+            def recognize(index: int, stop: Callable[[], bool]) -> EngineResult:
+                start, end = chunks[index]
                 piece = audio[int(start * SAMPLE_RATE) : int(end * SAMPLE_RATE)]
-                result = self._engines.transcribe(
+                return self._engines.transcribe(
                     model_id,
                     piece,
                     high_priority=False,
-                    should_stop=cancel.is_set,
+                    should_stop=stop,
                     language=language,
                     prompt=opts.prompt,
                     word_timestamps=opts.word_timestamps,
                     task=asr_task,
                 )
+
+            def merge_result(index: int, result: EngineResult) -> None:
+                nonlocal done_speech, language
+                start, end = chunks[index]
                 # 自动检测时以第一个有结果的块为准，后续块固定语言，避免中途跳变
                 if language is None and result.language and result.text:
                     language = result.language
@@ -660,23 +871,49 @@ class TaskManager:
                 done_speech += end - start
                 task.progress = 0.05 + 0.95 * done_speech / total_speech
                 elapsed = time.perf_counter() - started
-                task.speed = (end / elapsed) if elapsed > 0 else None
+                # 按已完成语音的占比折算整个文件：直接用这一段的结束位置时，开头有长静音的文件会严重虚高
+                task.speed = done_speech / total_speech * duration / elapsed if elapsed > 0 else None
                 publish()
 
+            if self._engines.is_remote(model_id):
+                index = 0
+                # 自动检测语言时先逐段识别，到第一个有文字的块为止：后续块要沿用它的语言。
+                # 有文字却没有语言，说明该服务不返回语言（如 gpt-4o-transcribe），再等也没有用
+                heard = language is not None
+                while index < len(chunks) and not heard:
+                    check()
+                    result = recognize(index, cancel.is_set)
+                    merge_result(index, result)
+                    heard = bool(result.text)
+                    index += 1
+                if index < len(chunks):
+                    _recognize_remote_chunks(index, len(chunks), recognize, merge_result, cancel.is_set)
+            else:
+                for index in range(len(chunks)):
+                    check()
+                    merge_result(index, recognize(index, cancel.is_set))
+
             check()  # 最后一块推理期间点了取消：按取消处理
-            task.status = "done"
+            with self._lock:
+                self._snapshots.pop(task.id, None)  # 转写成功：重新转写前的内容不再需要恢复
+                task.status = "done"
             task.progress = 1.0
             task.finished_at = _now_ms()
             elapsed = time.perf_counter() - started
             task.speed = duration / elapsed if elapsed > 0 else None
         except (TaskCancelled, DecodeCancelled, InferenceCancelled):
-            task.status = "cancelled"
-            task.segments = []
+            with self._lock:
+                if not self._restore_snapshot(task, "cancelled"):
+                    task.status = "cancelled"
+                    task.segments = []
         except Exception as exc:  # noqa: BLE001 - 失败原因显示给用户
             log.exception("任务 %s 失败", task.id)
-            task.status = "failed"
-            task.error = str(exc) or exc.__class__.__name__
-            task.segments = []
+            error = str(exc) or exc.__class__.__name__
+            with self._lock:
+                if not self._restore_snapshot(task, "failed", error):
+                    task.status = "failed"
+                    task.error = error
+                    task.segments = []
         finally:
             self._clear_running()
         task.cancel_requested = None

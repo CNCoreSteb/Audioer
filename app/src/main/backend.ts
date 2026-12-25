@@ -301,8 +301,10 @@ export class BackendManager {
     await this.start()
   }
 
-  /** 应用退出时同步结束后端（will-quit 中不能可靠地等待异步操作）。 */
+  /** 应用退出时同步结束后端与正在进行的运行环境安装（will-quit 中不能可靠地等待异步操作）。 */
   stopSync(): void {
+    // Windows 上子进程不随父进程结束：留下的 uv 会继续写运行环境，与下次启动后的安装互相破坏
+    this.installer.cancel()
     if (this.child?.pid) {
       this.stopping = true
       killTree(this.child.pid)

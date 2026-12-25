@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import struct
 from pathlib import Path
 
@@ -9,7 +10,7 @@ import pytest
 
 from audioer_backend.engines.manager import EngineManager
 from audioer_backend.llm.gguf import MAX_STRING, GgufError, read_gguf
-from audioer_backend.models.store import COMPLETE_MARKER, ModelStore, gguf_display_name
+from audioer_backend.models.store import COMPLETE_MARKER, GGUF_IMPORT_FILE, ModelStore, gguf_display_name
 
 # ---------------------------------------------------------------- 构造 GGUF
 
@@ -134,6 +135,33 @@ def test_import_gguf_detects_profile_from_file_name(store, tmp_path):
     s.delete(info.id)
     assert path.exists() and removed == [info.id]
     assert info.id not in [m.id for m in s.list()]
+
+
+def test_import_sharded_gguf_uses_first_shard_and_counts_all_shards(store, tmp_path):
+    s, *_ = store
+    first = index_like_gguf(tmp_path / "Index-Translate-9B.Q8_0-00001-of-00003.gguf")
+    second = index_like_gguf(tmp_path / "Index-Translate-9B.Q8_0-00002-of-00003.gguf")
+    third = index_like_gguf(tmp_path / "Index-Translate-9B.Q8_0-00003-of-00003.gguf")
+
+    info = s.import_gguf(str(second))
+    assert info.file_path == str(first.resolve())
+    assert s.llm_model(info.id).path == first.resolve()
+    meta = json.loads((s.home_for(info.id) / GGUF_IMPORT_FILE).read_text(encoding="utf-8"))
+    assert meta["sizeBytes"] == sum(p.stat().st_size for p in (first, second, third))
+
+
+def test_import_sharded_gguf_requires_all_shards(store, tmp_path):
+    s, *_ = store
+    first = index_like_gguf(tmp_path / "Index-Translate-9B.Q8_0-00001-of-00003.gguf")
+    index_like_gguf(tmp_path / "Index-Translate-9B.Q8_0-00003-of-00003.gguf")
+    with pytest.raises(ValueError, match="00002-of-00003"):
+        s.import_gguf(str(first))
+    assert s._gguf_ids() == []
+
+    second = index_like_gguf(tmp_path / "Other-00002-of-00002.gguf")
+    with pytest.raises(ValueError, match="00001-of-00002"):
+        s.import_gguf(str(second))
+    assert s._gguf_ids() == []
 
 
 def test_import_gguf_generic_profile_and_quant_from_metadata(store, tmp_path):

@@ -5,7 +5,7 @@ import type { Task } from '@shared/types'
 const saveSegments = vi.fn(async (_id: string, _segments: Task['segments']) => {})
 vi.mock('@/lib/api', () => ({ api: { saveSegments } }))
 
-const { discardAllPendingSaves, flushPendingSaves, flushSave, discardPendingSave, isEditable, useTasks } = await import('../tasks')
+const { discardAllPendingSaves, flushPendingSaves, flushSave, discardPendingSave, beginTaskSync, isEditable, useTasks } = await import('../tasks')
 
 const base = (): Task => ({
   id: 't1',
@@ -36,6 +36,12 @@ describe('tasks store', () => {
     expect(useTasks.getState().tasks.t1.segments[0].text).toBe('ONE')
     useTasks.getState().undo('t1')
     expect(useTasks.getState().tasks.t1.segments[0].text).toBe('one')
+  })
+
+  it('stops showing the restored notice once the user edits', () => {
+    useTasks.getState().upsert({ ...base(), restored: { reason: 'failed', error: 'x' } })
+    useTasks.getState().editSegments('t1', rename('ONE'))
+    expect(useTasks.getState().tasks.t1.restored).toBeUndefined()
   })
 
   it('locks editing while translating and drops stale undo history', () => {
@@ -87,11 +93,46 @@ describe('tasks store', () => {
 
   it('loads the task list in order without losing updates pushed meanwhile', () => {
     const task = (id: string, progress = 1): Task => ({ ...base(), id, progress })
+    const since = beginTaskSync()
     useTasks.getState().upsert(task('t2', 0.5)) // 列表返回之前先收到了推送
-    useTasks.getState().load([task('t1'), task('t2', 0.1), task('t3')])
+    useTasks.getState().load([task('t1'), task('t2', 0.1), task('t3')], since)
     expect(useTasks.getState().order).toEqual(['t3', 't2', 't1'])
     expect(useTasks.getState().tasks.t2.progress).toBe(0.5)
     expect(useTasks.getState().selectedId).toBe('t2')
+  })
+
+  it('resyncs stale tasks from the list and removes ones deleted while disconnected', () => {
+    const task = (id: string, progress = 1): Task => ({ ...base(), id, progress })
+    useTasks.getState().upsert(task('t1', 0.2))
+    useTasks.getState().upsert(task('t2', 0.3))
+    const since = beginTaskSync() // 断线前的推送不算“比列表新”
+    useTasks.getState().load([task('t1', 0.8)], since)
+    expect(useTasks.getState().tasks.t1.progress).toBe(0.8)
+    expect(useTasks.getState().tasks.t2).toBeUndefined()
+    expect(useTasks.getState().order).toEqual(['t1'])
+  })
+
+  it('keeps events that arrive while the list is being fetched', () => {
+    const task = (id: string, progress = 1): Task => ({ ...base(), id, progress })
+    useTasks.getState().upsert(task('t2', 0.1))
+    const since = beginTaskSync()
+    useTasks.getState().upsert(task('t2', 0.7)) // 列表请求已发出、返回前收到的新推送
+    useTasks.getState().load([task('t2', 0.2)], since)
+    expect(useTasks.getState().tasks.t2.progress).toBe(0.7)
+
+    useTasks.getState().remove('t2') // 同一窗口内收到的删除事件也不能被旧列表加回来
+    useTasks.getState().load([task('t2', 0.2)], since)
+    expect(useTasks.getState().tasks.t2).toBeUndefined()
+  })
+
+  it('does not overwrite unsaved local subtitles when resyncing the task list', () => {
+    useTasks.getState().upsert(base())
+    const since = beginTaskSync()
+    useTasks.getState().editSegments('t1', rename('ONE'))
+    useTasks.getState().load([{ ...base(), fileName: 'server.wav' }], since)
+    expect(useTasks.getState().tasks.t1.segments[0].text).toBe('ONE')
+    expect(useTasks.getState().tasks.t1.fileName).toBe('server.wav')
+    discardPendingSave('t1')
   })
 
   it('flushSave sends a pending save immediately; discard drops it', async () => {
@@ -107,6 +148,56 @@ describe('tasks store', () => {
     discardPendingSave('t1')
     await flushSave('t1')
     expect(saveSegments).toHaveBeenCalledTimes(1)
+  })
+
+  it('serializes saves of one task and sends only the latest edit accumulated meanwhile', async () => {
+    useTasks.getState().upsert(base())
+    let finishFirst: () => void = () => {}
+    saveSegments.mockImplementationOnce(() => new Promise((resolve) => (finishFirst = resolve)))
+    useTasks.getState().editSegments('t1', rename('OLD'))
+    const first = flushSave('t1')
+    expect(saveSegments).toHaveBeenCalledTimes(1)
+
+    useTasks.getState().editSegments('t1', rename('MIDDLE'))
+    useTasks.getState().editSegments('t1', rename('NEW'))
+    const second = flushSave('t1')
+    expect(saveSegments).toHaveBeenCalledTimes(1) // 第一次还没结束，不能同时发出第二次
+
+    finishFirst()
+    await first
+    await second
+    expect(saveSegments).toHaveBeenCalledTimes(2)
+    expect(saveSegments.mock.calls[1][1][0].text).toBe('NEW') // MIDDLE 已被更新的整体快照取代
+  })
+
+  it('does not send or hang on edits discarded while an earlier save is running', async () => {
+    useTasks.getState().upsert(base())
+    let finishFirst: () => void = () => {}
+    saveSegments.mockImplementationOnce(() => new Promise((resolve) => (finishFirst = resolve)))
+    useTasks.getState().editSegments('t1', rename('ONE'))
+    const first = flushSave('t1')
+    useTasks.getState().editSegments('t1', rename('TWO'))
+    const second = flushSave('t1')
+    discardPendingSave('t1') // 保存途中删除任务
+    finishFirst()
+    await first
+    await second
+    expect(saveSegments).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not make different tasks wait for each other', async () => {
+    useTasks.getState().upsert(base())
+    useTasks.getState().upsert({ ...base(), id: 't2' })
+    let finishFirst: () => void = () => {}
+    saveSegments.mockImplementationOnce(() => new Promise((resolve) => (finishFirst = resolve)))
+    useTasks.getState().editSegments('t1', rename('ONE'))
+    useTasks.getState().editSegments('t2', rename('TWO'))
+    const first = flushSave('t1')
+    const second = flushSave('t2')
+    expect(saveSegments).toHaveBeenCalledTimes(2) // t1 还没结束，t2 已经发出
+    await second
+    finishFirst()
+    await first
   })
 })
 
@@ -164,11 +255,14 @@ describe('saving edits when the backend is unavailable', () => {
     edit('OLD')
     const old = flushSave('t1')
     edit('NEW')
-    await flushSave('t1')
+    const newer = flushSave('t1')
+    expect(saveSegments).toHaveBeenCalledOnce() // 新修改等旧请求结束后再发
     fail(offline)
     await expect(old).rejects.toThrow()
-    expect(await flushPendingSaves()).toBe(true)
+    await newer
+    expect(saveSegments).toHaveBeenCalledTimes(2)
     expect(savedText()).toBe('NEW')
+    expect(await flushPendingSaves()).toBe(true)
   })
 
   it('waits for a save in progress but not for a backend that hangs', async () => {

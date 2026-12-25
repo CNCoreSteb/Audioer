@@ -210,14 +210,18 @@ def validate_model_dir(entry: CatalogEntry, path: Path) -> list[str]:
                 missing.append(pattern)
         elif not (path / pattern).is_file():
             missing.append(pattern)
-    # 分片权重：索引里列出的每个分片都必须存在
-    index = path / "model.safetensors.index.json"
-    if index.is_file():
+
+    # 分片权重要靠索引加载，索引与其中列出的每个分片都必须存在。有 model.safetensors 时优先用它，不看分片
+    # （有的仓库另附一套 fp32 分片）
+    if not (path / "model.safetensors").is_file() and any(path.glob("*-of-*.safetensors")):
+        index = path / "model.safetensors.index.json"
         try:
             shards = set(json.loads(index.read_text(encoding="utf-8"))["weight_map"].values())
-        except (ValueError, KeyError):
-            shards = set()
-        missing += sorted(s for s in shards if not (path / s).is_file())
+            missing += sorted(s for s in shards if not (path / s).is_file())
+        except FileNotFoundError:
+            missing.append(index.name)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            missing.append(f"{index.name}（已损坏，请重新下载）")
     return missing
 
 # 'auto' 时各语言的首选顺序（只会选中已安装且引擎可用的模型）

@@ -43,7 +43,7 @@ docs/       文档
 cd app
 pnpm install
 pnpm dev          # Electron 开发模式（热更新）
-pnpm dev:web      # 仅渲染进程，在浏览器里调 UI：http://localhost:5199（无 Electron API，使用演示数据）
+pnpm dev:web      # 仅渲染进程，在浏览器里调 UI：http://localhost:5199（无 Electron API；先探测设置中的后端，连上则操作真实任务与模型，连不上才用演示数据）
 ```
 
 开发模式下应用会用 `uv run --project backend --extra qwen audioer-backend` 自动拉起后端（首次启动会同步依赖，下载 PyTorch 等约 3 GB），

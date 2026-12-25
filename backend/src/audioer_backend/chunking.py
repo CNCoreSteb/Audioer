@@ -51,6 +51,36 @@ _SENTENCE_END_LATIN = ".!?"
 _SOFT_BREAK = "，、；：,;:"
 _CLOSERS = "”」』）)\"'"
 
+# 常见英文缩写。称谓 / 头衔后面通常接大写人名，不能按“下一个词大写”判断；
+# etc.、e.g. 等后接小写时是句中缩写，后接大写时更可能是上一句真的结束了
+_TITLE_ABBREVIATIONS = frozenset({"mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st"})
+_CLAUSE_ABBREVIATIONS = frozenset({"etc", "e.g", "i.e", "vs", "cf"})
+_ABBREVIATION = re.compile(r"(?:^|[^A-Za-z])([A-Za-z]+(?:\.[A-Za-z]+)*)\.$")
+
+
+def _abbreviation_kind(prefix: str) -> str | None:
+    """prefix 恰好停在某个英文缩写的句点时返回类别（title / initial / clause）。"""
+    match = _ABBREVIATION.search(prefix)
+    if match is None:
+        return None
+    token = match.group(1)
+    parts = token.split(".")
+    if all(len(part) == 1 and part.isupper() for part in parts):
+        return "initial"  # 人名首字母、U.S. 等连续大写首字母
+    lower = token.lower()
+    if lower in _TITLE_ABBREVIATIONS:
+        return "title"
+    if lower in _CLAUSE_ABBREVIATIONS:
+        return "clause"
+    return None
+
+
+def _next_nonspace(text: str, index: int) -> str:
+    pos = index + 1
+    while pos < len(text) and text[pos].isspace():
+        pos += 1
+    return text[pos] if pos < len(text) else ""
+
 
 def is_cjk(text: str) -> bool:
     return bool(_CJK.search(text))
@@ -95,11 +125,20 @@ def split_sentences(text: str, *, max_chars: int = 32) -> list[str]:
     for i, ch in enumerate(text):
         buf += ch
         nxt = text[i + 1] if i + 1 < len(text) else ""
-        # 拉丁句号后需跟空白才算句末（避免 3.14、e.g. 中间断开）
+        # 拉丁句号后需跟空白才算句末（避免 3.14 中间断开）；英文缩写再按类别排除
         prev = buf[-2] if len(buf) >= 2 else ""
+        latin_end = ch in _SENTENCE_END_LATIN and (nxt == "" or nxt.isspace())
+        if ch == "." and latin_end:
+            kind = _abbreviation_kind(text[: i + 1])
+            if kind in ("title", "initial"):
+                latin_end = False
+            elif kind == "clause" and (following := _next_nonspace(text, i)) and not following.isupper():
+                latin_end = False
+            # 首字母缩写的句末与接人名无法可靠区分，宁可不在这里断；两句变长后仍会按单词边界切开，
+            # 不会并成一条超长字幕。etc. 等后面接大写开头时按真正的句末处理；位于整段末尾时结果相同
         hard = (
             ch in _SENTENCE_END
-            or (ch in _SENTENCE_END_LATIN and (nxt == "" or nxt.isspace()))
+            or latin_end
             # 句末标点后紧跟的右引号 / 右括号归入本句，在它之后断开
             or (ch in _CLOSERS and prev != "" and prev in _SENTENCE_END + _SENTENCE_END_LATIN)
         )

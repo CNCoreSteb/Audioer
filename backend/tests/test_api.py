@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from audioer_backend.app import build_state, create_app
 from audioer_backend.config import Settings
 from audioer_backend.llm.server import LlmServerError
-from audioer_backend.models.store import COMPLETE_MARKER
+from audioer_backend.models.store import COMPLETE_MARKER, ModelDeleteError
 
 from .fakes import EnergyVad, FakeEngine, FakeTranslator, silence, to_pcm16, tone
 
@@ -57,6 +57,17 @@ def test_health_and_models(env):
     assert models["qwen3-asr-1.7b"]["status"] == "available"
     assert models["qwen3-asr-1.7b"]["sizeMB"] > 6000  # 含对齐器
     assert "unavailableReason" in models["kotoba-whisper-v2.2"]
+
+
+def test_model_delete_conflict_returns_409(env, monkeypatch):
+    client, state, *_ = env
+
+    def locked(model_id):
+        raise ModelDeleteError("无法删除模型文件：可能被其他程序占用，请稍后重试")
+
+    monkeypatch.setattr(state.store, "delete", locked)
+    resp = client.delete("/v1/models/whisper-large-v3-turbo")
+    assert resp.status_code == 409 and "稍后重试" in resp.json()["detail"]
 
 
 def test_file_task_runs_to_done_with_camel_case_fields(env):
@@ -149,7 +160,7 @@ def test_realtime_translation_enabled_mid_session(env):
     client, state, *_ = env
     translators: list[FakeTranslator] = []
 
-    def factory(cfg, secrets, timeout=None):
+    def factory(cfg, secrets, timeout=None, defer_missing_key=False):
         translators.append(FakeTranslator())
         return translators[-1]
 
@@ -181,7 +192,7 @@ def test_realtime_builtin_model_loads_when_translation_enabled_mid_session(env):
             raise LlmServerError("测试中不启动服务")
 
     server = FakeServer()
-    state.translator_factory = lambda cfg, secrets, timeout=None: BuiltinTranslator(server, cfg.model_id)
+    state.translator_factory = lambda cfg, secrets, timeout=None, defer_missing_key=False: BuiltinTranslator(server, cfg.model_id)
     with client.websocket_connect("/v1/realtime") as ws:
         ws.send_json({"type": "start", "config": {"language": "zh", "translation": {"enabled": False}}})
         assert ws.receive_json()["type"] == "ready"
@@ -202,7 +213,7 @@ def test_realtime_translation_error_does_not_block_start(env):
 
     client, state, *_ = env
 
-    def factory(cfg, secrets, timeout=None):
+    def factory(cfg, secrets, timeout=None, defer_missing_key=False):
         raise TranslationError("未设置云端翻译 API Key")
 
     state.translator_factory = factory
@@ -214,6 +225,59 @@ def test_realtime_translation_error_does_not_block_start(env):
         events = _speak_and_stop(ws)
     assert [e["segment"]["text"] for e in events if e["type"] == "final"] == ["第1句。"]
     assert not any(e["type"] == "translation" for e in events)
+
+
+def test_realtime_cloud_translation_recovers_when_key_arrives(env):
+    """会话开始时云端 Key 还没下发：仍提示原因并创建翻译器；/v1/secrets 更新后下一句即可翻译。"""
+    from audioer_backend.translate import TranslationError
+
+    client, state, *_ = env
+    defer_flags, secret_sources, translators = [], [], []
+
+    class KeyTranslator:
+        def __init__(self, secrets):
+            self.secrets = secrets
+            self.closed = False
+
+        async def translate(self, text, *, source, target, context):
+            key = self.secrets("translation.openai-compatible.apiKey")
+            if not key:
+                raise TranslationError("未设置云端翻译 API Key")
+            return key
+
+        async def aclose(self):
+            self.closed = True
+
+    def factory(cfg, secrets, timeout=None, defer_missing_key=False):
+        defer_flags.append(defer_missing_key)
+        secret_sources.append(secrets)
+        translators.append(KeyTranslator(secrets))
+        return translators[-1]
+
+    state.translator_factory = factory
+    with client.websocket_connect("/v1/realtime") as ws:
+        ws.send_json(
+            {
+                "type": "start",
+                "config": {
+                    "language": "zh",
+                    "endpointMs": 400,
+                    "translation": {"enabled": True, "target": "en", "engine": "cloud"},
+                    "translator": {"engine": "cloud", "provider": "openai-compatible", "baseUrl": "http://x/v1", "model": "gpt"},
+                },
+            }
+        )
+        assert ws.receive_json()["type"] == "ready"
+        err = ws.receive_json()
+        assert err["type"] == "error" and "未设置云端翻译 API Key" in err["message"]
+
+        assert client.put("/v1/secrets", json={"secrets": {"translation.openai-compatible.apiKey": "late-key"}}).status_code == 204
+        events = _speak_and_stop(ws)
+
+    assert defer_flags == [True]
+    assert callable(secret_sources[0])  # 不是当时的 state.secrets 字典：PUT 会整体替换它
+    assert [e["text"] for e in events if e["type"] == "translation"] == ["late-key"]
+    assert translators[0].closed
 
 
 def test_realtime_requires_start_message(env):

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 import { AlertCircle, Clock, Languages, Loader2, RotateCcw, SlidersHorizontal, X, XCircle } from 'lucide-react'
 import type { Task } from '@shared/types'
 import { Button } from '@/components/ui/button'
@@ -8,14 +9,11 @@ import { api } from '@/lib/api'
 import { formatDuration } from '@/lib/format'
 import { autoTranslator } from '@/lib/translator'
 import { cn } from '@/lib/utils'
-import { isActive } from '@/store/tasks'
+import { flushSave, isActive, useTasks } from '@/store/tasks'
 import { useUi } from '@/store/ui'
-import { cancelTask } from '@/features/queue/task-actions'
+import { cancelTask, errorMessage } from '@/features/queue/task-actions'
 
-/**
- * Progress / waiting / failure strip shown above the transcript while the task isn't done,
- * and the translation progress / result strip once it is.
- */
+/** 任务未完成时显示进度 / 等待 / 失败提示；完成后显示恢复或翻译状态提示 */
 export function StatusBanner({ task }: { task: Task }): React.JSX.Element | null {
   const { t } = useTranslation()
   const openDialog = useUi((s) => s.openTaskDialog)
@@ -111,8 +109,74 @@ export function StatusBanner({ task }: { task: Task }): React.JSX.Element | null
     )
   }
 
-  // 转写已完成：显示翻译状态（任务切换时组件随编辑器重建，“关闭”只在本次查看中有效）
-  return <TranslationBanner key={`${task.id}:${task.translation?.status}`} task={task} />
+  // 转写已完成：恢复提示与翻译状态互不遮挡，可同时显示（翻译提示的“关闭”只在本次查看中有效）
+  return (
+    <>
+      <RestoredBanner key={`${task.id}:restored:${task.restored?.reason ?? 'none'}`} task={task} />
+      <TranslationBanner key={`${task.id}:translation:${task.translation?.status}`} task={task} />
+    </>
+  )
+}
+
+function RestoredBanner({ task }: { task: Task }): React.JSX.Element | null {
+  const { t } = useTranslation()
+  const openDialog = useUi((s) => s.openTaskDialog)
+  const restored = task.restored
+  if (task.status !== 'done' || !restored) return null
+
+  const failed = restored.reason === 'failed'
+  const retry = async (): Promise<void> => {
+    try {
+      // 后端按已保存的字幕留快照：先保存还没提交的修改，否则再次失败时恢复的内容会缺少它们
+      await flushSave(task.id)
+      await api.retryTask(task.id, undefined, autoTranslator(task.options))
+    } catch (err) {
+      toast.error(errorMessage(err)) // 如原文件已不在、模型已删除：现有字幕没有改动
+    }
+  }
+  // 侧边栏也按 restored 显示失败，关闭后应一并消失。后端在保存字幕时清除它，这里原样保存一次；
+  // 编辑过的话提示早已消失，所以 task.segments 就是后端现有的内容
+  const dismiss = (): void => {
+    useTasks.getState().patch(task.id, { restored: undefined })
+    void api.saveSegments(task.id, task.segments).catch(() => {}) // 没存上只是下次启动时再提示一次
+  }
+  return (
+    <Banner
+      tone={failed ? 'error' : 'muted'}
+      icon={
+        failed ? <AlertCircle className="text-destructive size-4" /> : <XCircle className="text-muted-foreground size-4" />
+      }
+      text={t(failed ? 'editor.restoredFailed' : 'editor.restoredCancelled')}
+      detail={failed ? restored.error : undefined}
+    >
+      {failed && (
+        <>
+          {/* 失败多半与设置有关（模型未下载、语言选错等）：可以直接改设置后重试 */}
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 gap-1.5 text-xs"
+            onClick={() => openDialog({ kind: 'retranscribe', taskId: task.id })}
+          >
+            <SlidersHorizontal className="size-3" />
+            {t('task.editSettings')}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 gap-1.5 text-xs"
+            onClick={() => void retry()}
+          >
+            <RotateCcw className="size-3" />
+            {t('editor.retry')}
+          </Button>
+        </>
+      )}
+      <Button variant="ghost" size="icon" className="size-7" onClick={dismiss} aria-label={t('common.close')}>
+        <X className="size-3.5" />
+      </Button>
+    </Banner>
+  )
 }
 
 function TranslationBanner({ task }: { task: Task }): React.JSX.Element | null {

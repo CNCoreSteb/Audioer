@@ -251,6 +251,10 @@ function registerUpdateIpc(): void {
     launchInstaller: launchInstallerElevated,
     // 安装程序会替换程序文件：先结束后端（附带的 Python 与 llama-server 会占用文件）
     beforeInstall: async () => {
+      // 更新应用会结束正在进行的安装（已下载的几 GB 作废），安装程序还可能与它同时改动 runtime 目录
+      if (backend.getState().status === 'installing') {
+        throw new Error('正在安装运行环境，请等它完成（或先取消）后再更新应用')
+      }
       // 旧版本允许把数据目录设在程序目录内：升级会删除它，必须先移走
       if (isUnsafeDataDir(dataDir())) {
         throw new Error(`数据目录 ${dataDir()} 位于程序目录内，更新时会被删除。请先把它移到别处，并在“设置 → 后端”中更改数据目录`)

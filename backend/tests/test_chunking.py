@@ -26,6 +26,29 @@ def test_split_sentences_cjk_and_latin():
     assert split_sentences("こんにちは。元気ですか？") == ["こんにちは。", "元気ですか？"]
 
 
+def test_split_sentences_keeps_common_english_abbreviations():
+    assert split_sentences("Mr. Smith met Dr. Lee. They talked.") == ["Mr. Smith met Dr. Lee.", "They talked."]
+    assert split_sentences("Use e.g. this method. It works.") == ["Use e.g. this method.", "It works."]
+    assert split_sentences("The U.S. market grew. Shares rose.") == ["The U.S. market grew.", "Shares rose."]
+    assert split_sentences("J. R. R. Tolkien wrote it. Readers enjoyed it.") == [
+        "J. R. R. Tolkien wrote it.",
+        "Readers enjoyed it.",
+    ]
+
+
+def test_split_sentences_breaks_after_sentence_final_etc():
+    # etc. 后面接小写时是句中缩写；接大写开头的新句时按真正的句末处理
+    assert split_sentences("They packed pens, notebooks, etc. Everyone left.") == [
+        "They packed pens, notebooks, etc.",
+        "Everyone left.",
+    ]
+    assert split_sentences("Use pens, notebooks, etc. every day.") == ["Use pens, notebooks, etc. every day."]
+
+
+def test_split_sentences_abbreviations_do_not_affect_cjk_or_numbers():
+    assert split_sentences("圆周率是 3.14。接下來ですか？はい") == ["圆周率是 3.14。", "接下來ですか？", "はい"]
+
+
 def test_split_sentences_keeps_closing_quotes_with_sentence():
     assert split_sentences("他说：“好。”然后走了。") == ["他说：“好。”", "然后走了。"]
 

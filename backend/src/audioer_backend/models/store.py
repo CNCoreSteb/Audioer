@@ -33,6 +33,7 @@ import httpx
 
 from .. import components
 from ..components import PYPI_OFFICIAL, Component, InstallCancelled
+from ..files import purge_removed, remove_dir
 from ..llm.gguf import GgufError, read_gguf
 from ..llm.server import ServedModel
 from ..schemas import MODEL_NAME_MAX, ComponentRef, CustomModelInfo, ModelInfo, RemoteServiceRef
@@ -55,10 +56,18 @@ MAX_THREADS = 32
 
 # 文件名中的量化标记，如 Index-Translate-2B.Q4_K_M.gguf
 _QUANT_RE = re.compile(r"(?i)(?<![A-Za-z0-9])(IQ\d_[A-Z]{1,3}|Q\d_K_[SML]|Q\d_K|Q\d_\d|BF16|F16|F32|MXFP4)(?![A-Za-z0-9])")
+# GGUF 分片：name-00001-of-00003.gguf
+_GGUF_SHARD_RE = re.compile(r"(?i)^(.+)-(\d{5})-of-(\d{5})\.gguf$")
+# downloader.py 中断时留下的文件：<文件>.part、<文件>.part.json、<文件>.part<序号>、<文件>.assembling
+_DOWNLOAD_LEFTOVER_RE = re.compile(r"(?:\.part(?:\d+|\.json)?|\.assembling)$")
 # general.file_type（llama_ftype）中常见值，文件名里没有量化标记时使用
 _FILE_TYPES = {0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 7: "Q8_0", 8: "Q5_0", 9: "Q5_1", 10: "Q2_K", 11: "Q3_K_S",
                12: "Q3_K_M", 13: "Q3_K_L", 14: "Q4_K_S", 15: "Q4_K_M", 16: "Q5_K_S", 17: "Q5_K_M", 18: "Q6_K",
                30: "IQ4_XS", 32: "BF16"}  # fmt: skip
+
+
+class ModelDeleteError(RuntimeError):
+    """模型文件正在使用或被其他程序占用，没有删除（接口返回 409）。"""
 
 
 def gguf_display_name(file_name: str, metadata_name: str | None) -> tuple[str, str | None]:
@@ -75,6 +84,22 @@ def gguf_display_name(file_name: str, metadata_name: str | None) -> tuple[str, s
     return (name or metadata_name or stem), quant
 
 
+def _gguf_shards(target: Path) -> tuple[Path, list[Path]]:
+    """返回（要登记的第一片, 全部分片）。单文件 GGUF 原样返回；分片不全时抛出中文原因。"""
+    m = _GGUF_SHARD_RE.match(target.name)
+    if m is None:
+        return target, [target]
+    prefix, index_text, total_text = m.groups()
+    index, total = int(index_text), int(total_text)
+    if total < 1 or not 1 <= index <= total:
+        raise ValueError(f"GGUF 分片编号不正确：{target.name}")
+    shards = [target.with_name(f"{prefix}-{i:05d}-of-{total:05d}.gguf") for i in range(1, total + 1)]
+    missing = [p.name for p in shards if not p.is_file()]
+    if missing:
+        raise ValueError(f"分片 GGUF 不完整，缺少：{', '.join(missing)}")
+    return shards[0], shards
+
+
 def _friendly_error(raw: str) -> str:
     """把常见的底层异常翻译成用户能看懂的提示。"""
     if "CERTIFICATE_VERIFY_FAILED" in raw:
@@ -85,6 +110,16 @@ def _friendly_error(raw: str) -> str:
     if "no space left" in lowered or "errno 28" in lowered:
         return "磁盘空间不足"
     return raw
+
+
+def _cleanup_download_leftovers(home: Path) -> None:
+    """清理登记目录里下载中断留下的分段（改用手动方式装好后不会再用到，可能有几 GB）。"""
+    for path in list(home.rglob("*")):
+        if _DOWNLOAD_LEFTOVER_RE.search(path.name):
+            try:
+                path.unlink()
+            except OSError:
+                log.warning("清理下载残留失败：%s", path, exc_info=True)
 
 
 def _exit_with_parent() -> None:
@@ -170,6 +205,7 @@ class ModelStore:
     ) -> None:
         self.models_dir = models_dir
         self.models_dir.mkdir(parents=True, exist_ok=True)
+        purge_removed(self.models_dir)
         self._publish = publish
         self._publish_removed = publish_removed
         self._engine_reason = engine_unavailable_reason
@@ -299,9 +335,17 @@ class ModelStore:
     def _missing_folder(self, model_id: str) -> str | None:
         """原地引用（或尚未转换）的本地文件夹已不存在时返回其路径。转换完成的模型不再需要原文件夹。"""
         meta = self._custom_meta(model_id)
-        if meta is None or not meta.get("path") or (meta["format"] == "whisper" and self._entry_installed(model_id)):
-            return None
-        return None if (Path(meta["path"]) / "config.json").is_file() else meta["path"]
+        if meta is not None and meta.get("path") and not (meta["format"] == "whisper" and self._entry_installed(model_id)):
+            if not (Path(meta["path"]) / "config.json").is_file():
+                return meta["path"]
+
+        # 手动导入的精选模型（及其辅助模型）只登记了文件夹的位置
+        entry = self.entry(model_id)
+        for entry_id in (model_id, *(entry.aux if entry is not None else ())):
+            linked = self.linked_path(entry_id)
+            if linked and not Path(linked).is_dir():
+                return linked
+        return None
 
     def _needs_conversion(self, model_id: str) -> bool:
         meta = self._custom_meta(model_id)
@@ -528,6 +572,8 @@ class ModelStore:
             raise ValueError(f"文件不存在：{target}")
         if target.suffix.lower() != ".gguf":
             raise ValueError("请选择 .gguf 文件")
+        # llama.cpp 从第一片读取元数据并按文件名找齐其余分片；即使用户选中的是后面的分片，也登记第一片
+        target, shards = _gguf_shards(target)
         try:
             gguf = read_gguf(target)
         except GgufError as exc:
@@ -548,7 +594,7 @@ class ModelStore:
             "architecture": gguf.architecture,
             # 文件名与元数据一起识别档案（Index-Translate 的元数据名称只有 "2b"）
             "profile": match_profile(target.name, gguf.identity_text()),
-            "sizeBytes": target.stat().st_size,
+            "sizeBytes": sum(p.stat().st_size for p in shards),
             "importedAt": previous.get("importedAt") or int(time.time()),
         }
         (home / GGUF_IMPORT_FILE).write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -775,6 +821,9 @@ class ModelStore:
                 problems.append(f"{e.name}（{self.dir_for(e.id)}）缺少：{', '.join(missing)}")
             else:
                 (self.home_for(e.id) / COMPLETE_MARKER).write_text("ok", encoding="utf-8")
+        if not problems:
+            for e in self._entries_of(entry):
+                _cleanup_download_leftovers(self.home_for(e.id))
         info = self.info(model_id)
         self._publish(info)
         if problems:
@@ -794,6 +843,7 @@ class ModelStore:
         home.mkdir(parents=True, exist_ok=True)
         (home / LINK_FILE).write_text(str(target), encoding="utf-8")
         (home / COMPLETE_MARKER).write_text("ok", encoding="utf-8")
+        _cleanup_download_leftovers(home)  # 改成外部引用后，之前在线下载中断留下的分段不再有用
         info = self.info(model_id)
         self._publish(info)
         return info
@@ -803,7 +853,10 @@ class ModelStore:
     def _remove_entry(self, entry_id: str) -> None:
         """删除登记目录。手动导入的模型只删除登记，不动用户自己的文件。"""
         self._before_delete(entry_id)
-        shutil.rmtree(self.home_for(entry_id), ignore_errors=True)
+        try:
+            remove_dir(self.home_for(entry_id))
+        except PermissionError as exc:
+            raise ModelDeleteError("无法删除模型：文件正在使用或被其他程序占用，请稍后重试") from exc
 
     def delete(self, model_id: str) -> None:
         if model_id.startswith(GGUF_PREFIX):
@@ -816,19 +869,22 @@ class ModelStore:
         entry = self.entry(model_id)
         if entry is None:
             raise KeyError(model_id)
-        self._remove_entry(model_id)
         # 辅助模型只有在没有其它模型使用时才删除。正在下载的也算：它开始时看到辅助模型已安装就不会再下载，
         # 这时删掉的话，下载完仍然无法使用
-        for aux in entry.aux:
-            still_used = any(
-                aux in other.aux
-                and other.id != model_id
-                and (self._entry_installed(other.id) or other.id in self._downloads)
-                for other in (*CATALOG, *(self.entry(i) for i in self.custom_ids()))
-                if other is not None
-            )
-            if not still_used:
-                self._remove_entry(aux)
+        others = [o for o in (*CATALOG, *(self.entry(i) for i in self.custom_ids())) if o is not None and o.id != model_id]
+        unused = [
+            aux
+            for aux in entry.aux
+            if not any(aux in o.aux and (self._entry_installed(o.id) or o.id in self._downloads) for o in others)
+        ]
+        self._before_delete(model_id)  # 引擎同时占用着辅助模型的文件，先卸载
+        try:
+            # 模型本身最后删：前面的删除失败时它仍在列表中，用户可以再次删除
+            for entry_id in (*unused, model_id):
+                self._remove_entry(entry_id)
+        except ModelDeleteError:
+            self._publish(self.info(model_id))  # 辅助模型可能已经删掉
+            raise
         self._errors.pop(model_id, None)
         if model_id.startswith(CUSTOM_PREFIX):
             self._publish_removed(model_id)  # 不在精选目录中，从列表中消失

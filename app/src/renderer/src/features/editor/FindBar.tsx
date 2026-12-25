@@ -5,7 +5,7 @@ import { toast } from 'sonner'
 import type { Task } from '@shared/types'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { findMatches, replaceAll, replaceInSegment } from '@/lib/segments'
+import { findMatches, nextMatchAfterReplacement, replaceAll, replaceInSegment } from '@/lib/segments'
 import { cn } from '@/lib/utils'
 import { isEditable, useTasks } from '@/store/tasks'
 import { useUi } from '@/store/ui'
@@ -35,12 +35,20 @@ export function FindBar({ task }: { task: Task }): React.JSX.Element | null {
 
   const step = (dir: 1 | -1): void => {
     if (!matches.length) return
+    if (current < 0) {
+      setFind({ current: dir === 1 ? 0 : matches.length - 1 })
+      return
+    }
     setFind({ current: (current + dir + matches.length) % matches.length })
   }
 
   const replaceCurrent = (): void => {
     if (current < 0) return
-    editSegments(task.id, (segs) => replaceInSegment(segs, matches[current], find.replacement))
+    const replaced = matches[current]
+    editSegments(task.id, (segs) => replaceInSegment(segs, replaced, find.replacement))
+    const { segments } = useTasks.getState().tasks[task.id]
+    const next = findMatches(segments, find.query, find.caseSensitive)
+    setFind({ current: nextMatchAfterReplacement(segments, next, replaced, find.replacement) })
   }
 
   const replaceEverything = (): void => {
@@ -82,7 +90,9 @@ export function FindBar({ task }: { task: Task }): React.JSX.Element | null {
         <span className="text-muted-foreground absolute top-1/2 right-2 -translate-y-1/2 font-mono text-[11px]">
           {find.query
             ? matches.length
-              ? t('find.matches', { current: current + 1, total: matches.length })
+              ? current >= 0
+                ? t('find.matches', { current: current + 1, total: matches.length })
+                : t('find.noCurrent', { total: matches.length })
               : t('find.noMatches')
             : ''}
         </span>
@@ -118,7 +128,7 @@ export function FindBar({ task }: { task: Task }): React.JSX.Element | null {
             placeholder={t('find.replacePlaceholder')}
             className="h-8 w-48 text-sm"
           />
-          <Button variant="outline" size="sm" className="h-8" onClick={replaceCurrent} disabled={!matches.length}>
+          <Button variant="outline" size="sm" className="h-8" onClick={replaceCurrent} disabled={current < 0}>
             {t('find.replace')}
           </Button>
           <Button variant="outline" size="sm" className="h-8" onClick={replaceEverything} disabled={!matches.length}>

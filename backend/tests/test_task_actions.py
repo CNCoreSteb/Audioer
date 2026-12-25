@@ -9,7 +9,7 @@ import pytest
 
 from audioer_backend import tasks as tasks_mod
 from audioer_backend.models.store import COMPLETE_MARKER
-from audioer_backend.schemas import Task, TranscriptionOptions
+from audioer_backend.schemas import Segment, Task, TranscriptionOptions
 from audioer_backend.tasks import TaskManager
 from audioer_backend.translate import TranslationError
 
@@ -34,6 +34,21 @@ class GatedTranslator(FakeTranslator):
 
     async def aclose(self) -> None:
         self.closed = True
+
+
+class FirstThenGateTranslator(FakeTranslator):
+    """第一句马上完成，其余句子等放行：用于检查翻译进行中的部分进度。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.gate = threading.Event()
+
+    async def translate(self, text, *, source, target, context):
+        if text == "第1句。":
+            return await super().translate(text, source=source, target=target, context=context)
+        while not self.gate.is_set():
+            await asyncio.sleep(0.01)
+        return await super().translate(text, source=source, target=target, context=context)
 
 
 class FlakyTranslator(FakeTranslator):
@@ -65,6 +80,16 @@ def done_task(client, media, language="zh"):
     return wait_for(client, created[0]["id"], "done")
 
 
+def done_task_with_translator(client, media):
+    body = {
+        "inputs": [{"filePath": str(media), "fileName": media.name, "kind": "audio"}],
+        "options": {"language": "zh"},
+        "translator": TRANSLATOR,
+    }
+    created = client.post("/v1/tasks", json=body).json()
+    return wait_for(client, created[0]["id"], "done")
+
+
 def get_task(client, task_id):
     return next(t for t in client.get("/v1/tasks").json() if t["id"] == task_id)
 
@@ -78,6 +103,17 @@ def wait_translation(client, task_id, status, timeout=5.0):
             return task
         time.sleep(0.02)
     raise AssertionError(f"translation stayed {task and task.get('translation')}")
+
+
+def wait_restored(client, task_id, reason, timeout=5.0):
+    deadline = time.time() + timeout
+    task = None
+    while time.time() < deadline:
+        task = get_task(client, task_id)
+        if task.get("restored", {}).get("reason") == reason:
+            return task
+        time.sleep(0.02)
+    raise AssertionError(f"task stayed {task and (task['status'], task.get('restored'))}")
 
 
 def use_translator(state, translator):
@@ -99,6 +135,9 @@ def test_retry_with_new_options_only_changes_that_task(env):
     assert engine.calls[-1]["language"] == "ja"
     # 其它任务的设置不受影响
     assert get_task(client, b["id"])["options"]["language"] == "zh"
+    # 成功：重新转写前的快照与恢复提示都不保留
+    saved = json.loads(state.settings.tasks_file.read_text(encoding="utf-8"))
+    assert all(tasks_mod.SNAPSHOT_FIELD not in t and "restored" not in t for t in saved)
 
 
 def test_retry_without_body_keeps_options_and_clears_translation(env):
@@ -145,6 +184,110 @@ def test_retry_active_task_is_rejected(env):
     assert client.post(f"/v1/tasks/{task['id']}/retry").status_code == 409
 
 
+def test_failed_retry_restores_original_content(env):
+    """重新转写失败：恢复人工编辑与翻译过的旧字幕与完成信息，并把失败原因放进 restored；
+    这次用的设置保留，“重试”重做的才是刚才失败的操作。"""
+    client, state, _engine, media = env
+    use_translator(state, FakeTranslator())
+    task = done_task_with_translator(client, media)
+    client.post(f"/v1/tasks/{task['id']}/translate", json={"target": "en", "translator": TRANSLATOR})
+    wait_translation(client, task["id"], "done")
+    edited = get_task(client, task["id"])["segments"]
+    edited[0]["text"] = "人工修改"
+    assert client.put(f"/v1/tasks/{task['id']}/segments", json=edited).status_code == 204
+    original = get_task(client, task["id"])
+
+    def broken_decoder(*_args, **_kwargs):
+        raise RuntimeError("解码坏了")
+
+    state.tasks._decode = broken_decoder
+    other = TRANSLATOR | {"model": "other"}
+    body = {"options": {"language": "ja", "prompt": "新设置"}, "translator": other}
+    assert client.post(f"/v1/tasks/{task['id']}/retry", json=body).status_code == 204
+    restored = wait_restored(client, task["id"], "failed")
+    assert restored["status"] == "done"
+    assert restored["restored"] == {"reason": "failed", "error": "解码坏了"}
+    assert "error" not in restored
+    assert restored["segments"] == original["segments"]
+    assert restored["translation"] == original["translation"]
+    for key in ("detectedLanguage", "resolvedModelId", "finishedAt", "speed", "media"):
+        assert restored[key] == original[key]
+    assert (restored["options"]["language"], restored["options"]["prompt"]) == ("ja", "新设置")
+    assert restored["translator"]["model"] == "other"
+    assert tasks_mod.SNAPSHOT_FIELD not in restored  # 快照只存在 tasks.json，不从接口暴露
+    # 保存字幕修改后，本次恢复提示清除；再次恢复后开始翻译也会清除
+    assert client.put(f"/v1/tasks/{task['id']}/segments", json=restored["segments"]).status_code == 204
+    assert "restored" not in get_task(client, task["id"])
+    assert client.post(f"/v1/tasks/{task['id']}/retry").status_code == 204
+    wait_restored(client, task["id"], "failed")
+    assert client.post(f"/v1/tasks/{task['id']}/translate", json={"target": "en", "translator": TRANSLATOR}).status_code == 202
+    assert "restored" not in wait_translation(client, task["id"], "done")
+
+
+def test_cancelled_retry_restores_and_does_not_auto_translate_again(env):
+    """处理中取消重新转写：恢复旧内容；恢复不是本次转写完成，不能再触发自动翻译。"""
+    client, state, engine, media = env
+    translator = FakeTranslator()
+    use_translator(state, translator)
+    body = {
+        "inputs": [{"filePath": str(media), "fileName": media.name, "kind": "audio"}],
+        "options": {"language": "zh", "translateTo": "en"},
+        "translator": TRANSLATOR,
+    }
+    created = client.post("/v1/tasks", json=body).json()[0]
+    initial = wait_translation(client, created["id"], "done")
+    original = get_task(client, created["id"])
+    call_count = len(translator.calls)
+
+    original_transcribe = engine.transcribe
+    gate = threading.Event()
+    started = threading.Event()
+
+    def slow_transcribe(audio, **kwargs):
+        started.set()
+        gate.wait(3)
+        return original_transcribe(audio, **kwargs)
+
+    engine.transcribe = slow_transcribe
+    assert client.post(f"/v1/tasks/{created['id']}/retry").status_code == 204
+    assert started.wait(2)
+    assert client.post(f"/v1/tasks/{created['id']}/cancel").status_code == 204
+    gate.set()
+    restored = wait_restored(client, created["id"], "cancelled")
+    assert restored["status"] == "done"
+    assert restored["restored"] == {"reason": "cancelled"}
+    assert restored["segments"] == original["segments"]
+    assert restored["translation"] == initial["translation"]
+    time.sleep(0.2)
+    assert len(translator.calls) == call_count
+
+
+def test_deleting_during_retry_does_not_restore_task(env):
+    """重新转写期间删除任务：即使处理线程随后按取消 / 失败收尾，也不能把快照恢复成一个已删除任务。"""
+    client, state, engine, media = env
+    task = done_task(client, media)
+    original_transcribe = engine.transcribe
+    gate = threading.Event()
+    started = threading.Event()
+
+    def slow_transcribe(audio, **kwargs):
+        started.set()
+        gate.wait(3)
+        return original_transcribe(audio, **kwargs)
+
+    engine.transcribe = slow_transcribe
+    assert client.post(f"/v1/tasks/{task['id']}/retry").status_code == 204
+    assert started.wait(2)
+    assert client.delete(f"/v1/tasks/{task['id']}").status_code == 204
+    gate.set()
+    running = state.settings.tasks_file.with_name(tasks_mod.RUNNING_FILE)
+    deadline = time.time() + 2
+    while running.exists() and time.time() < deadline:
+        time.sleep(0.02)
+    assert not running.exists()  # 处理线程已收尾；之后的队列保存也不能让任务重新出现
+    assert all(t["id"] != task["id"] for t in client.get("/v1/tasks").json())
+
+
 def test_rename_task(env):
     client, state, _engine, media = env
     task = done_task(client, media)
@@ -179,6 +322,75 @@ def test_translate_task_fills_translations_with_context(env):
     saved = json.loads(state.settings.tasks_file.read_text(encoding="utf-8"))
     assert saved[0]["translation"]["status"] == "done"
     assert saved[0]["segments"][0]["translation"] == "[en]第1句。"
+
+
+def test_translation_start_and_partial_progress_are_saved_while_running(env, monkeypatch):
+    """桌面应用退出会强杀后端：开始状态与部分译文在翻译完成前就要已经写入 tasks.json。"""
+    monkeypatch.setattr(tasks_mod, "TRANSLATION_SAVE_INTERVAL", 0.05)
+    client, state, _engine, media = env
+    translator = FirstThenGateTranslator()
+    use_translator(state, translator)
+    task = done_task(client, media)
+    client.post(f"/v1/tasks/{task['id']}/translate", json={"target": "en", "translator": TRANSLATOR})
+
+    def saved():
+        return json.loads(state.settings.tasks_file.read_text(encoding="utf-8"))[0]
+
+    deadline = time.time() + 2
+    while time.time() < deadline:
+        if saved().get("translation", {}).get("status") == "running":
+            break
+        time.sleep(0.02)
+    else:
+        raise AssertionError("开始翻译的状态没有落盘")
+
+    deadline = time.time() + 2
+    while time.time() < deadline:
+        if state.tasks.get(task["id"]).segments[0].translation is not None:
+            break
+        time.sleep(0.02)
+    else:
+        raise AssertionError("第一句没有完成")
+    deadline = time.time() + 2
+    while time.time() < deadline:
+        current = saved()
+        if current["segments"][0].get("translation") == "[en]第1句。":
+            break
+        time.sleep(0.02)
+    else:
+        raise AssertionError("部分译文没有在翻译过程中落盘")
+    assert current["translation"]["status"] == "running"  # 第二句仍被堵住，不能因为强杀丢回未开始
+    translator.gate.set()
+    assert wait_translation(client, task["id"], "done")["translation"]["progress"] == 1
+
+
+async def test_translation_save_failure_does_not_fail_translation(tmp_path, monkeypatch):
+    """磁盘暂时不可写时只记录日志：翻译协程本身仍应正常完成。"""
+    monkeypatch.setattr(tasks_mod, "TRANSLATION_SAVE_INTERVAL", 0.01)
+    tm = TaskManager(tmp_path / "tasks.json", engines=None, publish=lambda e: None)  # type: ignore[arg-type]
+    task = Task(
+        id="t1",
+        file_path="a.wav",
+        file_name="a.wav",
+        media={"kind": "audio"},
+        status="done",
+        options=TranscriptionOptions(),
+        segments=[Segment(id="s", start=0, end=1, text="你好")],
+        created_at=0,
+    )
+    tm._tasks[task.id] = task
+
+    def broken_save():
+        raise OSError("磁盘已满")
+
+    monkeypatch.setattr(tm, "_save", broken_save)
+    tm.start_translation(task.id, "en", FakeTranslator())
+    job = tm._translations[task.id]
+    await job  # 旧实现会在 finally 中把保存异常抛出翻译协程
+    assert job.exception() is None
+    assert task.translation is not None and task.translation.status == "done"
+    assert task.segments[0].translation == "[en]你好"
+    await asyncio.sleep(0.03)  # 让定时落盘协程看到翻译已结束并退出
 
 
 def test_translate_requires_finished_task_and_valid_config(env):

@@ -190,7 +190,8 @@ class EngineManager:
             return QwenAsrEngine(model_id, model_dir, aligner, self.device, entry.vram_mb)
         raise NoModelError(engine_unavailable_reason(entry.engine) or entry.engine)
 
-    def _is_remote(self, model_id: str) -> bool:
+    def is_remote(self, model_id: str) -> bool:
+        """是否为外部语音识别服务（不占 GPU，可以同时识别多段）。"""
         entry = self._entry(model_id) if model_id.startswith(CUSTOM_PREFIX) else None
         return entry is not None and entry.engine == REMOTE_FORMAT
 
@@ -199,7 +200,7 @@ class EngineManager:
         engine = self._take(model_id, use)
         if engine is not None:
             return engine
-        remote = self._is_remote(model_id)
+        remote = self.is_remote(model_id)
         with self._remote_lock if remote else self._load_lock:
             engine = self._take(model_id, use)  # 等待期间可能已由别的线程加载好
             if engine is not None:
@@ -246,7 +247,7 @@ class EngineManager:
     def unload(self, model_id: str) -> None:
         """之后不再使用已加载的这个模型（下次使用时重新加载）。正在使用的等用完再释放。"""
         # 正在加载时等它加载完：加载的可能是修改之前的内容
-        with self._remote_lock if self._is_remote(model_id) else self._load_lock:
+        with self._remote_lock if self.is_remote(model_id) else self._load_lock:
             with self._state:
                 engine = self._loaded.pop(model_id, None)
                 if engine is not None and self._in_use[model_id]:

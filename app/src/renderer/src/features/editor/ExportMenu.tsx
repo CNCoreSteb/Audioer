@@ -10,7 +10,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
-import { stripExtension } from '@/lib/format'
+import { sanitizeFileName, stripExtension } from '@/lib/format'
 import { saveTextFile } from '@/lib/platform'
 import { EXPORT_META, renderExport, toPlainText, type ExportFormat } from '@/lib/subtitle'
 import { useSettings } from '@/store/settings'
@@ -26,7 +26,8 @@ const ITEMS: { format: ExportFormat; key: string; icon: typeof FileText }[] = [
 
 /** Suggest saving next to the source media (Electron) or just the file name (browser). */
 function defaultPath(task: Task, format: ExportFormat, ext: string): string {
-  const base = stripExtension(task.fileName) + (format === 'srt-bilingual' ? '.bilingual.' : '.') + ext
+  // 任务名可以含 Windows 文件名禁用字符；只清洗默认导出名，不影响界面显示的任务名
+  const base = sanitizeFileName(stripExtension(task.fileName)) + (format === 'srt-bilingual' ? '.bilingual.' : '.') + ext
   if (!task.filePath || task.filePath.startsWith('browser://')) return base
   const dir = task.filePath.slice(0, Math.max(task.filePath.lastIndexOf('\\'), task.filePath.lastIndexOf('/')) + 1)
   return dir + base

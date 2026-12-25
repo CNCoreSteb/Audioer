@@ -105,10 +105,17 @@ function fakeTranslate(text: string, source: Lang, target: Lang): string {
 
 const clone = <T>(v: T): T => structuredClone(v)
 
+/** 重新转写期间留存的原有结果；只在 MockApi 内部保存，不经接口或事件发出 */
+type ResultSnapshot = Pick<
+  Task,
+  'segments' | 'translation' | 'detectedLanguage' | 'resolvedModelId' | 'finishedAt' | 'options' | 'translator'
+>
+
 export class MockApi implements AudioerApi {
   readonly mode = 'mock' as const
   private listeners = new Set<(e: ApiEvent) => void>()
   private tasks = new Map<string, Task>()
+  private snapshots = new Map<string, ResultSnapshot>()
   private timers = new Map<string, ReturnType<typeof setInterval>>()
   /** 进行中的模拟翻译 */
   private translationTimers = new Map<string, ReturnType<typeof setInterval>>()
@@ -456,10 +463,16 @@ export class MockApi implements AudioerApi {
         this.timers.delete(task.id)
         if (task.cancelRequested) {
           // 最后一块处理期间点了取消：与后端一致，按取消处理
-          Object.assign(task, { status: 'cancelled', segments: [], cancelRequested: undefined })
+          if (!this.restoreSnapshot(task, 'cancelled')) {
+            Object.assign(task, { status: 'cancelled', segments: [], cancelRequested: undefined })
+          }
         } else if (task.fileName.toLowerCase().includes('fail')) {
-          Object.assign(task, { status: 'failed', error: 'CUDA out of memory (simulated)', segments: [] })
+          const error = 'CUDA out of memory (simulated)'
+          if (!this.restoreSnapshot(task, 'failed', error)) {
+            Object.assign(task, { status: 'failed', error, segments: [] })
+          }
         } else {
+          this.snapshots.delete(task.id)
           Object.assign(task, { status: 'done', progress: 1, segments: all, finishedAt: Date.now() })
         }
         this.emitTask(task)
@@ -485,10 +498,32 @@ export class MockApi implements AudioerApi {
     }, 1000)
   }
 
+  /** 有快照时恢复重新转写前的结果；返回 false 表示没有内容可恢复，按普通失败 / 取消处理 */
+  private restoreSnapshot(task: Task, reason: 'cancelled' | 'failed', error?: string): boolean {
+    const snapshot = this.snapshots.get(task.id)
+    if (!snapshot) return false
+    const { options, translator } = task
+    Object.assign(task, {
+      ...clone(snapshot),
+      // 失败时保留这次的设置：“重试”重做的是刚才失败的操作
+      ...(reason === 'failed' && { options, translator }),
+      status: 'done',
+      progress: 1,
+      speed: undefined,
+      error: undefined,
+      cancelRequested: undefined,
+      restored: { reason, ...(error ? { error } : {}) }
+    } satisfies Partial<Task>)
+    this.snapshots.delete(task.id)
+    return true
+  }
+
   private stopNow(task: Task): void {
     clearInterval(this.timers.get(task.id))
     this.timers.delete(task.id)
-    Object.assign(task, { status: 'cancelled', segments: [], cancelRequested: undefined } satisfies Partial<Task>)
+    if (!this.restoreSnapshot(task, 'cancelled')) {
+      Object.assign(task, { status: 'cancelled', segments: [], cancelRequested: undefined } satisfies Partial<Task>)
+    }
     this.emitTask(task)
     this.pump()
   }
@@ -497,9 +532,33 @@ export class MockApi implements AudioerApi {
     const task = this.tasks.get(id)
     if (!task) return
     if (['preparing', 'transcribing', 'aligning'].includes(task.status)) throw new Error('任务正在处理，请先取消再重新转写')
-    this.stopTranslation(id)
+    const previous = { options: task.options, translator: task.translator }
     if (options) task.options = clone(options)
     if (translator) task.translator = clone(translator)
+    if (task.status === 'queued') {
+      // 已经在排队时只更新设置：重新转写前的快照不能在这里被空字幕覆盖
+      this.emitTask(task)
+      return
+    }
+    this.stopTranslation(id)
+    if (task.segments.length) {
+      // 重新转写一旦开始就会清空任务上的结果；译文可能经过人工修改，先完整留作快照
+      const translation: Task['translation'] =
+        task.translation?.status === 'running' ? { ...task.translation, status: 'cancelled' } : task.translation
+      this.snapshots.set(
+        id,
+        clone({
+          segments: task.segments,
+          translation,
+          detectedLanguage: task.detectedLanguage,
+          resolvedModelId: task.resolvedModelId,
+          finishedAt: task.finishedAt,
+          ...previous
+        })
+      )
+    } else {
+      this.snapshots.delete(id)
+    }
     Object.assign(task, {
       status: 'queued',
       progress: 0,
@@ -508,7 +567,8 @@ export class MockApi implements AudioerApi {
       segments: [],
       translation: undefined,
       detectedLanguage: undefined,
-      finishedAt: undefined
+      finishedAt: undefined,
+      restored: undefined
     } satisfies Partial<Task>)
     this.emitTask(task)
     this.pump()
@@ -530,6 +590,7 @@ export class MockApi implements AudioerApi {
     const source = task.detectedLanguage ?? 'zh'
     task.segments = task.segments.map((s) => ({ ...s, translation: undefined }))
     task.translation = { status: 'running', target, progress: 0 }
+    task.restored = undefined
     this.emitTask(task)
     // 约 6 秒翻译完；文件名含 fail-translate 时在一半处模拟失败
     const total = task.segments.length
@@ -557,7 +618,8 @@ export class MockApi implements AudioerApi {
     const target = task.options.translateTo
     const model = this.models.find((m) => m.id === task.resolvedModelId)
     const directEnglish = task.options.task === 'translate' && supportsTranslate(model)
-    if (task.status !== 'done' || !target || directEnglish || target === task.detectedLanguage || !task.segments.length) return
+    // 恢复出来的内容不是本次成功转写的结果，失败 / 取消后不能又触发自动翻译
+    if (task.status !== 'done' || task.restored || !target || directEnglish || target === task.detectedLanguage || !task.segments.length) return
     void this.translateTask(task.id, { target, translator: task.translator ?? { engine: 'builtin' } })
   }
 
@@ -578,6 +640,7 @@ export class MockApi implements AudioerApi {
     const task = this.tasks.get(id)
     if (task && ['queued', 'preparing', 'transcribing', 'aligning'].includes(task.status)) this.stopNow(task)
     this.stopTranslation(id)
+    this.snapshots.delete(id)
     this.tasks.delete(id)
     this.emit({ type: 'task-removed', id })
     this.pump()
@@ -586,7 +649,9 @@ export class MockApi implements AudioerApi {
   async saveSegments(id: string, segments: Segment[]): Promise<void> {
     const task = this.tasks.get(id)
     if (task?.translation?.status === 'running') throw new Error('正在翻译，请等翻译完成或取消翻译后再编辑')
-    if (task) task.segments = clone(segments)
+    if (!task) return
+    task.segments = clone(segments)
+    task.restored = undefined // 与后端一致：不推送，以免覆盖界面上正在进行的编辑
   }
 
   async importLiveSession(input: ImportLiveInput): Promise<Task> {

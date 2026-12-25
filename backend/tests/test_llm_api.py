@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from audioer_backend.app import build_state, create_app
 from audioer_backend.config import Settings
+from audioer_backend.llm.runtime import COMPLETE_MARKER, SERVER_EXE
 from audioer_backend.schemas import TranslatorConfig
 from audioer_backend.translate import BuiltinTranslator, TranslationError, create_translator
 
@@ -87,6 +88,19 @@ def test_import_start_configure_stop_and_remove(api, tmp_path):
     assert client.delete(f"/v1/models/{model['id']}").status_code == 204
     assert client.get("/v1/llm").json()["server"]["status"] == "stopped"
     assert gguf.exists()
+
+
+def test_remove_runtime_occupied_returns_409(api, monkeypatch):
+    client, state = api
+    rt = state.llm.runtime
+    rt.install_dir.mkdir(parents=True)
+    (rt.install_dir / SERVER_EXE).write_bytes(b"exe")
+    (rt.install_dir / COMPLETE_MARKER).write_text("test", encoding="utf-8")
+    monkeypatch.setattr("audioer_backend.files.time.sleep", lambda _seconds: None)
+    with open(rt.install_dir / SERVER_EXE, "rb"):
+        r = client.delete("/v1/llm/runtime")
+    assert r.status_code == 409 and "其他程序占用" in r.json()["detail"]
+    assert client.get("/v1/llm").json()["runtime"]["status"] == "installed"
 
 
 def test_create_translator_builtin_validation(api, tmp_path):
