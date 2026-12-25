@@ -18,6 +18,7 @@ import shutil
 import threading
 import time
 import uuid
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Callable, Literal
 
@@ -25,6 +26,7 @@ import numpy as np
 
 from .audio import SAMPLE_RATE, duration_of
 from .chunking import TimedSentence, group_regions
+from .engines.base import EngineResult
 from .engines.manager import EngineManager, InferenceCancelled, NoModelError
 from .files import read_text_with_retry, replace_with_retry
 from .media import DecodeCancelled, decode_file
@@ -65,6 +67,9 @@ TRANSLATION_SAVE_INTERVAL = 3.0  # 翻译过程中落盘的部分进度间隔（
 # 重新转写前的内容快照只写入 tasks.json，不在接口 / 事件中暴露（Task 模型里没有这个字段）
 SNAPSHOT_FIELD = "restoreSnapshot"
 
+# 与实时转写一致取 3：足以掩盖外部服务的网络等待，又不至于用过多并发触发限流
+REMOTE_FILE_PARALLEL = 3
+
 
 def _now_ms() -> int:
     return int(time.time() * 1000)
@@ -98,6 +103,74 @@ def sentences_to_segments(sentences: list[TimedSentence], offset: float) -> list
             )
         )
     return out
+
+
+def _recognize_remote_chunks(
+    start: int,
+    count: int,
+    recognize: Callable[[int, Callable[[], bool]], EngineResult],
+    merge: Callable[[int, EngineResult], None],
+    should_stop: Callable[[], bool],
+) -> None:
+    """并行识别外部服务的第 start 块及之后的内容，merge 仍按块顺序调用。
+
+    429（引擎自己的重试已经用完）说明并发超过了服务承受能力：停止提交新块，等已发出的请求结束，
+    再从失败块开始逐段识别。其它错误会经 abort 让进行中的请求尽快退出；退出前关闭线程池，保证
+    EngineManager 的“使用中”计数都已经归还。
+    """
+    abort = threading.Event()
+
+    def stop_requested() -> bool:
+        return should_stop() or abort.is_set()
+
+    results: dict[int, EngineResult] = {}
+    active: dict[Future[EngineResult], int] = {}
+    next_submit = start
+    next_merge = start
+    rate_limited_at: int | None = None
+    pool = ThreadPoolExecutor(max_workers=REMOTE_FILE_PARALLEL, thread_name_prefix="remote-file-asr")
+    try:
+        while next_merge < count:
+            while rate_limited_at is None and len(active) < REMOTE_FILE_PARALLEL and next_submit < count:
+                if stop_requested():
+                    raise InferenceCancelled
+                future = pool.submit(recognize, next_submit, stop_requested)
+                active[future] = next_submit
+                next_submit += 1
+            if not active:
+                break
+            done, _pending = wait(tuple(active), return_when=FIRST_COMPLETED)
+            for index, future in sorted((active[f], f) for f in done):
+                active.pop(future)
+                try:
+                    results[index] = future.result()
+                except Exception as exc:
+                    if isinstance(exc, InferenceCancelled) or should_stop():
+                        raise
+                    if getattr(exc, "status", None) == 429:
+                        rate_limited_at = index if rate_limited_at is None else min(rate_limited_at, index)
+                    else:
+                        raise
+            while next_merge in results:
+                merge(next_merge, results.pop(next_merge))
+                next_merge += 1
+            if rate_limited_at is not None and not active:
+                break
+        if rate_limited_at is not None:
+            # 进行中的请求都已结束；自此逐段进行，失败就不再容忍
+            for index in range(rate_limited_at, count):
+                if stop_requested():
+                    raise InferenceCancelled
+                if index in results:
+                    result = results.pop(index)
+                else:
+                    result = recognize(index, stop_requested)
+                merge(index, result)
+    except BaseException:
+        abort.set()
+        raise
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
 
 
 class TaskManager:
@@ -771,19 +844,24 @@ class TaskManager:
             task.status = "transcribing"
             total_speech = sum(e - s for s, e in chunks) or 1.0
             done_speech = 0.0
-            for start, end in chunks:
-                check()
+
+            def recognize(index: int, stop: Callable[[], bool]) -> EngineResult:
+                start, end = chunks[index]
                 piece = audio[int(start * SAMPLE_RATE) : int(end * SAMPLE_RATE)]
-                result = self._engines.transcribe(
+                return self._engines.transcribe(
                     model_id,
                     piece,
                     high_priority=False,
-                    should_stop=cancel.is_set,
+                    should_stop=stop,
                     language=language,
                     prompt=opts.prompt,
                     word_timestamps=opts.word_timestamps,
                     task=asr_task,
                 )
+
+            def merge_result(index: int, result: EngineResult) -> None:
+                nonlocal done_speech, language
+                start, end = chunks[index]
                 # 自动检测时以第一个有结果的块为准，后续块固定语言，避免中途跳变
                 if language is None and result.language and result.text:
                     language = result.language
@@ -796,6 +874,24 @@ class TaskManager:
                 # 按已完成语音的占比折算整个文件：直接用这一段的结束位置时，开头有长静音的文件会严重虚高
                 task.speed = done_speech / total_speech * duration / elapsed if elapsed > 0 else None
                 publish()
+
+            if self._engines.is_remote(model_id):
+                index = 0
+                # 自动检测语言时先逐段识别，到第一个有文字的块为止：后续块要沿用它的语言。
+                # 有文字却没有语言，说明该服务不返回语言（如 gpt-4o-transcribe），再等也没有用
+                heard = language is not None
+                while index < len(chunks) and not heard:
+                    check()
+                    result = recognize(index, cancel.is_set)
+                    merge_result(index, result)
+                    heard = bool(result.text)
+                    index += 1
+                if index < len(chunks):
+                    _recognize_remote_chunks(index, len(chunks), recognize, merge_result, cancel.is_set)
+            else:
+                for index in range(len(chunks)):
+                    check()
+                    merge_result(index, recognize(index, cancel.is_set))
 
             check()  # 最后一块推理期间点了取消：按取消处理
             with self._lock:

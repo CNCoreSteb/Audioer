@@ -91,7 +91,7 @@ def test_loading_a_model_does_not_block_others(monkeypatch):
         return Engine(model_id)
 
     m = EngineManager(None, "cpu", 2, loader=load)
-    monkeypatch.setattr(m, "_is_remote", lambda mid: mid == "service")
+    monkeypatch.setattr(m, "is_remote", lambda mid: mid == "service")
     m.get("ready")
     t = threading.Thread(target=lambda: m.get("slow"))
     t.start()

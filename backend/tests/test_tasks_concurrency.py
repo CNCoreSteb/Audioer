@@ -285,6 +285,9 @@ def test_speed_counts_processed_share_not_position(tmp_path, monkeypatch):
         def can_translate(self, _model_id):
             return False
 
+        def is_remote(self, _model_id):
+            return False
+
         def transcribe(self, *_args, **_kwargs):
             clock.now += 10
             return SimpleNamespace(language="zh", text="", sentences=[])
